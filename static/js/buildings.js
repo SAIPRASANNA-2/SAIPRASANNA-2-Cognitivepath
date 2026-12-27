@@ -4,6 +4,7 @@
     lat: null,
     lon: null,
     selectedLocation: null, // { name, location_type, district, state, country, lat, lon, source }
+    selectedPlace: null,    // { name, category, address, city, district, state, country, lat, lon, ... }
     geoPage: 1,
     geoResults: [],
     distResults: [],
@@ -450,6 +451,9 @@
 
       // Keep interactive map centered and populated with matching place markers
       const map = (rc || dList.length) ? await ensureMap() : null;
+      state._lastPlaces = dList;
+      state._lastCity = city;
+      state._lastDistrict = district;
       if (map) {
         clearMapResults();
         const bounds = [];
@@ -484,16 +488,21 @@
           bounds.push([Number(d.lat), Number(d.lon)]);
           const distStr = d.distance_km !== null && d.distance_km !== undefined ? `${d.distance_km} km` : "N/A";
           const key = `ext:${idx}`;
+          const popupEl = document.createElement("div");
+          popupEl.style.fontSize = "12px";
+          popupEl.innerHTML =
+            `<strong>${CP.escapeHtml(d.name)}</strong><br/>` +
+            `<span>${CP.escapeHtml(d.category)} · <strong>${CP.escapeHtml(distStr)}</strong></span><br/>` +
+            `<small>${CP.escapeHtml(d.address || [d.city, d.district, d.state].filter(Boolean).join(", "))}</small><br/>` +
+            `<button type="button" class="btn btn-primary btn-sm" style="margin-top:6px;padding:4px 10px;font-size:11px;">SELECT</button>`;
+          popupEl.querySelector("button").addEventListener("click", () => selectPlace(idx));
           map.setMarker(key, {
             lat: d.lat,
             lon: d.lon,
             radius: 7,
             color: "#C27439",
             title: d.name,
-            popupHtml:
-              `<strong>${CP.escapeHtml(d.name)}</strong><br/>` +
-              `<span>${CP.escapeHtml(d.category)} · <strong>${CP.escapeHtml(distStr)}</strong></span><br/>` +
-              `<small>${CP.escapeHtml(d.address || [d.city, d.district, d.state].filter(Boolean).join(", "))}</small>`,
+            popupNode: popupEl,
           });
           extKeys[idx] = key;
           state.resultMarkers.push(key);
@@ -519,8 +528,14 @@
             ? (d.distance_m >= 1000 ? `${(d.distance_m / 1000).toFixed(2)} km` : `${Math.round(d.distance_m)} m`)
             : (d.distance_km !== null && d.distance_km !== undefined ? `${d.distance_km} km` : "—");
           const coordStr = (d.lat !== null && d.lon !== null && d.lat !== undefined) ? `${d.lat}, ${d.lon}` : "Unavailable";
+          const isSelected = Boolean(
+            state.selectedPlace &&
+            state.selectedPlace.name === d.name &&
+            String(state.selectedPlace.lat) === String(d.lat) &&
+            String(state.selectedPlace.lon) === String(d.lon)
+          );
           return `
-            <article class="feature-card" data-ext-card="${idx}" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;cursor:pointer;">
+            <article class="feature-card${isSelected ? " selected-place-card" : ""}" data-ext-card="${idx}" style="display:flex;flex-direction:column;justify-content:space-between;gap:12px;cursor:pointer;${isSelected ? "border:2px solid var(--pink);box-shadow:0 0 0 3px rgba(213,43,117,0.22);" : ""}">
               <div>
                 <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
                   <span class="badge badge-teal">${CP.escapeHtml(d.osm_type || d.category || "Place")}</span>
@@ -534,17 +549,32 @@
                 <div class="text-xs text-muted mt-1"><strong>Locality:</strong> ${CP.escapeHtml(d.city || city || "—")} · <strong>District:</strong> ${CP.escapeHtml(d.district || district || "—")}</div>
                 <div class="text-xs mono text-muted mt-1"><strong>Coords:</strong> ${CP.escapeHtml(coordStr)}</div>
               </div>
-              <button type="button" class="btn btn-outline btn-sm" data-view-map="${idx}">Show on Map</button>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn ${isSelected ? "btn-navy" : "btn-primary"} btn-sm" style="flex:1;" data-select-place="${idx}" aria-pressed="${isSelected ? "true" : "false"}">${isSelected ? "✓ SELECTED" : "SELECT"}</button>
+                <button type="button" class="btn btn-outline btn-sm" data-view-map="${idx}">Show on Map</button>
+              </div>
             </article>
           `;
         }).join("");
-        extGrid.querySelectorAll("[data-ext-card]").forEach((card) => {
-          card.addEventListener("click", () => {
-            const mkKey = (state._lastExtMarkers || [])[Number(card.dataset.extCard)];
+        extGrid.querySelectorAll("[data-select-place]").forEach((btn) => {
+          btn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            selectPlace(Number(btn.dataset.selectPlace));
+          });
+        });
+        extGrid.querySelectorAll("[data-view-map]").forEach((btn) => {
+          btn.addEventListener("click", (ev) => {
+            ev.stopPropagation();
+            const mkKey = (state._lastExtMarkers || [])[Number(btn.dataset.viewMap)];
             if (mkKey && state.map) {
               document.getElementById("dir-map-section").scrollIntoView({ behavior: "smooth", block: "center" });
               state.map.openPopup(mkKey);
             }
+          });
+        });
+        extGrid.querySelectorAll("[data-ext-card]").forEach((card) => {
+          card.addEventListener("click", () => {
+            selectPlace(Number(card.dataset.extCard));
           });
         });
       }
@@ -553,6 +583,114 @@
       searchBtn.textContent = "Search Places";
       if (refreshBtn) refreshBtn.disabled = false;
     }
+  }
+
+  function selectPlace(idx) {
+    const list = state._lastPlaces || [];
+    const p = list[idx];
+    if (!p) return;
+    const lat = p.lat !== null && p.lat !== undefined ? Number(p.lat) : null;
+    const lon = p.lon !== null && p.lon !== undefined ? Number(p.lon) : null;
+    const addr = p.address || [p.city || state._lastCity, p.district || state._lastDistrict, p.state, p.country].filter(Boolean).join(", ") || "Address details not listed";
+
+    state.selectedPlace = {
+      name: p.name || "Selected Location",
+      category: p.category || "Place",
+      address: addr,
+      city: p.city || state._lastCity || "",
+      district: p.district || state._lastDistrict || "",
+      state: p.state || "",
+      country: p.country || "",
+      lat,
+      lon,
+      distance_m: p.distance_m ?? null,
+      is_registered: Boolean(p.is_registered),
+      building_id: p.building_id || null,
+      source: p.source || "External Place",
+      timestamp: Date.now(),
+    };
+
+    try {
+      sessionStorage.setItem("cp_selected_destination", JSON.stringify({ ...state.selectedPlace, confirmed: false }));
+    } catch (_) {}
+
+    // Highlight selected card and update button labels cleanly
+    const grid = document.getElementById("ext-grid");
+    grid.querySelectorAll("[data-ext-card]").forEach((card) => {
+      const cIdx = Number(card.dataset.extCard);
+      const active = cIdx === idx;
+      card.style.border = active ? "2px solid var(--pink)" : "";
+      card.style.boxShadow = active ? "0 0 0 3px rgba(213,43,117,0.22)" : "";
+      const selBtn = card.querySelector("[data-select-place]");
+      if (selBtn) {
+        selBtn.className = `btn ${active ? "btn-navy" : "btn-primary"} btn-sm`;
+        selBtn.textContent = active ? "✓ SELECTED" : "SELECT";
+        selBtn.setAttribute("aria-pressed", active ? "true" : "false");
+      }
+    });
+
+    // Show confirmation panel with full details
+    const panel = document.getElementById("selected-place-panel");
+    document.getElementById("selected-place-category").textContent = state.selectedPlace.category;
+    document.getElementById("selected-place-title").textContent = state.selectedPlace.name;
+    document.getElementById("selected-place-address").textContent = state.selectedPlace.address;
+    const distPart = p.distance_m !== null && p.distance_m !== undefined
+      ? (p.distance_m >= 1000 ? `${(p.distance_m / 1000).toFixed(2)} km away` : `${Math.round(p.distance_m)} m away`)
+      : "";
+    const metaParts = [
+      state.selectedPlace.city ? `Locality: ${state.selectedPlace.city}` : "",
+      state.selectedPlace.district ? `District: ${state.selectedPlace.district}` : "",
+      distPart,
+    ].filter(Boolean);
+    document.getElementById("selected-place-meta").textContent = metaParts.join(" · ");
+    document.getElementById("selected-place-coords").textContent =
+      lat !== null && lon !== null ? `Coordinates: ${lat}, ${lon}` : "Coordinates: Unavailable";
+    const confirmBtn = document.getElementById("confirm-place-btn");
+    confirmBtn.disabled = (lat === null || lon === null);
+    panel.style.display = "block";
+    panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
+    CP.toast(`Selected: ${state.selectedPlace.name}`);
+  }
+
+  function clearSelectedPlace() {
+    state.selectedPlace = null;
+    try { sessionStorage.removeItem("cp_selected_destination"); } catch (_) {}
+    const panel = document.getElementById("selected-place-panel");
+    if (panel) panel.style.display = "none";
+    document.getElementById("ext-grid").querySelectorAll("[data-ext-card]").forEach((card) => {
+      card.style.border = "";
+      card.style.boxShadow = "";
+      const selBtn = card.querySelector("[data-select-place]");
+      if (selBtn) {
+        selBtn.className = "btn btn-primary btn-sm";
+        selBtn.textContent = "SELECT";
+        selBtn.setAttribute("aria-pressed", "false");
+      }
+    });
+  }
+
+  function confirmSelectedPlace() {
+    const p = state.selectedPlace;
+    if (!p || p.lat === null || p.lon === null) {
+      CP.toast("Please select a location with valid coordinates first.", "warn");
+      return;
+    }
+    try {
+      sessionStorage.setItem("cp_selected_destination", JSON.stringify({ ...p, confirmed: true, timestamp: Date.now() }));
+    } catch (_) {}
+    const params = new URLSearchParams({
+      mode: "outdoor",
+      dest_name: p.name,
+      dest_category: p.category || "",
+      dest_address: p.address || "",
+      dest_lat: String(p.lat),
+      dest_lon: String(p.lon),
+    });
+    if (p.city) params.set("dest_city", p.city);
+    if (p.state) params.set("dest_state", p.state);
+    if (p.country) params.set("dest_country", p.country);
+    if (p.is_registered && p.building_id) params.set("building_id", String(p.building_id));
+    window.location.href = `/navigation?${params.toString()}`;
   }
 
   function detectNearbyGPS() {
@@ -675,6 +813,10 @@
     if (refreshBtnEl) {
       refreshBtnEl.addEventListener("click", () => loadBuildings({ refresh: true }));
     }
+    const confirmPlaceBtn = document.getElementById("confirm-place-btn");
+    if (confirmPlaceBtn) confirmPlaceBtn.addEventListener("click", confirmSelectedPlace);
+    const clearPlaceBtn = document.getElementById("clear-place-btn");
+    if (clearPlaceBtn) clearPlaceBtn.addEventListener("click", clearSelectedPlace);
 
     document.getElementById("dir-clear-btn").addEventListener("click", async () => {
       state.selectedLocation = null;

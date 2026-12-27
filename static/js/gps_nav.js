@@ -874,13 +874,51 @@
 
     window.addEventListener("pagehide", stopLocationWatch);
 
+    // Check if user confirmed a location/place on /buildings (URL params or fresh sessionStorage handoff)
+    const qp = new URLSearchParams(window.location.search);
+    let preselectedDest = null;
+    if (qp.get("dest_lat") && qp.get("dest_lon") && qp.get("dest_name")) {
+      preselectedDest = {
+        name: qp.get("dest_name"),
+        category: qp.get("dest_category") || "Place",
+        address: qp.get("dest_address") || "",
+        city: qp.get("dest_city") || "",
+        state: qp.get("dest_state") || "",
+        country: qp.get("dest_country") || "",
+        lat: Number(qp.get("dest_lat")),
+        lon: Number(qp.get("dest_lon")),
+        is_registered: Boolean(qp.get("building_id")),
+        building_id: qp.get("building_id") ? Number(qp.get("building_id")) : null,
+        source: "Selected Location",
+      };
+      try { sessionStorage.removeItem("cp_selected_destination"); } catch (_) {}
+    } else {
+      try {
+        const raw = sessionStorage.getItem("cp_selected_destination");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          const fresh = !parsed.timestamp || (Date.now() - Number(parsed.timestamp)) < 30 * 60 * 1000;
+          if (parsed.confirmed && fresh && parsed.lat !== null && parsed.lon !== null && parsed.name) {
+            preselectedDest = parsed;
+          }
+          sessionStorage.removeItem("cp_selected_destination");
+        }
+      } catch (_) {}
+    }
+
     // Open Indoor automatically when arriving via a building share link, saved route, or QR shortcut
     const navInit = window.CP_NAV_INIT || {};
-    const openIndoorFirst = Boolean(navInit.building_id || navInit.session_id || location.hash === "#camera-panel");
+    const openIndoorFirst = !preselectedDest && qp.get("mode") !== "outdoor" && Boolean(navInit.building_id || navInit.session_id || location.hash === "#camera-panel");
     if (openIndoorFirst) {
       setMode("indoor");
     } else {
       setMode("outdoor");
+    }
+    if (preselectedDest) {
+      selectDestination(preselectedDest);
+      const destInput = document.getElementById("auto-dest-input");
+      if (destInput) destInput.value = preselectedDest.name;
+      CP.toast(`Destination ready: ${preselectedDest.name}`);
     }
   });
 })();

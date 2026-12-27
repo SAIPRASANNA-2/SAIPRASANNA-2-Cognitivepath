@@ -116,6 +116,26 @@
     <div id="dir-map" style="width:100%;height:360px;border-radius:var(--radius);border:1px solid var(--border-strong);background:var(--ivory-dark);z-index:1;position:relative;"></div>
   </section>
 
+  <!-- Selected Place Confirmation Panel -->
+  <section id="selected-place-panel" class="card card-compact mb-3" style="display:none;border:2px solid var(--pink);box-shadow:0 0 0 3px rgba(213,43,117,0.18), var(--shadow-md);" aria-live="polite" aria-labelledby="selected-place-title">
+    <div class="flex flex-wrap items-start justify-between gap-3">
+      <div style="flex:1;min-width:240px;">
+        <div class="flex flex-wrap items-center gap-2 mb-1">
+          <span class="badge badge-teal">✓ Selected Location</span>
+          <span id="selected-place-category" class="badge badge-navy">—</span>
+        </div>
+        <h3 id="selected-place-title" style="margin:4px 0 4px;font-size:1.12rem;font-weight:800;color:var(--navy);">—</h3>
+        <div id="selected-place-address" class="text-sm text-muted">—</div>
+        <div id="selected-place-meta" class="text-xs text-muted mt-1"></div>
+        <div id="selected-place-coords" class="text-xs mono text-muted mt-1"></div>
+      </div>
+      <div class="flex flex-wrap items-center gap-2">
+        <button id="clear-place-btn" class="btn btn-outline btn-sm" type="button">Clear</button>
+        <button id="confirm-place-btn" class="btn btn-primary" type="button">Confirm Location →</button>
+      </div>
+    </div>
+  </section>
+
   <!-- Nearby Places Results -->
   <section id="ext-section" style="display:none;" aria-labelledby="ext-heading">
     <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
@@ -137,5 +157,5 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map_provider.js') }}?v=20261227c"></script>
-<script src="{{ url_for('static', filename='js/buildings.js') }}?v=20261227e"></script>
+<script src="{{ url_for('static', filename='js/buildings.js') }}?v=20261227f"></script>
 {% endblock %}
