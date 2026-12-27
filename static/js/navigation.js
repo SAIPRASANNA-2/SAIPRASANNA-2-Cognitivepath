@@ -1,0 +1,1794 @@
+/* CognitivePath Live Navigation, Voice Guidance & Camera Landmark Controller */
+(function () {
+  const init = window.CP_NAV_INIT || {};
+  const VOICE_PREFS_KEY = "cp_voice_prefs_v2";
+  const PRIORITY_LANGS = [
+    { code: "en", label: "English" },
+    { code: "ta", label: "Tamil (தமிழ்)" },
+    { code: "te", label: "Telugu (తెలుగు)" },
+    { code: "hi", label: "Hindi (हिन्दी)" },
+  ];
+  const SAMPLE_SENTENCES = {
+    en: "CognitivePath voice guidance is ready. Proceed straight ahead, then turn left at the next corridor.",
+    te: "కాగ్నిటివ్‌పాత్ వాయిస్ గైడెన్స్ సిద్ధంగా ఉంది. దయచేసి నేరుగా ముందుకు వెళ్లి, తదుపరి కారిడార్‌లో ఎడమవైపుకు తిరగండి.",
+    hi: "कॉग्निटिवपाथ वॉयस गाइडेंस तैयार है। कृपया सीधे आगे बढ़ें और अगले गलियारे में बाईं ओर मुड़ें।",
+    ta: "காக்னிட்டிவ்பாத் குரல் வழிகாட்டுதல் தயாராக உள்ளது. நேராகச் சென்று அடுத்த பாதையில் இடதுபுறம் திரும்பவும்.",
+    kn: "ಕಾಗ್ನಿಟಿವ್‌ಪಾತ್ ಧ್ವನಿ ಮಾರ್ಗದರ್ಶನ ಸಿದ್ಧವಾಗಿದೆ. ದಯವಿಟ್ಟು ನೇರವಾಗಿ ಮುಂದುವರಿದು ಮುಂದಿನ ಕಾರಿಡಾರ್‌ನಲ್ಲಿ ಎಡಕ್ಕೆ ತಿರುಗಿ.",
+    ml: "കോഗ്നിറ്റീവ്പാത്ത് വോയ്സ് ഗൈഡൻസ് തയ്യാറാണ്. ദയവായി നേരെ മുന്നോട്ട് പോയി അടുത്ത ഇടനാഴിയിൽ ഇടത്തോട്ട് തിരിയുക.",
+    mr: "कॉग्निटिव्हपाथ व्हॉईस मार्गदर्शन तयार आहे. कृपया सरळ पुढे जा आणि पुढच्या कॉरिडॉरमध्ये डावीकडे वळा.",
+    bn: "কগনিটিভপাথ ভয়েস গাইডেন্স প্রস্তুত। অনুগ্রহ করে সোজা এগিয়ে যান এবং পরবর্তী করিডোরে বাম দিকে ঘুরুন।",
+    es: "La guía de voz de CognitivePath está lista. Siga recto y gire a la izquierda en el próximo pasillo.",
+    fr: "Le guidage vocal CognitivePath est prêt. Continuez tout droit, puis tournez à gauche au prochain couloir.",
+    de: "Die CognitivePath-Sprachführung ist bereit. Gehen Sie geradeaus und biegen Sie im nächsten Flur links ab.",
+    it: "La guida vocale di CognitivePath è pronta. Proseguite dritto e girate a sinistra al prossimo corridoio.",
+    pt: "A orientação por voz do CognitivePath está pronta. Siga em frente e vire à esquerda no próximo corredor.",
+    ar: "التوجيه الصوتي من CognitivePath جاهز. تابع السير للأمام ثم انعطف يسارا عند الممر التالي.",
+    ja: "コグニティブパスの音声案内が準備できました。まっすぐ進んで、次の廊下を左に曲がってください。",
+    zh: "CognitivePath 语音导航已就绪。请直走，然后在下一个走廊向左转。",
+    ko: "코그니티브패스 음성 안내가 준비되었습니다. 직진한 다음 다음 복도에서 왼쪽으로 도세요.",
+    ru: "Голосовая навигация CognitivePath готова. Идите прямо, затем поверните налево в следующем коридоре.",
+  };
+
+  const state = {
+    buildings: [],
+    floors: [],
+    rooms: [],
+    currentFloorId: null,
+    startSource: init.start_source || "Indoor Location Unavailable",
+    primaryRoute: null,
+    alternatives: [],
+    activeRoute: null,
+    routeKey: "",
+    spokenSteps: new Set(),
+    sessionId: null,
+    stepIndex: 0,
+    navStatus: "idle", // idle | active | paused | completed | stopped
+    voiceMuted: init.voice_enabled === 0,
+    voiceSupported: typeof window !== "undefined" && "speechSynthesis" in window && "SpeechSynthesisUtterance" in window,
+    voices: [],
+    selectedLanguage: "",
+    selectedVoiceKey: "",
+    speechRate: 0.95,
+    speechVolume: 1.0,
+    cameraStream: null,
+    cameraDevices: [],
+    cameraIndex: 0,
+    facingMode: "environment",
+    scanningActive: false,
+    scanInFlight: false,
+    lastScannedQr: "",
+    lastScannedAt: 0,
+    currentNodeId: null,
+  };
+
+  let map = null;
+  let scanTimer = null;
+  let voiceLoadTimer = null;
+  let speechTimer = null;
+  let speechSeq = 0;
+  const els = {};
+
+  function cacheEls() {
+    [
+      "nav-building", "nav-building-meta", "nav-start", "nav-end", "nav-accessible",
+      "btn-calc-route", "btn-swap", "route-error", "route-options",
+      "nav-source-badge", "nav-status-pill", "nav-voice-mute-top",
+      "voice-status-badge", "voice-status-note", "btn-voice-toggle",
+      "btn-voice-test", "voice-lang-select", "voice-select", "voice-rate", "voice-rate-val",
+      "voice-volume", "voice-volume-val", "voice-active-info",
+      "floor-tabs", "zoom-in", "zoom-out", "zoom-reset", "zoom-label",
+      "room-inspector", "steps-card", "steps-summary", "steps-list",
+      "guidance-box", "guidance-step-tag", "guidance-floor-tag", "guidance-dest-floor-tag",
+      "guidance-remaining-tag", "guidance-state-tag", "guidance-instruction",
+      "guidance-direction-icon", "guidance-next-landmark", "ctrl-focus-mode",
+      "guidance-progress-fill", "guidance-progressbar",
+      "ctrl-start", "ctrl-prev", "ctrl-next", "ctrl-pause", "ctrl-repeat",
+      "ctrl-mute", "ctrl-reroute", "ctrl-save-route", "ctrl-guide-back", "ctrl-arrive", "ctrl-stop", "reroute-banner",
+      "block-modal", "block-segment-select", "block-modal-cancel", "block-modal-confirm",
+      "camera-video", "camera-placeholder", "camera-reticle", "camera-canvas",
+      "camera-status-badge", "camera-device-label", "camera-detected-landmark",
+      "btn-cam-start", "btn-cam-scan", "btn-cam-switch", "btn-cam-stop",
+      "btn-cam-capture", "landmark-upload",
+      "manual-sign-input", "btn-manual-sign", "camera-result",
+    ].forEach((id) => { els[id] = document.getElementById(id); });
+  }
+
+  /* ---------------- Voice Guidance (Web Speech API) ---------------- */
+  function baseLang(langTag) {
+    return String(langTag || "").toLowerCase().replace("_", "-").split("-")[0] || "unknown";
+  }
+
+  function makeVoiceKey(v) {
+    return `${v.voiceURI || ""}||${v.name || ""}||${v.lang || ""}`;
+  }
+
+  function languageDisplayName(code) {
+    const preset = PRIORITY_LANGS.find((l) => l.code === code);
+    if (preset) return preset.label;
+    try {
+      if (typeof Intl !== "undefined" && Intl.DisplayNames) {
+        const dn = new Intl.DisplayNames(["en"], { type: "language" });
+        const label = dn.of(code);
+        if (label && label.toLowerCase() !== code.toLowerCase()) return label;
+      }
+    } catch (_) {}
+    return code.toUpperCase();
+  }
+
+  function getLiveVoices() {
+    if (!state.voiceSupported) return [];
+    return window.speechSynthesis.getVoices() || [];
+  }
+
+  function loadVoicePrefs() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(VOICE_PREFS_KEY) || "null");
+      if (saved && typeof saved === "object") {
+        if (typeof saved.muted === "boolean") state.voiceMuted = saved.muted;
+        if (typeof saved.language === "string") state.selectedLanguage = saved.language;
+        if (typeof saved.voiceKey === "string") state.selectedVoiceKey = saved.voiceKey;
+        if (Number.isFinite(Number(saved.rate))) {
+          state.speechRate = Math.max(0.6, Math.min(1.5, Number(saved.rate)));
+        }
+        if (Number.isFinite(Number(saved.volume))) {
+          state.speechVolume = Math.max(0, Math.min(1, Number(saved.volume)));
+        }
+      }
+    } catch (_) {}
+    if (els["voice-rate"]) {
+      els["voice-rate"].value = String(state.speechRate);
+      els["voice-rate-val"].textContent = `${state.speechRate.toFixed(2)}×`;
+    }
+    if (els["voice-volume"]) {
+      els["voice-volume"].value = String(state.speechVolume);
+      els["voice-volume-val"].textContent = `${Math.round(state.speechVolume * 100)}%`;
+    }
+  }
+
+  function saveVoicePrefs() {
+    try {
+      localStorage.setItem(
+        VOICE_PREFS_KEY,
+        JSON.stringify({
+          muted: state.voiceMuted,
+          language: state.selectedLanguage,
+          voiceKey: state.selectedVoiceKey,
+          rate: state.speechRate,
+          volume: state.speechVolume,
+        })
+      );
+    } catch (_) {}
+  }
+
+  function setVoiceBadge(text, cls = "badge-teal", noteText = "") {
+    if (els["voice-status-badge"]) {
+      els["voice-status-badge"].className = `badge ${cls}`;
+      els["voice-status-badge"].innerHTML = `<span class="badge-dot"></span>${CP.escapeHtml(text)}`;
+    }
+    if (els["voice-status-note"]) {
+      if (noteText) {
+        els["voice-status-note"].textContent = noteText;
+        els["voice-status-note"].style.display = "flex";
+      } else {
+        els["voice-status-note"].style.display = "none";
+      }
+    }
+  }
+
+  function updateActiveVoiceInfo(voice, extra = "") {
+    if (!els["voice-active-info"]) return;
+    if (!state.voiceSupported) {
+      els["voice-active-info"].textContent = "Active voice: Web Speech API not supported in this browser.";
+      return;
+    }
+    if (!voice) {
+      const langLabel = state.selectedLanguage ? languageDisplayName(state.selectedLanguage) : "selected language";
+      els["voice-active-info"].textContent = `Active voice: None installed for ${langLabel}. Speech will not switch languages silently.`;
+      return;
+    }
+    const mode = voice.localService ? "Local" : "Online";
+    els["voice-active-info"].textContent =
+      `Active voice: ${voice.name} · lang: ${voice.lang} (${mode})` +
+      (extra ? ` · ${extra}` : "");
+  }
+
+  function getVoicesForLanguage(langCode) {
+    const live = getLiveVoices();
+    if (!langCode) return live;
+    return live
+      .filter((v) => baseLang(v.lang) === langCode)
+      .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
+  }
+
+  // Always returns the LIVE SpeechSynthesisVoice object from speechSynthesis.getVoices()
+  function getExactSelectedVoice() {
+    const live = getLiveVoices();
+    if (!live.length) return null;
+
+    if (state.selectedVoiceKey) {
+      const exact = live.find((v) => makeVoiceKey(v) === state.selectedVoiceKey);
+      if (exact && (!state.selectedLanguage || baseLang(exact.lang) === state.selectedLanguage)) {
+        return exact;
+      }
+    }
+
+    // Only pick another voice if it strictly matches the user's selected language (never cross-language fallback!)
+    if (state.selectedLanguage) {
+      const langMatches = live.filter((v) => baseLang(v.lang) === state.selectedLanguage);
+      if (!langMatches.length) return null;
+      return langMatches.find((v) => v.default) || langMatches[0];
+    }
+
+    return null;
+  }
+
+  function renderVoiceDropdownForLanguage(preserveChoice = true) {
+    const langVoices = getVoicesForLanguage(state.selectedLanguage);
+    const langLabel = languageDisplayName(state.selectedLanguage || "en");
+
+    if (!langVoices.length) {
+      state.selectedVoiceKey = "";
+      els["voice-select"].innerHTML = `<option value="">No ${CP.escapeHtml(langLabel)} voice installed</option>`;
+      els["voice-select"].disabled = true;
+      els["btn-voice-test"].disabled = true;
+      updateActiveVoiceInfo(null);
+      setVoiceBadge(
+        "Language Unavailable",
+        "badge-amber",
+        `No speech voice is installed for ${langLabel} (${state.selectedLanguage}). CognitivePath will NOT silently switch to another language. Install a ${langLabel} voice in your OS/browser settings or select an available language.`
+      );
+      return;
+    }
+
+    let chosen = preserveChoice ? getExactSelectedVoice() : null;
+    if (!chosen) {
+      chosen = langVoices.find((v) => v.default) || langVoices[0];
+    }
+    state.selectedVoiceKey = makeVoiceKey(chosen);
+
+    els["voice-select"].disabled = false;
+    els["btn-voice-test"].disabled = false;
+    els["voice-select"].innerHTML = langVoices.map((v) => {
+      const key = makeVoiceKey(v);
+      const sel = key === state.selectedVoiceKey ? "selected" : "";
+      const tag = v.localService ? "Local" : "Online";
+      return `<option value="${CP.escapeHtml(key)}" ${sel}>${CP.escapeHtml(v.name)} (${CP.escapeHtml(v.lang)} · ${tag})</option>`;
+    }).join("");
+
+    updateActiveVoiceInfo(chosen);
+    if (state.voiceMuted) {
+      setVoiceBadge("Voice Off", "badge-grey", "");
+    } else {
+      setVoiceBadge("Ready", "badge-teal", "");
+    }
+  }
+
+  function populateVoices() {
+    if (!state.voiceSupported) {
+      els["voice-lang-select"].innerHTML = `<option value="">Speech synthesis not supported</option>`;
+      els["voice-lang-select"].disabled = true;
+      els["voice-select"].innerHTML = `<option value="">Speech synthesis not supported</option>`;
+      els["voice-select"].disabled = true;
+      els["btn-voice-test"].disabled = true;
+      els["btn-voice-toggle"].disabled = true;
+      els["nav-voice-mute-top"].disabled = true;
+      els["ctrl-mute"].disabled = true;
+      updateActiveVoiceInfo(null);
+      setVoiceBadge(
+        "Unsupported",
+        "badge-danger",
+        "Your browser does not support the Web Speech API (speechSynthesis). Visual step-by-step directions remain fully available."
+      );
+      return;
+    }
+
+    state.voices = getLiveVoices();
+    if (!state.voices.length) {
+      els["voice-lang-select"].innerHTML = `<option value="">No voices returned yet…</option>`;
+      els["voice-select"].innerHTML = `<option value="">Waiting for browser voices…</option>`;
+      els["btn-voice-test"].disabled = true;
+      updateActiveVoiceInfo(null);
+      if (state.voiceMuted) {
+        setVoiceBadge("Voice Off", "badge-grey", "Voice guidance is muted. Visual directions remain active.");
+      } else {
+        setVoiceBadge(
+          "No Voices Listed",
+          "badge-amber",
+          "No speech voices have loaded from this browser yet. Please wait a moment or check OS/browser speech settings."
+        );
+      }
+      return;
+    }
+
+    // Group installed voices by base language code
+    const langCounts = new Map();
+    state.voices.forEach((v) => {
+      const code = baseLang(v.lang);
+      langCounts.set(code, (langCounts.get(code) || 0) + 1);
+    });
+
+    // Always list English, Telugu, Hindi first, followed by all other installed languages
+    const orderedCodes = [];
+    PRIORITY_LANGS.forEach((p) => {
+      if (!orderedCodes.includes(p.code)) orderedCodes.push(p.code);
+    });
+    const extraCodes = [...langCounts.keys()]
+      .filter((c) => !orderedCodes.includes(c))
+      .sort((a, b) => languageDisplayName(a).localeCompare(languageDisplayName(b)));
+    orderedCodes.push(...extraCodes);
+
+    // Choose initial language only if none is saved yet
+    if (!state.selectedLanguage) {
+      const savedKeyMatch = state.selectedVoiceKey
+        ? state.voices.find((v) => makeVoiceKey(v) === state.selectedVoiceKey)
+        : null;
+      if (savedKeyMatch) {
+        state.selectedLanguage = baseLang(savedKeyMatch.lang);
+      } else {
+        state.selectedLanguage = langCounts.has("en") ? "en" : [...langCounts.keys()][0];
+      }
+    }
+
+    els["voice-lang-select"].disabled = false;
+    els["voice-lang-select"].innerHTML = orderedCodes.map((code) => {
+      const count = langCounts.get(code) || 0;
+      const label = languageDisplayName(code);
+      const sel = code === state.selectedLanguage ? "selected" : "";
+      const suffix = count > 0
+        ? `${count} voice${count === 1 ? "" : "s"}`
+        : "Not installed";
+      return `<option value="${CP.escapeHtml(code)}" ${sel}>${CP.escapeHtml(label)} [${CP.escapeHtml(code)}] — ${suffix}</option>`;
+    }).join("");
+
+    renderVoiceDropdownForLanguage(true);
+  }
+
+  function initVoiceEngine() {
+    loadVoicePrefs();
+    updateMuteButtons();
+    if (!state.voiceSupported) {
+      populateVoices();
+      return;
+    }
+
+    populateVoices();
+    if ("addEventListener" in window.speechSynthesis) {
+      window.speechSynthesis.addEventListener("voiceschanged", populateVoices);
+    } else {
+      window.speechSynthesis.onvoiceschanged = populateVoices;
+    }
+    // Retry briefly for Chromium / mobile Safari async voice loading
+    let attempts = 0;
+    voiceLoadTimer = setInterval(() => {
+      attempts += 1;
+      if (getLiveVoices().length > 0 && attempts >= 2) {
+        clearInterval(voiceLoadTimer);
+        voiceLoadTimer = null;
+        return;
+      }
+      if (attempts >= 8) {
+        clearInterval(voiceLoadTimer);
+        voiceLoadTimer = null;
+        return;
+      }
+      populateVoices();
+    }, 450);
+
+    window.addEventListener("pagehide", cancelSpeech);
+    window.addEventListener("beforeunload", cancelSpeech);
+  }
+
+  function cancelSpeech() {
+    speechSeq += 1;
+    if (speechTimer) {
+      clearTimeout(speechTimer);
+      speechTimer = null;
+    }
+    if (!state.voiceSupported) return;
+    try {
+      window.speechSynthesis.cancel();
+    } catch (_) {}
+  }
+
+  function speak(text, opts = {}) {
+    const force = Boolean(opts.force);
+    const stepKey = opts.stepKey || null;
+    if (!text) return false;
+    if (state.voiceMuted && !opts.ignoreMute) return false;
+    if (!state.voiceSupported) {
+      if (force) CP.toast("Web Speech API is not supported in this browser.", "warn");
+      return false;
+    }
+    // Speak each navigation instruction only once automatically per route
+    if (stepKey && !force && state.spokenSteps.has(stepKey)) {
+      return false;
+    }
+
+    // Retrieve the EXACT live voice object for the selected language — never silently switch languages!
+    const exactVoice = getExactSelectedVoice();
+    if (!exactVoice) {
+      const langLabel = languageDisplayName(state.selectedLanguage || "");
+      updateActiveVoiceInfo(null);
+      setVoiceBadge(
+        "Language Unavailable",
+        "badge-amber",
+        `Cannot speak because no ${langLabel} voice is installed in this browser. No fallback language was substituted.`
+      );
+      if (force) {
+        CP.toast(`No voice installed for ${langLabel}.`, "warn");
+      }
+      return false;
+    }
+
+    const mySeq = ++speechSeq;
+    if (speechTimer) {
+      clearTimeout(speechTimer);
+      speechTimer = null;
+    }
+
+    if (stepKey) {
+      state.spokenSteps.add(stepKey);
+    }
+
+    try {
+      window.speechSynthesis.cancel();
+    } catch (_) {}
+
+    // Small delay after cancel() ensures Microsoft Edge / Chrome online voices actually switch cleanly
+    speechTimer = setTimeout(() => {
+      if (mySeq !== speechSeq) return;
+      try {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+        // Re-fetch live voice right before speak() to guarantee fresh browser object identity
+        const liveVoice = getExactSelectedVoice();
+        if (!liveVoice) {
+          updateActiveVoiceInfo(null);
+          return;
+        }
+        const utter = new SpeechSynthesisUtterance(String(text));
+        utter.voice = liveVoice;
+        utter.lang = liveVoice.lang;
+        utter.rate = state.speechRate;
+        utter.volume = state.speechVolume;
+        utter.pitch = 1.0;
+
+        utter.onstart = () => {
+          if (mySeq !== speechSeq) return;
+          setVoiceBadge("Speaking…", "badge-amber", "");
+          updateActiveVoiceInfo(liveVoice, `rate ${state.speechRate.toFixed(2)}× · vol ${Math.round(state.speechVolume * 100)}%`);
+        };
+        utter.onend = () => {
+          if (mySeq !== speechSeq) return;
+          setVoiceBadge(state.voiceMuted ? "Voice Off" : "Ready", state.voiceMuted ? "badge-grey" : "badge-teal", "");
+        };
+        utter.onerror = (ev) => {
+          if (mySeq !== speechSeq) return;
+          const err = (ev && ev.error) || "";
+          if (err === "canceled" || err === "interrupted") return;
+          if (err === "not-allowed") {
+            setVoiceBadge(
+              "Tap to Enable Audio",
+              "badge-amber",
+              "Browser autoplay blocked speech output. Tap Test Selected Voice or Start Navigation directly to enable audio."
+            );
+          } else {
+            setVoiceBadge(
+              "Audio Error",
+              "badge-danger",
+              `Voice "${liveVoice.name}" (${liveVoice.lang}) reported error: ${err || "unavailable"}.`
+            );
+          }
+        };
+
+        updateActiveVoiceInfo(liveVoice, `assigned to utterance`);
+        window.speechSynthesis.speak(utter);
+      } catch (_) {
+        setVoiceBadge("Audio Error", "badge-danger", "Unable to start speech synthesis on this device.");
+      }
+    }, 45);
+    return true;
+  }
+
+  function updateMuteButtons() {
+    const off = state.voiceMuted;
+    const topLabel = off ? "🔇 Voice Off" : "🔊 Voice On";
+    if (els["nav-voice-mute-top"]) {
+      els["nav-voice-mute-top"].textContent = topLabel;
+      els["nav-voice-mute-top"].setAttribute("aria-pressed", String(!off));
+    }
+    if (els["btn-voice-toggle"]) {
+      els["btn-voice-toggle"].textContent = topLabel;
+      els["btn-voice-toggle"].className = off ? "btn btn-outline btn-sm" : "btn btn-primary btn-sm";
+      els["btn-voice-toggle"].setAttribute("aria-pressed", String(!off));
+    }
+    if (els["ctrl-mute"]) {
+      els["ctrl-mute"].textContent = off ? "🔇 Unmute" : "🔊 Mute";
+      els["ctrl-mute"].setAttribute("aria-pressed", String(!off));
+    }
+    if (state.voiceSupported && getExactSelectedVoice()) {
+      setVoiceBadge(off ? "Voice Off" : "Ready", off ? "badge-grey" : "badge-teal", "");
+    }
+  }
+
+  function toggleVoiceEnabled() {
+    state.voiceMuted = !state.voiceMuted;
+    if (state.voiceMuted) {
+      cancelSpeech();
+    }
+    saveVoicePrefs();
+    updateMuteButtons();
+    CP.apiFetch("/api/auth/preferences", {
+      method: "PATCH",
+      body: { voice_enabled: state.voiceMuted ? 0 : 1 },
+    }).catch(() => {});
+    CP.toast(state.voiceMuted ? "Voice guidance turned off." : "Voice guidance turned on.");
+  }
+
+  function testVoice() {
+    if (!state.voiceSupported) {
+      CP.toast("Speech synthesis is not supported in this browser.", "warn");
+      return;
+    }
+    const exactVoice = getExactSelectedVoice();
+    if (!exactVoice) {
+      const langLabel = languageDisplayName(state.selectedLanguage || "");
+      setVoiceBadge(
+        "Language Unavailable",
+        "badge-amber",
+        `No speech voice is installed for ${langLabel} (${state.selectedLanguage}). CognitivePath will not switch languages silently.`
+      );
+      CP.toast(`No voice installed for ${langLabel}.`, "warn");
+      return;
+    }
+
+    const code = baseLang(exactVoice.lang);
+    const sampleText =
+      SAMPLE_SENTENCES[code] ||
+      `CognitivePath voice test using ${exactVoice.name} in ${languageDisplayName(code)}.`;
+
+    if (state.voiceMuted) {
+      setVoiceBadge("Voice Off", "badge-amber", "Voice is currently Off. Testing selected voice directly.");
+    }
+    speak(sampleText, { force: true, ignoreMute: true });
+  }
+
+  function computeRouteKey(route) {
+    if (!route || !route.node_ids) return "";
+    return `${route.route_id || "r"}:${route.node_ids.join("-")}:${route.total_distance_m}`;
+  }
+
+  function setSourceBadge(source) {
+    state.startSource = source;
+    els["nav-source-badge"].className = `badge ${CP.sourceBadgeClass(source)}`;
+    els["nav-source-badge"].innerHTML = `<span class="badge-dot"></span>${CP.escapeHtml(source)}`;
+  }
+
+  function setNavStatus(status) {
+    state.navStatus = status;
+    const pill = els["nav-status-pill"];
+    const tag = els["guidance-state-tag"];
+    const cls =
+      status === "active" ? "badge-teal" :
+      status === "paused" ? "badge-amber" :
+      status === "completed" ? "badge-navy" :
+      status === "stopped" ? "badge-danger" : "badge-grey";
+    const text = status.charAt(0).toUpperCase() + status.slice(1);
+    pill.className = `badge ${cls}`;
+    pill.textContent = text;
+    tag.className = `badge ${cls}`;
+    tag.textContent = text;
+    els["ctrl-pause"].textContent = status === "paused" ? "Resume" : "Pause";
+  }
+
+  /* ---------------- Building / Floor / Room Loading (Clean Empty State) ---------------- */
+  function showEmptyIndoorState() {
+    state.floors = [];
+    state.rooms = [];
+    state.currentFloorId = null;
+    state.currentNodeId = null;
+    state.activeRoute = null;
+    state.primaryRoute = null;
+    state.alternatives = [];
+    els["nav-start"].innerHTML = `<option value="">Your location has not been identified yet</option>`;
+    els["nav-end"].innerHTML = `<option value="">Select a destination</option>`;
+    els["floor-tabs"].innerHTML = `<span class="text-xs text-muted">Select a floor</span>`;
+    if (els["nav-building-meta"]) {
+      els["nav-building-meta"].style.display = "none";
+      els["nav-building-meta"].textContent = "";
+    }
+    if (els["room-inspector"]) els["room-inspector"].style.display = "none";
+    if (els["route-options"]) els["route-options"].style.display = "none";
+    if (els["steps-card"]) els["steps-card"].style.display = "none";
+    if (els["guidance-box"]) els["guidance-box"].style.display = "none";
+    setSourceBadge("Indoor Location Unavailable");
+    if (els["camera-detected-landmark"]) {
+      els["camera-detected-landmark"].innerHTML = `<strong>Current Building &amp; Floor:</strong> Your location has not been identified yet.`;
+    }
+    if (els["camera-result"]) {
+      els["camera-result"].style.display = "none";
+      els["camera-result"].innerHTML = "";
+    }
+    map.clear("Select a building and floor to view the map.");
+  }
+
+  async function loadBuildings() {
+    // Always clear any stale position left over from previous sessions so nothing old reappears!
+    CP.clearLastPosition();
+
+    // Load genuine registered buildings (include demo only when explicitly opened via ?building_id= / ?session_id=)
+    const explicitOpen = Boolean(init.building_id || init.session_id);
+    const res = await CP.apiFetch(`/api/buildings${explicitOpen ? "?include_demo=1" : "?include_demo=0"}`);
+    if (!res.ok) return;
+    state.buildings = res.data.buildings || [];
+
+    const emptyLabel = state.buildings.length ? "Select a building" : "Select a building (none registered yet)";
+    els["nav-building"].innerHTML =
+      `<option value="">${emptyLabel}</option>` +
+      state.buildings.map(
+        (b) => `<option value="${b.id}">${CP.escapeHtml(b.name)}</option>`
+      ).join("");
+
+    if (init.session_id) {
+      await resumeExistingSession(Number(init.session_id));
+      return;
+    }
+
+    if (init.building_id && state.buildings.some((b) => b.id === Number(init.building_id))) {
+      els["nav-building"].value = String(init.building_id);
+      await onBuildingChange({
+        startNodeId: init.start_node_id || "",
+        endNodeId: init.end_node_id || "",
+        autoCalculate: Boolean(init.start_node_id && init.end_node_id),
+      });
+      return;
+    }
+
+    // Default: completely clean empty state! Nothing preselected!
+    els["nav-building"].value = "";
+    showEmptyIndoorState();
+  }
+
+  function updateBuildingMeta(bid) {
+    const meta = els["nav-building-meta"];
+    if (!meta) return;
+    const b = state.buildings.find((x) => x.id === bid);
+    if (!b) { meta.style.display = "none"; return; }
+    const loc = [b.city, b.state, b.country].filter(Boolean).join(", ");
+    const tag = "Indoor Map Available";
+    meta.style.display = "block";
+    meta.textContent = `${tag} · ${b.category}${loc ? " · " + loc : ""} · ${b.floor_count} floor(s), ${b.landmark_count} landmark(s)`;
+  }
+
+  async function onBuildingChange(opts = {}) {
+    const bid = Number(els["nav-building"].value);
+    if (!bid) {
+      showEmptyIndoorState();
+      return;
+    }
+    updateBuildingMeta(bid);
+
+    const [fRes, rRes] = await Promise.all([
+      CP.apiFetch(`/api/buildings/${bid}/floors`),
+      CP.apiFetch(`/api/rooms?building_id=${bid}`),
+    ]);
+    state.floors = fRes.ok ? (fRes.data.floors || []) : [];
+    state.rooms = rRes.ok ? (rRes.data.rooms || []).filter((r) => r.node_id) : [];
+
+    const roomOpts = state.rooms.map(
+      (r) => `<option value="${r.node_id}" data-floor="${r.floor_id}">${CP.escapeHtml(r.name)} (${CP.escapeHtml(r.floor_label)})</option>`
+    ).join("");
+    els["nav-start"].innerHTML = `<option value="">Your location has not been identified yet</option>${roomOpts}`;
+    els["nav-end"].innerHTML = `<option value="">Select a destination</option>${roomOpts}`;
+
+    if (opts.startNodeId) els["nav-start"].value = String(opts.startNodeId);
+    if (opts.endNodeId) els["nav-end"].value = String(opts.endNodeId);
+
+    state.currentFloorId = null;
+    state.activeRoute = null;
+    state.currentNodeId = opts.startNodeId ? Number(opts.startNodeId) : null;
+    renderFloorTabs();
+
+    if (opts.floorId) {
+      await loadFloorMap(opts.floorId);
+    } else {
+      map.clear("Select a floor to view the map.");
+    }
+
+    if (opts.autoCalculate && els["nav-start"].value && els["nav-end"].value) {
+      await calculateRoute();
+    }
+  }
+
+  function renderFloorTabs() {
+    const routeFloors = new Set(
+      state.activeRoute ? state.activeRoute.floors_visited.map((f) => f.floor_id) : []
+    );
+    els["floor-tabs"].innerHTML = state.floors.map((f) => `
+      <button type="button"
+        class="floor-tab ${f.id === state.currentFloorId ? "active" : ""} ${routeFloors.has(f.id) ? "has-route" : ""}"
+        role="tab"
+        aria-selected="${f.id === state.currentFloorId}"
+        data-floor-id="${f.id}">
+        ${CP.escapeHtml(f.label)}
+      </button>
+    `).join("");
+    els["floor-tabs"].querySelectorAll("[data-floor-id]").forEach((btn) => {
+      btn.addEventListener("click", () => loadFloorMap(Number(btn.dataset.floorId)));
+    });
+  }
+
+  async function loadFloorMap(floorId) {
+    state.currentFloorId = floorId;
+    renderFloorTabs();
+    const res = await CP.apiFetch(`/api/floors/${floorId}/map`);
+    if (!res.ok) return;
+    map.setFloorData(res.data);
+    syncMapMarkers();
+  }
+
+  function syncMapMarkers() {
+    const sId = els["nav-start"].value ? Number(els["nav-start"].value) : null;
+    const eId = els["nav-end"].value ? Number(els["nav-end"].value) : null;
+    map.setRoute(state.activeRoute, sId, eId, state.currentNodeId || sId);
+  }
+
+  function handleRoomClick(room) {
+    const inspector = els["room-inspector"];
+    inspector.style.display = "flex";
+    inspector.innerHTML = `
+      <div>
+        <strong>${CP.escapeHtml(room.name)}</strong>
+        ${room.code ? `<span class="badge badge-navy" style="margin-left:6px;">${CP.escapeHtml(room.code)}</span>` : ""}
+        <div class="text-xs text-muted">${CP.escapeHtml(room.description || room.room_type)} · ${room.is_accessible ? "Accessible" : "Stairs only"}</div>
+      </div>
+      <div class="flex gap-2">
+        ${room.node_id ? `
+          <button type="button" class="btn btn-outline btn-sm" id="insp-set-start">Set as Start</button>
+          <button type="button" class="btn btn-primary btn-sm" id="insp-set-end">Navigate Here</button>
+        ` : `<span class="text-xs text-muted">No linked node</span>`}
+      </div>
+    `;
+    const sBtn = document.getElementById("insp-set-start");
+    const eBtn = document.getElementById("insp-set-end");
+    if (sBtn) sBtn.addEventListener("click", () => {
+      els["nav-start"].value = String(room.node_id);
+      setSourceBadge("Manually Selected");
+      state.currentNodeId = room.node_id;
+      syncMapMarkers();
+      CP.toast(`Starting location set to ${room.name}.`);
+    });
+    if (eBtn) eBtn.addEventListener("click", () => {
+      els["nav-end"].value = String(room.node_id);
+      if (els["nav-start"].value) calculateRoute();
+      else CP.toast(`Destination set to ${room.name}. Now choose a starting location.`);
+    });
+  }
+
+  /* ---------------- Route Calculation & Alternatives ---------------- */
+  async function calculateRoute() {
+    els["route-error"].style.display = "none";
+    const bid = Number(els["nav-building"].value);
+    const sId = Number(els["nav-start"].value);
+    const eId = Number(els["nav-end"].value);
+    const accessibleOnly = els["nav-accessible"].checked;
+
+    if (!bid || !sId || !eId) {
+      els["route-error"].textContent = !bid ? "Select a building first." : (!sId ? "Scan a QR code or select your current location." : "Select a destination.");
+      els["route-error"].style.display = "flex";
+      return;
+    }
+    if (sId === eId) {
+      els["route-error"].textContent = "Starting location and destination cannot be identical.";
+      els["route-error"].style.display = "flex";
+      return;
+    }
+
+    const res = await CP.apiFetch("/api/navigation/route", {
+      method: "POST",
+      body: { building_id: bid, start_node_id: sId, end_node_id: eId, accessible_only: accessibleOnly },
+    });
+
+    if (!res.ok) {
+      state.activeRoute = null;
+      els["route-error"].textContent = res.data.error || "Unable to compute route.";
+      els["route-error"].style.display = "flex";
+      els["route-options"].style.display = "none";
+      els["steps-card"].style.display = "none";
+      els["guidance-box"].style.display = "none";
+      syncMapMarkers();
+      return;
+    }
+
+    state.primaryRoute = res.data.primary_route;
+    state.alternatives = res.data.alternatives || [];
+    renderRouteOptions(res.data.blocked_edges || []);
+    selectRoute(state.primaryRoute);
+  }
+
+  function renderRouteOptions(blockedEdges = []) {
+    const all = [state.primaryRoute, ...state.alternatives];
+    let html = all.map((r, idx) => `
+      <button type="button" class="quick-item mb-2" data-route-idx="${idx}" style="${idx === 0 ? "border-color:var(--teal);background:var(--teal-soft);" : ""}">
+        <div class="flex justify-between items-center" style="width:100%;">
+          <strong>${CP.escapeHtml(r.label)}</strong>
+          <span class="badge ${r.is_accessible ? "badge-teal" : "badge-amber"}">${r.is_accessible ? "Step-Free" : "Uses Stairs"}</span>
+        </div>
+        <span>${r.total_distance_m} m · ~${CP.formatDuration(r.estimated_time_s)} · ${r.multi_floor ? r.floors_visited.length + " floors" : "Same floor"}</span>
+      </button>
+    `).join("");
+
+    if (blockedEdges.length) {
+      html += `<div class="alert alert-warn text-xs" style="margin-bottom:0;">
+        <div><strong>${blockedEdges.length} blocked path(s) avoided:</strong> ${blockedEdges.map((b) => CP.escapeHtml(b.from_label + " ↔ " + b.to_label)).join(", ")}</div>
+      </div>`;
+    }
+
+    els["route-options"].innerHTML = html;
+    els["route-options"].style.display = "block";
+    els["route-options"].querySelectorAll("[data-route-idx]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = Number(btn.dataset.routeIdx);
+        const chosen = all[idx];
+        els["route-options"].querySelectorAll("[data-route-idx]").forEach((b) => {
+          b.style.borderColor = "";
+          b.style.background = "";
+        });
+        btn.style.borderColor = "var(--teal)";
+        btn.style.background = "var(--teal-soft)";
+        selectRoute(chosen);
+      });
+    });
+  }
+
+  async function selectRoute(route) {
+    state.activeRoute = route;
+    state.routeKey = computeRouteKey(route);
+    state.spokenSteps = new Set();
+    state.stepIndex = 0;
+    state.currentNodeId = route.node_ids[0];
+    els["steps-card"].style.display = "block";
+    els["guidance-box"].style.display = "block";
+    els["reroute-banner"].style.display = "none";
+
+    const firstFloorId = route.floors_visited[0].floor_id;
+    renderFloorTabs();
+    if (state.currentFloorId !== firstFloorId) {
+      await loadFloorMap(firstFloorId);
+    } else {
+      syncMapMarkers();
+    }
+
+    renderStepsList();
+    renderGuidanceStep(false);
+    setNavStatus("idle");
+  }
+
+  function renderStepsList() {
+    const route = state.activeRoute;
+    if (!route) return;
+    els["steps-summary"].textContent =
+      `${route.total_distance_m} m total · ~${CP.formatDuration(route.estimated_time_s)} · ${route.steps.length} steps`;
+
+    els["steps-list"].innerHTML = route.steps.map((s, idx) => `
+      <div class="step-item ${idx === state.stepIndex ? "active" : ""} ${idx < state.stepIndex ? "done" : ""}" data-step-idx="${idx}" role="button" tabindex="0">
+        <span class="step-badge-num">${idx + 1}</span>
+        <div>
+          <div>${CP.escapeHtml(s.instruction)}</div>
+          <small class="text-muted">${CP.escapeHtml(s.floor_label)}${s.is_floor_change ? " · Floor Transition" : ""}</small>
+        </div>
+        <span class="text-xs mono text-muted">${s.distance_m > 0 ? s.distance_m + "m" : ""}</span>
+      </div>
+    `).join("");
+
+    els["steps-list"].querySelectorAll("[data-step-idx]").forEach((row) => {
+      row.addEventListener("click", () => goToStep(Number(row.dataset.stepIdx), true));
+      row.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          goToStep(Number(row.dataset.stepIdx), true);
+        }
+      });
+    });
+  }
+
+  function remainingDistanceFrom(idx) {
+    if (!state.activeRoute) return 0;
+    return state.activeRoute.steps
+      .slice(idx)
+      .reduce((sum, s) => sum + Number(s.distance_m || 0), 0)
+      .toFixed(1);
+  }
+
+  async function goToStep(idx, autoSpeak = true) {
+    if (!state.activeRoute) return;
+    const total = state.activeRoute.steps.length;
+    state.stepIndex = Math.max(0, Math.min(total - 1, idx));
+    const step = state.activeRoute.steps[state.stepIndex];
+    state.currentNodeId = step.from_node_id;
+
+    // Auto-switch floor map on multi-floor transitions
+    const targetFloor = step.floor_id;
+    if (targetFloor && targetFloor !== state.currentFloorId) {
+      await loadFloorMap(targetFloor);
+    } else {
+      syncMapMarkers();
+    }
+
+    renderStepsList();
+    renderGuidanceStep(autoSpeak);
+
+    if (state.sessionId && state.navStatus === "active") {
+      CP.apiFetch(`/api/navigation/sessions/${state.sessionId}`, {
+        method: "PATCH",
+        body: { status: "active", current_node_id: state.currentNodeId, current_step_index: state.stepIndex },
+      });
+    }
+  }
+
+  function directionSymbol(icon) {
+    switch (icon) {
+      case "left": return "←";
+      case "right": return "→";
+      case "lift": return "⇅";
+      case "stairs": return "⇵";
+      case "destination": return "✓";
+      default: return "↑";
+    }
+  }
+
+  function renderGuidanceStep(shouldSpeak) {
+    const route = state.activeRoute;
+    if (!route) return;
+    const total = route.steps.length;
+    const step = route.steps[state.stepIndex];
+    const pct = total > 1 ? Math.round((state.stepIndex / (total - 1)) * 100) : 100;
+    const destNode = route.nodes[route.nodes.length - 1];
+
+    els["guidance-step-tag"].textContent = `Step ${state.stepIndex + 1} of ${total}`;
+    els["guidance-floor-tag"].textContent = `Current: ${step.floor_label}`;
+    if (els["guidance-dest-floor-tag"] && destNode) {
+      els["guidance-dest-floor-tag"].textContent = `Destination: ${destNode.floor_label}`;
+    }
+    els["guidance-remaining-tag"].textContent = `${remainingDistanceFrom(state.stepIndex)} m remaining`;
+    els["guidance-instruction"].textContent = step.instruction;
+    if (els["guidance-direction-icon"]) {
+      els["guidance-direction-icon"].textContent = directionSymbol(step.icon);
+    }
+    if (els["guidance-next-landmark"]) {
+      const nextStep = route.steps[state.stepIndex + 1];
+      const nextNode = nextStep ? route.nodes.find((n) => n.id === nextStep.from_node_id) : null;
+      if (nextNode && step.action !== "arrive") {
+        els["guidance-next-landmark"].style.display = "block";
+        els["guidance-next-landmark"].textContent = `Next waypoint: ${nextNode.label} (${nextNode.floor_label})`;
+      } else {
+        els["guidance-next-landmark"].style.display = "none";
+      }
+    }
+    els["guidance-progress-fill"].style.width = `${pct}%`;
+    els["guidance-progressbar"].setAttribute("aria-valuenow", String(pct));
+
+    const isLast = state.stepIndex === total - 1;
+    els["ctrl-arrive"].style.display = isLast && state.navStatus !== "completed" ? "inline-flex" : "none";
+    els["ctrl-next"].disabled = isLast;
+    els["ctrl-prev"].disabled = state.stepIndex === 0;
+
+    if (shouldSpeak && state.navStatus !== "paused") {
+      speak(step.instruction, { stepKey: `${state.routeKey}:${state.stepIndex}` });
+    }
+  }
+
+  /* ---------------- Session Lifecycle ---------------- */
+  async function startNavigation() {
+    if (!state.activeRoute) return;
+    const startOpt = els["nav-start"].selectedOptions[0];
+    const endOpt = els["nav-end"].selectedOptions[0];
+    const startName = (startOpt && startOpt.textContent) || state.activeRoute.nodes[0].label;
+    const endName = (endOpt && endOpt.textContent) || state.activeRoute.nodes[state.activeRoute.nodes.length - 1].label;
+
+    if (!state.sessionId) {
+      const res = await CP.apiFetch("/api/navigation/sessions", {
+        method: "POST",
+        body: {
+          building_id: Number(els["nav-building"].value),
+          start_node_id: state.activeRoute.node_ids[0],
+          end_node_id: state.activeRoute.node_ids[state.activeRoute.node_ids.length - 1],
+          start_label: startName,
+          end_label: endName,
+          start_source: state.startSource === "Indoor Location Unavailable" ? "Manually Selected" : state.startSource,
+          accessible_only: els["nav-accessible"].checked,
+          route_id: state.activeRoute.route_id,
+        },
+      });
+      if (res.ok) {
+        state.sessionId = res.data.session_id;
+        CP.toast("Guided navigation session started and saved.");
+      }
+    }
+    setNavStatus("active");
+    renderGuidanceStep(false);
+
+    if (state.startSource === "Indoor Location Unavailable") {
+      CP.toast("Indoor location is unknown. Scan a registered landmark/QR or select your starting location manually to enable verified route deviation alerts.", "warn");
+    }
+    if (window.CP_ALERTS && window.CP_ALERTS.recordActivity) {
+      window.CP_ALERTS.recordActivity();
+    }
+
+    // Announce starting location, destination, and first real route step once on navigation start
+    const firstStep = state.activeRoute.steps[state.stepIndex];
+    const announcementKey = `${state.routeKey}:start:${state.stepIndex}`;
+    const startAnnouncement =
+      `Starting navigation from ${startName} to ${endName}. ` +
+      (firstStep ? firstStep.instruction : "");
+    state.spokenSteps.add(`${state.routeKey}:${state.stepIndex}`);
+    speak(startAnnouncement, { stepKey: announcementKey });
+  }
+
+  async function togglePause() {
+    if (!state.sessionId && state.navStatus === "idle") return;
+    const next = state.navStatus === "paused" ? "active" : "paused";
+    setNavStatus(next);
+    if (next === "paused") {
+      cancelSpeech();
+    } else if (state.activeRoute) {
+      speak(`Navigation resumed. ${state.activeRoute.steps[state.stepIndex].instruction}`, { force: true });
+    }
+    if (state.sessionId) {
+      await CP.apiFetch(`/api/navigation/sessions/${state.sessionId}`, {
+        method: "PATCH",
+        body: { status: next, current_node_id: state.currentNodeId, current_step_index: state.stepIndex },
+      });
+    }
+  }
+
+  async function confirmArrival() {
+    setNavStatus("completed");
+    els["ctrl-arrive"].style.display = "none";
+    const destLabel = state.activeRoute
+      ? state.activeRoute.nodes[state.activeRoute.nodes.length - 1].label
+      : "your destination";
+    if (state.sessionId) {
+      await CP.apiFetch(`/api/navigation/sessions/${state.sessionId}`, {
+        method: "PATCH",
+        body: { status: "completed", current_node_id: state.currentNodeId, current_step_index: state.stepIndex },
+      });
+    }
+    speak(`You have reached your destination, ${destLabel}. Arrival confirmed. Navigation complete.`, { force: true });
+    CP.toast("Arrival confirmed! Session marked completed in history.");
+    state.sessionId = null;
+  }
+
+  async function stopNavigation() {
+    cancelSpeech();
+    setNavStatus("stopped");
+    if (state.sessionId) {
+      await CP.apiFetch(`/api/navigation/sessions/${state.sessionId}`, {
+        method: "PATCH",
+        body: { status: "cancelled", current_node_id: state.currentNodeId, current_step_index: state.stepIndex },
+      });
+    }
+    state.sessionId = null;
+    CP.toast("Navigation stopped.", "warn");
+  }
+
+  async function resumeExistingSession(sessionId) {
+    const res = await CP.apiFetch(`/api/navigation/sessions/${sessionId}`);
+    if (!res.ok) {
+      CP.toast("Could not load saved session.", "error");
+      return;
+    }
+    const s = res.data.session;
+    els["nav-building"].value = String(s.building_id);
+    els["nav-accessible"].checked = Boolean(s.accessible_only);
+    setSourceBadge(s.start_source || "Manually Selected");
+    await onBuildingChange({ startNodeId: s.start_node_id, endNodeId: s.end_node_id });
+    state.sessionId = s.status === "active" || s.status === "paused" ? s.id : null;
+    state.activeRoute = s.route;
+    state.routeKey = computeRouteKey(s.route);
+    state.spokenSteps = new Set();
+    state.primaryRoute = s.route;
+    state.alternatives = [];
+    state.stepIndex = s.current_step_index || 0;
+    state.currentNodeId = s.current_node_id || s.start_node_id;
+    els["steps-card"].style.display = "block";
+    els["guidance-box"].style.display = "block";
+    if (s.route && s.route.floors_visited && s.route.floors_visited[0]) {
+      await loadFloorMap(s.route.floors_visited[0].floor_id);
+    }
+    renderStepsList();
+    renderGuidanceStep(false);
+    setNavStatus(s.status);
+  }
+
+  /* ---------------- Dynamic Rerouting ---------------- */
+  function openRerouteModal() {
+    if (!state.activeRoute || !state.activeRoute.segments.length) return;
+    const segs = state.activeRoute.segments;
+    const nodeLabels = {};
+    state.activeRoute.nodes.forEach((n) => { nodeLabels[n.id] = n.label; });
+    els["block-segment-select"].innerHTML = segs.map(
+      (seg) => `<option value="${seg.edge_id}">${CP.escapeHtml(nodeLabels[seg.from_node_id] || seg.from_node_id)} ↔ ${CP.escapeHtml(nodeLabels[seg.to_node_id] || seg.to_node_id)} (${seg.edge_type}, ${seg.distance_m} m)</option>`
+    ).join("");
+    els["block-modal"].classList.add("open");
+  }
+
+  async function performReroute() {
+    const blockedEdgeId = Number(els["block-segment-select"].value);
+    els["block-modal"].classList.remove("open");
+
+    const currentNode = state.currentNodeId || state.activeRoute.node_ids[0];
+    let res;
+    if (state.sessionId) {
+      res = await CP.apiFetch(`/api/navigation/sessions/${state.sessionId}/recalculate`, {
+        method: "POST",
+        body: {
+          current_node_id: currentNode,
+          accessible_only: els["nav-accessible"].checked,
+          blocked_edge_ids: [blockedEdgeId],
+          reason: "A corridor segment ahead was reported blocked.",
+        },
+      });
+    } else {
+      res = await CP.apiFetch("/api/navigation/route", {
+        method: "POST",
+        body: {
+          building_id: Number(els["nav-building"].value),
+          start_node_id: currentNode,
+          end_node_id: Number(els["nav-end"].value),
+          accessible_only: els["nav-accessible"].checked,
+          blocked_edge_ids: [blockedEdgeId],
+        },
+      });
+    }
+
+    if (!res.ok) {
+      els["reroute-banner"].textContent = res.data.error || "No alternative route available around the blocked corridor.";
+      els["reroute-banner"].style.display = "flex";
+      speak("Warning. No alternate route is available around the blocked segment.");
+      return;
+    }
+
+    const newRoute = res.data.route || res.data.primary_route;
+    state.activeRoute = newRoute;
+    state.routeKey = computeRouteKey(newRoute) + `:reroute:${Date.now()}`;
+    state.spokenSteps = new Set();
+    state.stepIndex = 0;
+    renderStepsList();
+    syncMapMarkers();
+    els["reroute-banner"].innerHTML = `<strong>Route Recalculated:</strong> Bypassed the blocked segment. New path is ${newRoute.total_distance_m} m (~${CP.formatDuration(newRoute.estimated_time_s)}).`;
+    els["reroute-banner"].style.display = "flex";
+    renderGuidanceStep(false);
+    const first = newRoute.steps[0];
+    state.spokenSteps.add(`${state.routeKey}:0`);
+    speak(`Route recalculated due to a blocked corridor. ${first ? first.instruction : ""}`, { force: true });
+    CP.toast("Route dynamically recalculated!", "warn");
+  }
+
+  /* ---------------- Camera Navigation & Real-Time QR Scanning ---------------- */
+  function setCameraStatus(text, cls = "badge-grey") {
+    if (!els["camera-status-badge"]) return;
+    els["camera-status-badge"].className = `badge ${cls}`;
+    els["camera-status-badge"].innerHTML = `<span class="badge-dot"></span>${CP.escapeHtml(text)}`;
+  }
+
+  function updateDetectedLandmarkBox(lm, confPct = null, sourceLabel = "") {
+    const el = els["camera-detected-landmark"];
+    if (!el) return;
+    if (!lm) {
+      el.innerHTML = `<strong>Detected Landmark:</strong> None detected yet.`;
+      return;
+    }
+    const floorText = lm.floor_number !== undefined && lm.floor_number !== null
+      ? `${lm.floor_label} (Level ${lm.floor_number})`
+      : lm.floor_label;
+    el.innerHTML =
+      `<strong>Detected Landmark:</strong> ${CP.escapeHtml(lm.name)}<br />` +
+      `<strong>Building:</strong> ${CP.escapeHtml(lm.building_name)} · ` +
+      `<strong>Floor:</strong> ${CP.escapeHtml(floorText)}` +
+      (confPct !== null ? ` · <strong>Confidence:</strong> ${confPct}%` : "") +
+      (sourceLabel ? ` · <span class="badge ${CP.sourceBadgeClass(sourceLabel)}" style="padding:2px 7px;font-size:0.66rem;">${CP.escapeHtml(sourceLabel)}</span>` : "");
+  }
+
+  async function refreshCameraDevices() {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.enumerateDevices) return;
+    try {
+      const all = await navigator.mediaDevices.enumerateDevices();
+      state.cameraDevices = all.filter((d) => d.kind === "videoinput");
+      const count = state.cameraDevices.length;
+      if (els["btn-cam-switch"]) {
+        if (count > 1) {
+          els["btn-cam-switch"].disabled = !state.cameraStream;
+          els["btn-cam-switch"].textContent = `🔄 Switch Camera (${count})`;
+        } else {
+          els["btn-cam-switch"].disabled = true;
+          els["btn-cam-switch"].textContent = count === 1 ? "Single Camera" : "No Switch";
+        }
+      }
+      if (state.cameraStream && els["camera-device-label"]) {
+        const track = state.cameraStream.getVideoTracks()[0];
+        const trackLabel = (track && track.label) || "Default Camera";
+        els["camera-device-label"].textContent = `Camera device: ${trackLabel}${count > 1 ? ` (${state.cameraIndex + 1} of ${count})` : ""}`;
+      }
+    } catch (_) {}
+  }
+
+  function releaseCameraTracks() {
+    stopContinuousScan();
+    if (state.cameraStream) {
+      try {
+        state.cameraStream.getTracks().forEach((t) => t.stop());
+      } catch (_) {}
+      state.cameraStream = null;
+    }
+    if (els["camera-video"]) els["camera-video"].srcObject = null;
+  }
+
+  function describeCameraError(err) {
+    const name = (err && err.name) || "";
+    if (!window.isSecureContext && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
+      return { badge: "HTTPS Required", msg: "Browser camera access requires HTTPS or localhost. Use image upload or manual starting location selection." };
+    }
+    if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+      return { badge: "Permission Denied", msg: "Camera permission was denied. Allow camera access in your browser settings and click Open Camera again, or use image upload / manual selection." };
+    }
+    if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+      return { badge: "Camera Unavailable", msg: "No camera device was detected on this computer or phone. Use image upload or manual starting location selection." };
+    }
+    if (name === "NotReadableError" || name === "TrackStartError") {
+      return { badge: "Camera In Use", msg: "Your camera is currently busy in another browser tab or application. Close the other camera app and try again." };
+    }
+    if (name === "SecurityError") {
+      return { badge: "Blocked", msg: "Browser security settings blocked camera access. Open CognitivePath via HTTPS or localhost." };
+    }
+    return { badge: "Camera Error", msg: `Could not open camera (${(err && err.message) || name || "unknown error"}). Use image upload or manual location fallback.` };
+  }
+
+  async function startCamera(deviceId = null) {
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      setCameraStatus("Camera Unavailable", "badge-danger");
+      showCameraResult({ ok: false, error: "MediaDevices Camera API is unavailable in this browser or context (requires HTTPS or localhost). Use image upload or manual location fallback." });
+      return;
+    }
+
+    // Release any previous stream first to prevent conflicts on switch
+    releaseCameraTracks();
+    setCameraStatus("Requesting Permission…", "badge-amber");
+    if (els["camera-device-label"]) els["camera-device-label"].textContent = "Waiting for browser camera permission…";
+
+    const videoConstraint = deviceId
+      ? { deviceId: { exact: deviceId }, width: { ideal: 1280 }, height: { ideal: 720 } }
+      : { facingMode: { ideal: state.facingMode }, width: { ideal: 1280 }, height: { ideal: 720 } };
+
+    let stream = null;
+    try {
+      stream = await navigator.mediaDevices.getUserMedia({ video: videoConstraint, audio: false });
+    } catch (firstErr) {
+      // Retry with minimal constraints for single-webcam laptops that reject ideal resolution/facingMode
+      if (firstErr && firstErr.name === "OverconstrainedError") {
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({ video: true, audio: false });
+        } catch (retryErr) {
+          const info = describeCameraError(retryErr);
+          setCameraStatus(info.badge, "badge-danger");
+          if (els["camera-device-label"]) els["camera-device-label"].textContent = `Camera device: ${info.badge}`;
+          showCameraResult({ ok: false, error: info.msg });
+          return;
+        }
+      } else {
+        const info = describeCameraError(firstErr);
+        setCameraStatus(info.badge, "badge-danger");
+        if (els["camera-device-label"]) els["camera-device-label"].textContent = `Camera device: ${info.badge}`;
+        showCameraResult({ ok: false, error: info.msg });
+        return;
+      }
+    }
+
+    state.cameraStream = stream;
+    const video = els["camera-video"];
+    video.srcObject = stream;
+    video.style.display = "block";
+    els["camera-placeholder"].style.display = "none";
+    els["camera-reticle"].style.display = "block";
+
+    els["btn-cam-start"].disabled = true;
+    els["btn-cam-stop"].disabled = false;
+    els["btn-cam-capture"].disabled = false;
+    els["btn-cam-scan"].disabled = false;
+
+    setCameraStatus("Camera Active", "badge-teal");
+    await refreshCameraDevices();
+    if (deviceId) {
+      const idx = state.cameraDevices.findIndex((d) => d.deviceId === deviceId);
+      if (idx >= 0) state.cameraIndex = idx;
+    }
+    CP.toast("Camera active. Click Start Scanning for live QR detection or Scan QR Code for a single frame.");
+  }
+
+  function stopCamera() {
+    releaseCameraTracks();
+    els["camera-video"].style.display = "none";
+    els["camera-placeholder"].style.display = "block";
+    els["camera-reticle"].style.display = "none";
+    els["btn-cam-start"].disabled = false;
+    els["btn-cam-stop"].disabled = true;
+    els["btn-cam-capture"].disabled = true;
+    els["btn-cam-scan"].disabled = true;
+    els["btn-cam-switch"].disabled = true;
+    setCameraStatus("Inactive", "badge-grey");
+    if (els["camera-device-label"]) els["camera-device-label"].textContent = "Camera device: Stopped (tracks released)";
+  }
+
+  async function switchCamera() {
+    if (!state.cameraStream) return;
+    await refreshCameraDevices();
+    if (state.cameraDevices.length > 1) {
+      state.cameraIndex = (state.cameraIndex + 1) % state.cameraDevices.length;
+      const nextDev = state.cameraDevices[state.cameraIndex];
+      await startCamera(nextDev.deviceId);
+    } else {
+      state.facingMode = state.facingMode === "environment" ? "user" : "environment";
+      await startCamera(null);
+    }
+  }
+
+  function grabScaledFrameDataUrl(maxWidth = 720, quality = 0.8) {
+    const video = els["camera-video"];
+    if (!video || !video.videoWidth || !video.videoHeight) return null;
+    const scale = Math.min(1, maxWidth / video.videoWidth);
+    const w = Math.max(1, Math.round(video.videoWidth * scale));
+    const h = Math.max(1, Math.round(video.videoHeight * scale));
+    const canvas = els["camera-canvas"];
+    canvas.width = w;
+    canvas.height = h;
+    canvas.getContext("2d").drawImage(video, 0, 0, w, h);
+    return canvas.toDataURL("image/jpeg", quality);
+  }
+
+  async function scanCurrentFrame(isContinuous = false) {
+    if (state.scanInFlight) return;
+    const dataUrl = grabScaledFrameDataUrl(isContinuous ? 640 : 960, isContinuous ? 0.78 : 0.88);
+    if (!dataUrl) {
+      if (!isContinuous) CP.toast("Camera is still initializing. Try again in a moment.", "warn");
+      return;
+    }
+
+    state.scanInFlight = true;
+    if (!isContinuous) {
+      els["btn-cam-capture"].disabled = true;
+      els["btn-cam-capture"].textContent = "Scanning…";
+      setCameraStatus("Analyzing Frame…", "badge-amber");
+    }
+
+    try {
+      const res = await CP.apiFetch("/api/landmarks/identify", {
+        method: "POST",
+        body: { image_data: dataUrl, building_id: Number(els["nav-building"].value) },
+      });
+      const d = res.data || {};
+      if (isContinuous) {
+        // In live scanning loop, update UI only when a QR was actually decoded or landmark matched
+        if (d.matched && d.landmark) {
+          const qrKey = d.detected_text || String(d.landmark.id);
+          const now = Date.now();
+          if (qrKey !== state.lastScannedQr || now - state.lastScannedAt > 6000) {
+            state.lastScannedQr = qrKey;
+            state.lastScannedAt = now;
+            setCameraStatus("Landmark Verified", "badge-teal");
+            await showCameraResult(d);
+            stopContinuousScan(); // Pause live scan once verified so user can follow directions
+          }
+        } else if (d.detected_text && d.method === "OpenCV QR Code Detection") {
+          // Unknown/unregistered QR decoded honestly!
+          const now = Date.now();
+          if (d.detected_text !== state.lastScannedQr || now - state.lastScannedAt > 5000) {
+            state.lastScannedQr = d.detected_text;
+            state.lastScannedAt = now;
+            setCameraStatus("Unknown QR", "badge-danger");
+            await showCameraResult(d);
+          }
+        }
+      } else {
+        setCameraStatus(d.matched ? "Landmark Verified" : (d.detected_text ? "Unknown QR" : "No Match"), d.matched ? "badge-teal" : "badge-amber");
+        await showCameraResult(d);
+      }
+    } finally {
+      state.scanInFlight = false;
+      if (!isContinuous) {
+        els["btn-cam-capture"].disabled = !state.cameraStream;
+        els["btn-cam-capture"].textContent = "Scan QR Code";
+      }
+    }
+  }
+
+  function startContinuousScan() {
+    if (!state.cameraStream || state.scanningActive) return;
+    state.scanningActive = true;
+    state.lastScannedQr = "";
+    els["btn-cam-scan"].textContent = "⏸ Pause Scanning";
+    els["btn-cam-scan"].setAttribute("aria-pressed", "true");
+    setCameraStatus("Scanning QR…", "badge-amber");
+
+    // Efficient polling with inFlight lock — never queues overlapping requests
+    scanTimer = setInterval(() => {
+      if (!state.cameraStream || document.hidden) return;
+      scanCurrentFrame(true);
+    }, 900);
+  }
+
+  function stopContinuousScan() {
+    state.scanningActive = false;
+    if (scanTimer) {
+      clearInterval(scanTimer);
+      scanTimer = null;
+    }
+    if (els["btn-cam-scan"]) {
+      els["btn-cam-scan"].textContent = "▶ Start Scanning";
+      els["btn-cam-scan"].setAttribute("aria-pressed", "false");
+    }
+    if (state.cameraStream) {
+      setCameraStatus("Camera Active", "badge-teal");
+    }
+  }
+
+  function toggleContinuousScan() {
+    if (state.scanningActive) stopContinuousScan();
+    else startContinuousScan();
+  }
+
+  async function captureAndIdentify() {
+    await scanCurrentFrame(false);
+  }
+
+  // Always release camera tracks when leaving page or switching tabs
+  window.addEventListener("pagehide", releaseCameraTracks);
+  window.addEventListener("beforeunload", releaseCameraTracks);
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden && state.scanningActive) {
+      stopContinuousScan();
+    }
+  });
+
+  async function uploadLandmarkImage(file) {
+    if (!file) return;
+    const fd = new FormData();
+    fd.append("image", file);
+    fd.append("building_id", els["nav-building"].value);
+    const res = await CP.apiFetch("/api/landmarks/identify", { method: "POST", body: fd });
+    showCameraResult(res.data);
+  }
+
+  async function matchManualSign() {
+    const txt = els["manual-sign-input"].value.trim();
+    if (!txt) return;
+    const res = await CP.apiFetch("/api/landmarks/match-text", {
+      method: "POST",
+      body: { sign_text: txt, building_id: Number(els["nav-building"].value) },
+    });
+    showCameraResult(res.data);
+  }
+
+  async function applyConfirmedLandmark(lm, source) {
+    if (!lm || !lm.node_id) {
+      CP.toast("This landmark is not linked to a navigation node yet.", "warn");
+      return;
+    }
+    const currentBuildingId = Number(els["nav-building"].value);
+    // Save previous planned start node before updating current position so Guide Me Back works!
+    const previousStartNodeId = state.activeRoute ? state.activeRoute.node_ids[0] : null;
+    const savedEnd = els["nav-end"].value;
+
+    // Detect route deviation ONLY from reliable verified camera positioning!
+    const hadActiveRoute = Boolean(state.activeRoute && savedEnd && Number(savedEnd) !== lm.node_id);
+    const deviated =
+      hadActiveRoute &&
+      source === "Camera Landmark Identified" &&
+      !state.activeRoute.node_ids.includes(lm.node_id);
+
+    if (window.CP_ALERTS && typeof window.CP_ALERTS.recordActivity === "function") {
+      window.CP_ALERTS.recordActivity();
+    }
+
+    setSourceBadge(source);
+    state.currentNodeId = lm.node_id;
+    // Do NOT persist indoor QR position to localStorage so stale locations never return after refresh!
+
+    if (lm.building_id && lm.building_id !== currentBuildingId) {
+      els["nav-building"].value = String(lm.building_id);
+      await onBuildingChange({ startNodeId: lm.node_id, floorId: lm.floor_id });
+    } else {
+      els["nav-start"].value = String(lm.node_id);
+      await loadFloorMap(lm.floor_id);
+      if (savedEnd) els["nav-end"].value = savedEnd;
+    }
+
+    if (deviated) {
+      const doGuideBack = async () => {
+        if (!previousStartNodeId || previousStartNodeId === lm.node_id) {
+          CP.toast("You are already near your starting location.", "info");
+          return;
+        }
+        els["nav-start"].value = String(lm.node_id);
+        els["nav-end"].value = String(previousStartNodeId);
+        state.sessionId = null;
+        await calculateRoute();
+      };
+      const doRecalc = async () => {
+        els["nav-start"].value = String(lm.node_id);
+        if (savedEnd) els["nav-end"].value = savedEnd;
+        await calculateRoute();
+      };
+
+      els["reroute-banner"].innerHTML =
+        `<div><strong>Route Deviation Detected at ${CP.escapeHtml(lm.name)} (${CP.escapeHtml(lm.floor_label)}).</strong> ` +
+        `Choose a safe recovery option:</div>` +
+        `<div class="flex flex-wrap gap-2 mt-2">` +
+        `<button type="button" class="btn btn-primary btn-sm" id="dev-guide-back-btn">↩ Guide Me Back</button>` +
+        `<button type="button" class="btn btn-amber btn-sm" id="dev-recalc-btn">Recalculate Route</button>` +
+        `</div>`;
+      els["reroute-banner"].style.display = "flex";
+      const gbBtn = document.getElementById("dev-guide-back-btn");
+      const rcBtn = document.getElementById("dev-recalc-btn");
+      if (gbBtn) gbBtn.addEventListener("click", doGuideBack);
+      if (rcBtn) rcBtn.addEventListener("click", doRecalc);
+
+      if (window.CP_ALERTS && typeof window.CP_ALERTS.triggerDeviationAlert === "function") {
+        const resAlert = await window.CP_ALERTS.triggerDeviationAlert({
+          landmark: lm,
+          buildingId: lm.building_id || currentBuildingId,
+          onGuideBack: doGuideBack,
+          onRecalculate: doRecalc,
+        });
+        if (!resAlert || !resAlert.shown) {
+          speak(`Route deviation detected. You are at ${lm.name} on ${lm.floor_label}. Recalculating your route.`, { force: true });
+          await doRecalc();
+        }
+      } else {
+        speak(`Route deviation detected. You are at ${lm.name} on ${lm.floor_label}. Recalculating your route.`, { force: true });
+        await doRecalc();
+      }
+      CP.toast(`Route deviation detected at ${lm.name}.`, "warn");
+    } else {
+      CP.toast(`Indoor location confirmed: ${lm.name} (${lm.building_name}, ${lm.floor_label}).`);
+      if (hadActiveRoute) {
+        await calculateRoute();
+      } else {
+        speak(`Location verified: ${lm.name} on ${lm.floor_label}, ${lm.building_name}.`, { force: true });
+      }
+    }
+  }
+
+  async function showCameraResult(data) {
+    const box = els["camera-result"];
+    box.style.display = "block";
+    if (!data || data.ok === false) {
+      box.innerHTML = `<div class="alert alert-error text-xs" style="margin-bottom:0;">${CP.escapeHtml((data && data.error) || "Recognition error.")}</div>`;
+      return;
+    }
+
+    if (data.matched && data.landmark) {
+      const lm = data.landmark;
+      const confPct = Math.round((data.confidence || 0) * 100);
+      const isCamera = data.source_label === "Camera Landmark Identified";
+      const autoConfirmed = isCamera && data.position_confirmed && Boolean(lm.node_id);
+      const floorText = lm.floor_number !== undefined && lm.floor_number !== null
+        ? `${lm.floor_label} (Level ${lm.floor_number})`
+        : lm.floor_label;
+
+      box.innerHTML = `
+        <div class="alert alert-info text-xs" style="flex-direction:column;margin-bottom:0;">
+          <div><strong>${CP.escapeHtml(data.message)}</strong></div>
+          <div>
+            <strong>Building:</strong> ${CP.escapeHtml(lm.building_name)} ·
+            <strong>Floor:</strong> ${CP.escapeHtml(floorText)} ·
+            <strong>Landmark:</strong> ${CP.escapeHtml(lm.name)}
+          </div>
+          <div>Method: ${CP.escapeHtml(data.method || "Manual Sign Lookup")} · Confidence: <strong>${confPct}%</strong>${data.detected_text ? ` · Payload: <code class="mono">${CP.escapeHtml(data.detected_text)}</code>` : ""}</div>
+          ${autoConfirmed
+            ? `<div style="font-weight:700;color:var(--teal-dark);margin-top:4px;">✓ Indoor location confirmed and updated on the map.</div>`
+            : `<button type="button" class="btn btn-primary btn-sm mt-2" id="confirm-landmark-btn">
+                Update Position to ${CP.escapeHtml(lm.name)} (${CP.escapeHtml(lm.floor_label)})
+              </button>`
+          }
+        </div>
+      `;
+
+      if (autoConfirmed) {
+        updateDetectedLandmarkBox(lm, confPct, "Camera Landmark Identified");
+        await applyConfirmedLandmark(lm, "Camera Landmark Identified");
+      } else {
+        updateDetectedLandmarkBox(lm, confPct, isCamera ? "Camera Landmark Identified" : "Manually Selected");
+        const btn = document.getElementById("confirm-landmark-btn");
+        if (btn) {
+          btn.addEventListener("click", async () => {
+            const source = isCamera ? "Camera Landmark Identified" : "Manually Selected";
+            await applyConfirmedLandmark(lm, source);
+          });
+        }
+      }
+    } else {
+      updateDetectedLandmarkBox(null);
+      const quality = data.quality
+        ? `<div class="mt-2" style="opacity:0.85;">Frame quality: ${data.quality.width}×${data.quality.height}px · brightness ${data.quality.brightness} · sharpness ${data.quality.sharpness_variance}</div>`
+        : "";
+      const hints = (data.hints || []).map((h) => `<li>${CP.escapeHtml(h)}</li>`).join("");
+      box.innerHTML = `
+        <div class="alert alert-warn text-xs" style="flex-direction:column;margin-bottom:0;">
+          <strong>${CP.escapeHtml(data.message || "Indoor location not identified.")}</strong>
+          ${quality}
+          ${hints ? `<ul style="margin:6px 0 0 16px;padding:0;">${hints}</ul>` : ""}
+        </div>
+      `;
+    }
+  }
+
+  /* ---------------- Keyboard Shortcuts ---------------- */
+  function bindShortcuts() {
+    document.addEventListener("keydown", (e) => {
+      if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
+      if (!state.activeRoute) return;
+      if (e.key === "r" || e.key === "R") {
+        speak(state.activeRoute.steps[state.stepIndex].instruction, { force: true });
+      } else if (e.key === "n" || e.key === "N") {
+        goToStep(state.stepIndex + 1, true);
+      } else if (e.key === "p" || e.key === "P") {
+        goToStep(state.stepIndex - 1, true);
+      } else if (e.key === "m" || e.key === "M") {
+        toggleVoiceEnabled();
+      }
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    cacheEls();
+    map = CPMap(document.getElementById("indoor-map-svg"), document.getElementById("map-viewport"), {
+      onRoomClick: handleRoomClick,
+      onZoomChange: (pct) => { els["zoom-label"].textContent = `${pct}%`; },
+    });
+
+    setSourceBadge(state.startSource);
+    initVoiceEngine();
+
+    els["nav-building"].addEventListener("change", () => onBuildingChange());
+    els["nav-start"].addEventListener("change", () => {
+      if (els["nav-start"].value) {
+        setSourceBadge("Manually Selected");
+        state.currentNodeId = Number(els["nav-start"].value);
+      }
+      syncMapMarkers();
+    });
+    els["nav-end"].addEventListener("change", syncMapMarkers);
+    els["nav-accessible"].addEventListener("change", () => {
+      if (els["nav-start"].value && els["nav-end"].value) calculateRoute();
+    });
+
+    els["btn-calc-route"].addEventListener("click", calculateRoute);
+    els["btn-swap"].addEventListener("click", () => {
+      const a = els["nav-start"].value;
+      els["nav-start"].value = els["nav-end"].value;
+      els["nav-end"].value = a;
+      syncMapMarkers();
+      if (els["nav-start"].value && els["nav-end"].value) calculateRoute();
+    });
+
+    els["zoom-in"].addEventListener("click", () => map.zoomIn());
+    els["zoom-out"].addEventListener("click", () => map.zoomOut());
+    els["zoom-reset"].addEventListener("click", () => map.resetView());
+
+    els["ctrl-start"].addEventListener("click", startNavigation);
+    els["ctrl-prev"].addEventListener("click", () => goToStep(state.stepIndex - 1, true));
+    els["ctrl-next"].addEventListener("click", () => goToStep(state.stepIndex + 1, true));
+    els["ctrl-pause"].addEventListener("click", togglePause);
+    els["ctrl-repeat"].addEventListener("click", () => {
+      if (state.activeRoute) speak(state.activeRoute.steps[state.stepIndex].instruction, { force: true });
+    });
+    els["ctrl-mute"].addEventListener("click", toggleVoiceEnabled);
+    els["nav-voice-mute-top"].addEventListener("click", toggleVoiceEnabled);
+    els["btn-voice-toggle"].addEventListener("click", toggleVoiceEnabled);
+    els["btn-voice-test"].addEventListener("click", testVoice);
+    els["voice-lang-select"].addEventListener("change", (e) => {
+      cancelSpeech();
+      state.selectedLanguage = e.target.value;
+      state.selectedVoiceKey = "";
+      renderVoiceDropdownForLanguage(false);
+      saveVoicePrefs();
+    });
+    els["voice-select"].addEventListener("change", (e) => {
+      cancelSpeech();
+      state.selectedVoiceKey = e.target.value;
+      const chosen = getExactSelectedVoice();
+      if (chosen) {
+        updateActiveVoiceInfo(chosen, "ready");
+        if (!state.voiceMuted) setVoiceBadge("Ready", "badge-teal", "");
+      }
+      saveVoicePrefs();
+    });
+    els["voice-rate"].addEventListener("input", (e) => {
+      state.speechRate = Number(e.target.value);
+      els["voice-rate-val"].textContent = `${state.speechRate.toFixed(2)}×`;
+      saveVoicePrefs();
+    });
+    els["voice-volume"].addEventListener("input", (e) => {
+      state.speechVolume = Number(e.target.value);
+      els["voice-volume-val"].textContent = `${Math.round(state.speechVolume * 100)}%`;
+      saveVoicePrefs();
+    });
+    els["ctrl-reroute"].addEventListener("click", openRerouteModal);
+    els["ctrl-focus-mode"].addEventListener("click", () => {
+      const on = document.body.classList.toggle("focus-mode");
+      els["ctrl-focus-mode"].textContent = on ? "Exit Focus Mode" : "Calm Focus Mode";
+      els["ctrl-focus-mode"].setAttribute("aria-pressed", String(on));
+    });
+    els["ctrl-save-route"].addEventListener("click", async () => {
+      if (!state.activeRoute) return;
+      const startOpt = els["nav-start"].selectedOptions[0];
+      const endOpt = els["nav-end"].selectedOptions[0];
+      const res = await CP.apiFetch("/api/saved-routes", {
+        method: "POST",
+        body: {
+          building_id: Number(els["nav-building"].value),
+          start_node_id: state.activeRoute.node_ids[0],
+          end_node_id: state.activeRoute.node_ids[state.activeRoute.node_ids.length - 1],
+          start_label: startOpt ? startOpt.textContent : state.activeRoute.nodes[0].label,
+          end_label: endOpt ? endOpt.textContent : state.activeRoute.nodes[state.activeRoute.nodes.length - 1].label,
+          accessible_only: els["nav-accessible"].checked,
+        },
+      });
+      if (res.ok) {
+        CP.toast(res.data.already_saved ? "This route is already in your Saved Routes." : "Route saved to My Saved Routes!");
+      } else {
+        CP.toast(res.data.error || "Could not save route.", "error");
+      }
+    });
+    els["ctrl-guide-back"].addEventListener("click", async () => {
+      if (!state.activeRoute) return;
+      // Real reverse Dijkstra route from current/end node back to original start node
+      const origStart = state.activeRoute.node_ids[0];
+      const currentPos = state.currentNodeId || state.activeRoute.node_ids[state.activeRoute.node_ids.length - 1];
+      if (currentPos === origStart) {
+        CP.toast("You are already at your starting location.", "info");
+        return;
+      }
+      els["nav-start"].value = String(currentPos);
+      els["nav-end"].value = String(origStart);
+      state.sessionId = null;
+      await calculateRoute();
+      CP.toast("Calculated return route back to your starting location.");
+      if (state.activeRoute) {
+        speak(`Guide me back activated. ${state.activeRoute.steps[0].instruction}`, { force: true });
+      }
+    });
+    // Record navigation step activity for gentle inactivity timer
+    const origGoToStep = goToStep;
+    els["ctrl-next"].addEventListener("click", () => {
+      if (window.CP_ALERTS && window.CP_ALERTS.recordActivity) window.CP_ALERTS.recordActivity();
+    });
+    els["ctrl-prev"].addEventListener("click", () => {
+      if (window.CP_ALERTS && window.CP_ALERTS.recordActivity) window.CP_ALERTS.recordActivity();
+    });
+    // Ask patient to verify indoor location when unknown during active navigation
+    const origStartNav = startNavigation;
+    void origGoToStep;
+    void origStartNav;
+    els["block-modal-cancel"].addEventListener("click", () => els["block-modal"].classList.remove("open"));
+    els["block-modal-confirm"].addEventListener("click", performReroute);
+    els["ctrl-arrive"].addEventListener("click", confirmArrival);
+    els["ctrl-stop"].addEventListener("click", stopNavigation);
+
+    els["btn-cam-start"].addEventListener("click", () => startCamera(null));
+    els["btn-cam-scan"].addEventListener("click", toggleContinuousScan);
+    els["btn-cam-switch"].addEventListener("click", switchCamera);
+    els["btn-cam-stop"].addEventListener("click", stopCamera);
+    els["btn-cam-capture"].addEventListener("click", captureAndIdentify);
+    els["landmark-upload"].addEventListener("change", (e) => {
+      if (e.target.files && e.target.files[0]) uploadLandmarkImage(e.target.files[0]);
+    });
+    els["btn-manual-sign"].addEventListener("click", matchManualSign);
+
+    window.CP_VOICE_SPEAK = speak;
+    window.CP_VOICE_CANCEL = cancelSpeech;
+    bindShortcuts();
+    loadBuildings();
+  });
+})();

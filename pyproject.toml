@@ -1,0 +1,14 @@
+[project]
+name = "cognitivepath"
+version = "1.0.0"
+description = "CognitivePath — Accessible indoor navigation with voice guidance, landmark positioning, and family support alerts."
+requires-python = ">=3.11"
+dependencies = [
+    "Flask>=3.0.0",
+    "Werkzeug>=3.0.0",
+    "requests>=2.31.0",
+    "opencv-python-headless>=4.8.0",
+    "numpy>=1.24.0",
+    "Pillow>=10.0.0",
+    "psycopg[binary]>=3.2.0",
+]

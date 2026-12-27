@@ -1,0 +1,106 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="csrf-token" content="{{ csrf_token }}" />
+  <meta name="theme-color" content="#11101A" />
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/icon.svg') }}" />
+  <title>{% block title %}{{ app_name }} — {{ app_tagline }}{% endblock %}</title>
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}?v=20261227f" />
+  {% block head %}{% endblock %}
+</head>
+<body>
+  <header class="navbar">
+    <div class="container nav-inner">
+      <a class="brand" href="{{ url_for('pages.index_page') }}" aria-label="CognitivePath home">
+        <span class="brand-mark" aria-hidden="true">
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none">
+            <path d="M12 3L4 20l8-4 8 4L12 3z" stroke="#FFFFFF" stroke-width="1.9" stroke-linejoin="round" fill="rgba(255,255,255,0.22)"/>
+            <circle cx="12" cy="12" r="2.1" fill="#FFFFFF"/>
+          </svg>
+        </span>
+        <span>
+          CognitivePath
+          <span class="brand-sub">Indoor Accessibility</span>
+        </span>
+      </a>
+
+      <button id="nav-toggle" class="nav-toggle" type="button" aria-label="Toggle navigation menu" aria-expanded="false" aria-controls="nav-links">
+        <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <line x1="3" y1="6" x2="21" y2="6"/><line x1="3" y1="12" x2="21" y2="12"/><line x1="3" y1="18" x2="21" y2="18"/>
+        </svg>
+      </button>
+
+      <nav aria-label="Primary navigation">
+        <ul id="nav-links" class="nav-links">
+          {% if current_user %}
+            <li><a href="{{ url_for('pages.dashboard_page') }}" class="{% if request.endpoint == 'pages.dashboard_page' %}active{% endif %}">Dashboard</a></li>
+            <li><a href="{{ url_for('pages.buildings_page') }}" class="{% if request.endpoint == 'pages.buildings_page' %}active{% endif %}">Buildings</a></li>
+            <li><a href="{{ url_for('pages.navigation_page') }}" class="{% if request.endpoint == 'pages.navigation_page' %}active{% endif %}">Navigate</a></li>
+            <li><a href="{{ url_for('pages.caregiver_page') }}" class="{% if request.endpoint == 'pages.caregiver_page' %}active{% endif %}">Family Support</a></li>
+            <li><a href="{{ url_for('pages.history_page') }}" class="{% if request.endpoint == 'pages.history_page' %}active{% endif %}">History</a></li>
+            {% if current_user.role == 'admin' %}
+              <li><a href="{{ url_for('pages.admin_page') }}" class="{% if request.endpoint == 'pages.admin_page' %}active{% endif %}">Admin</a></li>
+            {% endif %}
+          {% else %}
+            <li><a href="{{ url_for('pages.index_page') }}#home">Home</a></li>
+            <li><a href="{{ url_for('pages.buildings_page') }}" class="{% if request.endpoint == 'pages.buildings_page' %}active{% endif %}">Buildings</a></li>
+            <li><a href="{{ url_for('pages.index_page') }}#features">Features</a></li>
+            <li><a href="{{ url_for('pages.index_page') }}#how-it-works">How It Works</a></li>
+          {% endif %}
+        </ul>
+      </nav>
+
+      <div class="nav-actions">
+        <button id="contrast-toggle" class="btn btn-ghost btn-sm" type="button" title="Toggle high-contrast mode" aria-label="Toggle high contrast mode">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18V3z" fill="currentColor"/>
+          </svg>
+        </button>
+        {% if current_user %}
+          <span class="nav-user-pill">
+            <span class="nav-avatar" aria-hidden="true">{{ current_user.full_name[:1]|upper }}</span>
+            <span class="name-text">{{ current_user.full_name.split()[0] }}</span>
+          </span>
+          <button id="logout-btn" class="btn btn-outline btn-sm" type="button">Logout</button>
+        {% else %}
+          <a href="{{ url_for('pages.login_page') }}" class="btn btn-outline btn-sm">Login</a>
+          <a href="{{ url_for('pages.register_page') }}" class="btn btn-primary btn-sm">Register</a>
+        {% endif %}
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    {% block content %}{% endblock %}
+  </main>
+
+  <footer class="footer">
+    <div class="container footer-inner">
+      <div>
+        <strong>CognitivePath – Indoor Accessibility</strong>
+        <div class="text-xs" style="opacity:0.75;margin-top:2px;">{{ app_tagline }}</div>
+      </div>
+      <div class="text-xs" style="opacity:0.78;">
+        Accessible indoor maps, voice guidance, and family support safety alerts
+      </div>
+    </div>
+  </footer>
+
+  <div id="toast-container" aria-live="polite"></div>
+  <script src="{{ url_for('static', filename='js/app.js') }}?v=20261226"></script>
+  {% if current_user %}
+  <script src="{{ url_for('static', filename='js/alerts.js') }}?v=20261227b"></script>
+  {% endif %}
+  <script>
+    if ("serviceWorker" in navigator) {
+      window.addEventListener("load", () => {
+        navigator.serviceWorker.register("/sw.js").catch(() => {});
+      });
+    }
+  </script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

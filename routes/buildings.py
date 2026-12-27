@@ -1,0 +1,244 @@
+from flask import Blueprint, jsonify, request, session
+
+from database.database import get_db
+from models.building import (
+    get_building,
+    get_user_favorites,
+    list_building_categories,
+    list_building_facets,
+    list_buildings,
+    list_cities,
+    list_countries,
+    list_floors,
+    list_rooms,
+    list_states,
+)
+from models.landmark import list_landmarks
+from models.navigation import get_floor_map_payload
+from routes.helpers import get_json_body, login_required, validate_email
+from services.location_service import haversine_meters
+
+buildings_bp = Blueprint("buildings", __name__, url_prefix="/api")
+
+
+@buildings_bp.route("/locations/countries", methods=["GET"])
+def api_countries():
+    return jsonify({"ok": True, "countries": list_countries()})
+
+
+@buildings_bp.route("/locations/states", methods=["GET"])
+def api_states():
+    country = request.args.get("country", "", type=str)
+    country_id = request.args.get("country_id", type=int)
+    return jsonify({"ok": True, "states": list_states(country=country, country_id=country_id)})
+
+
+@buildings_bp.route("/locations/cities", methods=["GET"])
+def api_cities():
+    country = request.args.get("country", "", type=str)
+    state = request.args.get("state", "", type=str)
+    q = request.args.get("q", "", type=str)
+    limit = request.args.get("limit", 200, type=int)
+    return jsonify({"ok": True, "cities": list_cities(country=country, state=state, search=q, limit=limit)})
+
+
+@buildings_bp.route("/categories", methods=["GET"])
+def api_categories():
+    return jsonify({"ok": True, "categories": list_building_categories()})
+
+
+@buildings_bp.route("/buildings", methods=["GET"])
+def api_buildings():
+    q = request.args.get("q", "", type=str)
+    country = request.args.get("country", "", type=str)
+    state = request.args.get("state", "", type=str)
+    city = request.args.get("city", "", type=str)
+    category = request.args.get("category", "", type=str)
+    include_demo = request.args.get("include_demo", "1") != "0"
+    buildings = list_buildings(
+        search=q, city=city, category=category, country=country, state=state,
+        include_archived=False, include_demo=include_demo,
+    )
+    return jsonify({"ok": True, "buildings": buildings, "facets": list_building_facets()})
+
+
+@buildings_bp.route("/buildings/discover", methods=["GET"])
+def api_discover_buildings():
+    """Search registered buildings globally by country/state/city/name/address/category and optionally rank by GPS."""
+    q = request.args.get("q", "", type=str)
+    country = request.args.get("country", "", type=str)
+    state = request.args.get("state", "", type=str)
+    city = request.args.get("city", "", type=str)
+    category = request.args.get("category", "", type=str)
+    lat = request.args.get("lat", type=float)
+    lon = request.args.get("lon", type=float)
+
+    include_demo = request.args.get("include_demo", "0") == "1"
+    buildings = list_buildings(
+        search=q, city=city, category=category, country=country, state=state,
+        include_archived=False, include_demo=include_demo,
+    )
+    if lat is not None and lon is not None:
+        if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+            for b in buildings:
+                if b.get("latitude") is not None and b.get("longitude") is not None:
+                    d = haversine_meters(lat, lon, float(b["latitude"]), float(b["longitude"]))
+                    b["distance_m"] = d
+                    b["within_campus_radius"] = d <= float(b.get("outdoor_radius_m") or 150.0)
+                else:
+                    b["distance_m"] = None
+                    b["within_campus_radius"] = False
+            buildings.sort(key=lambda b: (b["distance_m"] is None, b["distance_m"] or 0.0, b["name"]))
+    return jsonify({"ok": True, "buildings": buildings, "facets": list_building_facets()})
+
+
+@buildings_bp.route("/buildings/<int:building_id>", methods=["GET"])
+def api_building_detail(building_id: int):
+    b = get_building(building_id)
+    if not b:
+        return jsonify({"ok": False, "error": "Building not found."}), 404
+    return jsonify({"ok": True, "building": b, "floors": list_floors(building_id)})
+
+
+@buildings_bp.route("/buildings/<int:building_id>/floors", methods=["GET"])
+def api_building_floors(building_id: int):
+    if not get_building(building_id):
+        return jsonify({"ok": False, "error": "Building not found."}), 404
+    return jsonify({"ok": True, "floors": list_floors(building_id)})
+
+
+@buildings_bp.route("/floors/<int:floor_id>/map", methods=["GET"])
+def api_floor_map(floor_id: int):
+    payload = get_floor_map_payload(floor_id)
+    if not payload:
+        return jsonify({"ok": False, "error": "Floor not found."}), 404
+    return jsonify({"ok": True, **payload})
+
+
+@buildings_bp.route("/rooms", methods=["GET"])
+def api_rooms():
+    building_id = request.args.get("building_id", type=int)
+    floor_id = request.args.get("floor_id", type=int)
+    q = request.args.get("q", "", type=str)
+    return jsonify({"ok": True, "rooms": list_rooms(building_id, floor_id, q)})
+
+
+@buildings_bp.route("/destinations/search", methods=["GET"])
+def api_search_destinations():
+    q = request.args.get("q", "", type=str).strip()
+    building_id = request.args.get("building_id", type=int)
+    floor_id = request.args.get("floor_id", type=int)
+    rooms = list_rooms(building_id=building_id, floor_id=floor_id, search=q)
+    # Exclude pure corridor/stairs/lift unless explicitly searched
+    if not q:
+        rooms = [r for r in rooms if r["room_type"] not in ("stairs", "lift")]
+    landmarks = list_landmarks(building_id=building_id, floor_id=floor_id)
+    if q:
+        ql = q.lower()
+        landmarks = [
+            lm for lm in landmarks
+            if ql in (lm["name"] or "").lower()
+            or ql in (lm["sign_text"] or "").lower()
+            or ql in (lm["landmark_type"] or "").lower()
+        ]
+    return jsonify({"ok": True, "rooms": rooms, "landmarks": landmarks})
+
+
+@buildings_bp.route("/favorites", methods=["GET"])
+@login_required
+def api_list_favorites():
+    return jsonify({"ok": True, "favorites": get_user_favorites(session["user_id"])})
+
+
+@buildings_bp.route("/favorites", methods=["POST"])
+@login_required
+def api_toggle_favorite():
+    data = get_json_body()
+    room_id = data.get("room_id")
+    if not isinstance(room_id, int):
+        return jsonify({"ok": False, "error": "Valid room_id is required."}), 400
+    db = get_db()
+    exists = db.execute("SELECT id FROM rooms WHERE id = ?", (room_id,)).fetchone()
+    if not exists:
+        return jsonify({"ok": False, "error": "Room not found."}), 404
+
+    row = db.execute(
+        "SELECT id FROM user_favorites WHERE user_id = ? AND room_id = ?",
+        (session["user_id"], room_id),
+    ).fetchone()
+    if row:
+        db.execute("DELETE FROM user_favorites WHERE id = ?", (row["id"],))
+        db.commit()
+        return jsonify({"ok": True, "favorited": False, "room_id": room_id})
+    db.execute(
+        "INSERT INTO user_favorites (user_id, room_id) VALUES (?, ?)",
+        (session["user_id"], room_id),
+    )
+    db.commit()
+    return jsonify({"ok": True, "favorited": True, "room_id": room_id}), 201
+
+
+@buildings_bp.route("/buildings/by-code/<string:code>", methods=["GET"])
+def api_building_by_code(code: str):
+    db = get_db()
+    row = db.execute(
+        "SELECT * FROM buildings WHERE LOWER(code) = LOWER(?) AND status != 'archived'",
+        (code.strip(),),
+    ).fetchone()
+    if not row:
+        return jsonify({"ok": False, "error": f"No registered building matches code '{code}'."}), 404
+    return jsonify({"ok": True, "building": dict(row), "floors": list_floors(row["id"])})
+
+
+@buildings_bp.route("/buildings/requests", methods=["POST"])
+def api_submit_building_request():
+    """Allow visitors or institutions to request onboarding of an unregistered building."""
+    data = get_json_body()
+    bname = (data.get("building_name") or "").strip()
+    contact_name = (data.get("contact_name") or "").strip()
+    contact_email = (data.get("contact_email") or "").strip().lower()
+
+    if len(bname) < 2:
+        return jsonify({"ok": False, "error": "Please enter the building name."}), 400
+    if len(contact_name) < 2:
+        return jsonify({"ok": False, "error": "Please enter your contact name."}), 400
+    if not validate_email(contact_email):
+        return jsonify({"ok": False, "error": "Please enter a valid contact email address."}), 400
+
+    try:
+        floors_est = max(1, min(200, int(data.get("floors_estimate") or 1)))
+    except (TypeError, ValueError):
+        floors_est = 1
+
+    db = get_db()
+    cur = db.execute(
+        """
+        INSERT INTO building_requests (
+            building_name, organization, category, city, state, country,
+            address, contact_name, contact_email, floors_estimate, notes,
+            status, requested_by_user_id
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
+        """,
+        (
+            bname,
+            (data.get("organization") or "").strip(),
+            (data.get("category") or "Other").strip(),
+            (data.get("city") or "").strip(),
+            (data.get("state") or "").strip(),
+            (data.get("country") or "India").strip(),
+            (data.get("address") or "").strip(),
+            contact_name,
+            contact_email,
+            floors_est,
+            (data.get("notes") or "").strip(),
+            session.get("user_id"),
+        ),
+    )
+    db.commit()
+    return jsonify(
+        {
+            "ok": True,
+            "id": cur.lastrowid,
+            "message": "Your building onboarding request has been saved. An administrator must upload accurate floor plans, landmarks, and navigation graph data before indoor navigation is enabled.",
+        }
+    ), 201

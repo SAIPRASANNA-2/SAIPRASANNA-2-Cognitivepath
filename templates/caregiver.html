@@ -1,0 +1,223 @@
+{% extends "base.html" %}
+{% block title %}Family Support Dashboard — CognitivePath{% endblock %}
+
+{% block content %}
+<div class="container page-shell">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Family Support Dashboard</h1>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button id="cg-enable-notif-btn" class="btn btn-outline btn-sm" type="button">Notifications</button>
+      <a href="{{ url_for('pages.navigation_page') }}" class="btn btn-primary btn-sm">Open Navigation</a>
+    </div>
+  </div>
+
+  <div class="form-row" style="align-items:start;gap:22px;">
+    <!-- Left Column: Alert Settings, Voice Settings, Emergency Contact -->
+    <form id="cg-settings-form" style="display:flex;flex-direction:column;gap:20px;" novalidate>
+      <!-- Alert Settings -->
+      <section class="card" aria-labelledby="alert-settings-heading">
+        <div class="card-header" style="margin-bottom:14px;">
+          <h2 id="alert-settings-heading" class="card-title">Alert Settings</h2>
+          <span id="cg-settings-status" class="badge badge-teal">Ready</span>
+        </div>
+
+        <div style="display:flex;flex-direction:column;gap:12px;margin-bottom:18px;">
+          <label class="checkbox-row">
+            <input type="checkbox" id="cg-scheduled-enabled" />
+            <span>Scheduled Reminders</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="cg-inactivity-enabled" />
+            <span>Inactivity Alerts</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="cg-deviation-enabled" />
+            <span>Route Deviation Alerts</span>
+          </label>
+          <label class="checkbox-row">
+            <input type="checkbox" id="cg-buzzer-enabled" />
+            <span>Buzzer Sound</span>
+          </label>
+        </div>
+
+        <div class="form-row mb-3">
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="cg-inactivity-mins">Inactivity (min)</label>
+            <input type="number" id="cg-inactivity-mins" class="form-control" min="1" max="120" value="5" />
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="cg-cooldown-mins">Cooldown (min)</label>
+            <input type="number" id="cg-cooldown-mins" class="form-control" min="1" max="60" value="5" />
+          </div>
+        </div>
+
+        <div class="form-group" style="margin-bottom:14px;">
+          <div class="flex justify-between items-center mb-1">
+            <label class="form-label" for="cg-buzzer-vol" style="margin:0;">Buzzer Volume</label>
+            <span id="cg-buzzer-vol-val" class="text-sm mono">85%</span>
+          </div>
+          <div class="flex gap-2 items-center">
+            <input type="range" id="cg-buzzer-vol" min="0" max="1" step="0.05" value="0.85" style="flex:1;accent-color:var(--teal);" />
+            <button id="cg-test-buzzer" class="btn btn-outline btn-sm" type="button">Test Buzzer</button>
+          </div>
+        </div>
+
+        <button id="cg-save-settings" class="btn btn-primary" type="submit" style="width:100%;">Save Settings</button>
+      </section>
+
+      <!-- Voice Settings -->
+      <section class="card" aria-labelledby="voice-settings-heading">
+        <div class="card-header" style="margin-bottom:14px;">
+          <h2 id="voice-settings-heading" class="card-title">Voice Settings</h2>
+        </div>
+
+        <div class="form-row mb-2">
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="cg-lang">Language</label>
+            <select id="cg-lang" class="form-control"></select>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="cg-voice">Voice</label>
+            <select id="cg-voice" class="form-control"></select>
+          </div>
+        </div>
+        <div id="cg-voice-warn" class="alert alert-warn text-xs mb-2" style="display:none;" role="status"></div>
+
+        <div class="form-row mb-3">
+          <div class="form-group" style="margin-bottom:0;">
+            <div class="flex justify-between items-center mb-1">
+              <label class="form-label" for="cg-voice-rate" style="margin:0;">Speed</label>
+              <span id="cg-voice-rate-val" class="text-sm mono">0.95×</span>
+            </div>
+            <input type="range" id="cg-voice-rate" min="0.6" max="1.5" step="0.05" value="0.95" style="width:100%;accent-color:var(--teal);" />
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <div class="flex justify-between items-center mb-1">
+              <label class="form-label" for="cg-voice-vol" style="margin:0;">Volume</label>
+              <span id="cg-voice-vol-val" class="text-sm mono">100%</span>
+            </div>
+            <input type="range" id="cg-voice-vol" min="0" max="1" step="0.05" value="1" style="width:100%;accent-color:var(--teal);" />
+          </div>
+        </div>
+
+        <div class="flex flex-wrap gap-2 items-center">
+          <button id="cg-test-voice" class="btn btn-outline" type="button">Test Voice</button>
+          <span id="cg-voice-active" class="text-xs text-muted"></span>
+        </div>
+      </section>
+
+      <!-- Emergency Contact -->
+      <section class="card" aria-labelledby="contact-heading">
+        <div class="card-header" style="margin-bottom:14px;">
+          <h2 id="contact-heading" class="card-title">Emergency Contact</h2>
+        </div>
+
+        <div class="form-row mb-3">
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="cg-ec-name">Contact Name</label>
+            <input type="text" id="cg-ec-name" class="form-control" />
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="cg-ec-relation">Relationship</label>
+            <input type="text" id="cg-ec-relation" class="form-control" />
+          </div>
+        </div>
+        <div class="form-group mb-3">
+          <label class="form-label" for="cg-ec-phone">Phone Number</label>
+          <input type="tel" id="cg-ec-phone" class="form-control" />
+        </div>
+        <button id="cg-save-contact" class="btn btn-navy" type="button" style="width:100%;">Save Contact</button>
+      </section>
+    </form>
+
+    <!-- Right Column: Reminder Settings & Alert History -->
+    <div style="display:flex;flex-direction:column;gap:20px;">
+      <!-- Reminder Settings -->
+      <section class="card" aria-labelledby="reminders-heading">
+        <div class="card-header" style="margin-bottom:14px;">
+          <h2 id="reminders-heading" class="card-title">Reminder Settings</h2>
+        </div>
+
+        <form id="cg-reminder-form" style="margin-bottom:16px;" novalidate>
+          <input type="hidden" id="rem-id" value="" />
+          <div class="form-row mb-3">
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="rem-title">Reminder Name</label>
+              <input type="text" id="rem-title" class="form-control" required />
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label" for="rem-time">Time</label>
+              <input type="time" id="rem-time" class="form-control" required />
+            </div>
+          </div>
+          <div class="form-group mb-3">
+            <label class="form-label" for="rem-message">Message</label>
+            <input type="text" id="rem-message" class="form-control" />
+          </div>
+          <div class="form-group mb-3">
+            <label class="form-label" for="rem-building">Building</label>
+            <select id="rem-building" class="form-control"><option value="">Select a building</option></select>
+          </div>
+          <div class="form-group mb-3">
+            <span class="form-label">Active Days</span>
+            <div class="flex flex-wrap gap-3" id="rem-days-group">
+              <label class="checkbox-row text-sm"><input type="checkbox" value="0" checked /> Mon</label>
+              <label class="checkbox-row text-sm"><input type="checkbox" value="1" checked /> Tue</label>
+              <label class="checkbox-row text-sm"><input type="checkbox" value="2" checked /> Wed</label>
+              <label class="checkbox-row text-sm"><input type="checkbox" value="3" checked /> Thu</label>
+              <label class="checkbox-row text-sm"><input type="checkbox" value="4" checked /> Fri</label>
+              <label class="checkbox-row text-sm"><input type="checkbox" value="5" checked /> Sat</label>
+              <label class="checkbox-row text-sm"><input type="checkbox" value="6" checked /> Sun</label>
+            </div>
+          </div>
+          <div class="flex gap-2">
+            <button id="rem-submit-btn" class="btn btn-primary" type="submit" style="flex:1;">Add Reminder</button>
+            <button id="rem-cancel-edit" class="btn btn-outline" type="button" style="display:none;">Cancel</button>
+          </div>
+        </form>
+
+        <div id="cg-reminders-list"></div>
+      </section>
+
+      <!-- Alert History -->
+      <section class="card" aria-labelledby="history-heading">
+        <div class="card-header" style="margin-bottom:14px;">
+          <h2 id="history-heading" class="card-title">Alert History</h2>
+          <div class="flex flex-wrap gap-2 items-center">
+            <select id="cg-history-filter" class="form-control" style="width:auto;font-size:0.84rem;">
+              <option value="">All</option>
+              <option value="scheduled">Reminders</option>
+              <option value="inactivity">Inactivity</option>
+              <option value="deviation">Route Deviation</option>
+            </select>
+            <button id="cg-refresh-history" class="btn btn-outline btn-sm" type="button">Refresh</button>
+            <button id="cg-clear-history" class="btn btn-danger btn-sm" type="button">Clear</button>
+          </div>
+        </div>
+        <div class="table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>Time</th>
+                <th>Type</th>
+                <th>Title</th>
+                <th>Details</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody id="cg-history-body">
+              <tr><td colspan="5" class="text-sm text-muted">No alerts recorded yet.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/caregiver.js') }}?v=20261227d"></script>
+{% endblock %}

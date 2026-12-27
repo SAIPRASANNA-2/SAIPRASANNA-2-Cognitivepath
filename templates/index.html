@@ -1,0 +1,267 @@
+{% extends "base.html" %}
+{% block title %}CognitivePath — Navigate Indoors. Independently. Confidently.{% endblock %}
+
+{% block content %}
+<section id="home" class="hero">
+  <div class="container hero-grid">
+    <div>
+      <div class="hero-kicker">
+        <span class="badge-dot" style="color: var(--teal);"></span>
+        CognitivePath – Indoor Accessibility
+      </div>
+      <h1 class="hero-title">
+        Navigate Indoors.<br />
+        <span>Independently.</span><br />
+        Confidently.
+      </h1>
+      <p class="hero-text">
+        CognitivePath helps visitors, patients, students, and older adults move safely inside colleges, hospitals, offices, and public buildings with clear indoor maps, verified landmark positioning, step-free routing, and calm voice guidance.
+      </p>
+      <div class="hero-cta">
+        <a href="{{ url_for('pages.buildings_page') }}" class="btn btn-primary btn-lg">Search Your Building</a>
+        <a href="{{ url_for('pages.buildings_page') }}?gps=1" class="btn btn-navy btn-lg">Detect Nearby Buildings</a>
+        {% if current_user %}
+          <a href="{{ url_for('pages.dashboard_page') }}" class="btn btn-outline btn-lg">Open Dashboard</a>
+        {% else %}
+          <a href="{{ url_for('pages.login_page') }}" class="btn btn-outline btn-lg">Sign In</a>
+        {% endif %}
+      </div>
+      <div class="hero-meta">
+        <span class="hero-meta-item">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>
+          Accessible Multi-Floor Routing
+        </span>
+        <span class="hero-meta-item">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>
+          Honest Location Sources
+        </span>
+        <span class="hero-meta-item">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4"><path d="M20 6L9 17l-5-5"/></svg>
+          Voice-Guided Instructions
+        </span>
+      </div>
+    </div>
+
+    <div class="hero-visual" aria-label="Interactive indoor floor map preview">
+      <div class="hero-visual-top">
+        <span>Ground Floor · Accessible Route Preview</span>
+        <span class="badge badge-teal"><span class="badge-dot"></span>Step-Free Route</span>
+      </div>
+      <svg viewBox="0 0 560 350" role="img" aria-label="Interactive floor plan preview showing Reception, Library, Accessible Lift and route path">
+        <rect x="8" y="8" width="544" height="334" rx="14" fill="#140F1E" stroke="#654477" stroke-width="2"/>
+        <!-- Corridor grid -->
+        <rect x="30" y="135" width="500" height="72" rx="6" fill="#20142C" stroke="rgba(232,220,239,0.14)"/>
+        <rect x="235" y="135" width="84" height="185" rx="6" fill="#20142C" stroke="rgba(232,220,239,0.14)"/>
+        <!-- Rooms North -->
+        <rect x="30" y="28" width="125" height="92" rx="8" fill="#24132F" stroke="#654477" stroke-width="1.4"/>
+        <text x="92" y="72" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">Admin Office</text>
+        <text x="92" y="88" text-anchor="middle" font-size="9" fill="#B9A3C7">G-01</text>
+
+        <rect x="170" y="28" width="160" height="92" rx="8" fill="#3B1641" stroke="#D52B75" stroke-width="1.8"/>
+        <text x="250" y="72" text-anchor="middle" font-size="11.5" font-weight="800" fill="#FFFFFF">Central Library</text>
+        <text x="250" y="88" text-anchor="middle" font-size="9" fill="#FF95C3">G-02 · Destination</text>
+
+        <rect x="345" y="28" width="88" height="92" rx="8" fill="#24132F" stroke="#654477" stroke-width="1.4"/>
+        <text x="389" y="72" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">Stairs A</text>
+        <text x="389" y="88" text-anchor="middle" font-size="9" fill="#B9A3C7">To F1 / F2</text>
+
+        <rect x="448" y="28" width="82" height="92" rx="8" fill="#321842" stroke="#A72BAE" stroke-width="1.8"/>
+        <text x="489" y="72" text-anchor="middle" font-size="10.5" font-weight="700" fill="#FFFFFF">Lift</text>
+        <text x="489" y="88" text-anchor="middle" font-size="9" fill="#F0A3F5">Accessible</text>
+
+        <!-- Rooms South -->
+        <rect x="30" y="222" width="150" height="98" rx="8" fill="#24132F" stroke="#654477" stroke-width="1.4"/>
+        <text x="105" y="268" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">Reception Desk</text>
+        <text x="105" y="284" text-anchor="middle" font-size="9" fill="#B9A3C7">QR Marker Active</text>
+
+        <rect x="215" y="255" width="124" height="65" rx="8" fill="#D52B75"/>
+        <text x="277" y="286" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">Main Entrance</text>
+        <text x="277" y="302" text-anchor="middle" font-size="8.5" fill="#FFE3F0">Step-Free Ramp</text>
+
+        <rect x="370" y="222" width="160" height="98" rx="8" fill="#24132F" stroke="#654477" stroke-width="1.4"/>
+        <text x="450" y="268" text-anchor="middle" font-size="11" font-weight="700" fill="#FFFFFF">Seminar Hall</text>
+        <text x="450" y="284" text-anchor="middle" font-size="9" fill="#B9A3C7">G-03 · Hearing Loop</text>
+
+        <!-- Animated Route Path -->
+        <polyline points="277,255 277,171 489,171 489,122" fill="none" stroke="#D52B75" stroke-width="6" stroke-linecap="round" stroke-linejoin="round" opacity="0.28"/>
+        <polyline points="277,255 277,171 489,171 489,122" fill="none" stroke="#FF4E9B" stroke-width="3.5" stroke-linecap="round" stroke-linejoin="round" class="route-path-anim"/>
+
+        <!-- Start marker -->
+        <circle cx="277" cy="255" r="9" fill="#FF4E9B" opacity="0.32" class="pulse-ring"/>
+        <circle cx="277" cy="255" r="6" fill="#FFFFFF" stroke="#24132F" stroke-width="2"/>
+
+        <!-- Destination marker -->
+        <circle cx="489" cy="122" r="7.5" fill="#A72BAE" stroke="#FFFFFF" stroke-width="2"/>
+      </svg>
+      <div class="hero-floating-chip">
+        <div>
+          <span class="step-label">Next Spoken Instruction</span>
+          <strong>Turn right at Central Lobby and walk 19 m towards the Accessible Lift.</strong>
+        </div>
+        <span class="badge badge-amber">28 m · 32 s</span>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="section" style="padding:36px 0 18px;">
+  <div class="container">
+    <div class="features-grid">
+      <a href="{{ url_for('pages.buildings_page') }}" class="feature-card" style="display:block;color:inherit;">
+        <h3 style="margin:0 0 4px;">🔎 Search Your Building</h3>
+        <p class="text-sm text-muted" style="margin:0;">Find registered colleges, hospitals, offices, and malls by name, city, or address — no QR code required.</p>
+      </a>
+      <a href="{{ url_for('pages.buildings_page') }}?gps=1" class="feature-card" style="display:block;color:inherit;">
+        <h3 style="margin:0 0 4px;">📍 Detect Nearby Buildings</h3>
+        <p class="text-sm text-muted" style="margin:0;">Use approximate outdoor GPS to rank nearby venues without fabricating indoor room locations.</p>
+      </a>
+      <a href="{{ url_for('pages.buildings_page') }}" class="feature-card" style="display:block;color:inherit;">
+        <h3 style="margin:0 0 4px;">🏢 Choose Building Manually</h3>
+        <p class="text-sm text-muted" style="margin:0;">Select city, building, floor, and room manually anytime GPS or camera access is unavailable.</p>
+      </a>
+      <a href="{{ url_for('pages.history_page') }}" class="feature-card" style="display:block;color:inherit;">
+        <h3 style="margin:0 0 4px;">🔖 My Saved Routes</h3>
+        <p class="text-sm text-muted" style="margin:0;">Reopen bookmarked indoor routes and use Guide Me Back to retrace your path confidently.</p>
+      </a>
+      <a href="{{ url_for('pages.dashboard_page') }}" class="feature-card" style="display:block;color:inherit;">
+        <h3 style="margin:0 0 4px;">🕒 Recent Destinations</h3>
+        <p class="text-sm text-muted" style="margin:0;">Jump straight back to rooms and favourite landmarks from your personal dashboard.</p>
+      </a>
+      <a href="{{ url_for('pages.onboard_page') }}" class="feature-card" style="display:block;color:inherit;">
+        <h3 style="margin:0 0 4px;">🏛️ Request a New Building</h3>
+        <p class="text-sm text-muted" style="margin:0;">Don't see your venue yet? Submit an institution onboarding request with floor plan details.</p>
+      </a>
+    </div>
+  </div>
+</section>
+
+<section id="features" class="section section-alt">
+  <div class="container">
+    <div class="section-header">
+      <div class="page-eyebrow">Core Capabilities</div>
+      <h2 class="section-title">Designed for clarity, safety, and everyday independence</h2>
+      <p class="page-desc">Clear indoor guidance paired with verified positioning, family support reminders, and accessible multi-floor routing.</p>
+    </div>
+
+    <div class="features-grid">
+      <article class="feature-card">
+        <div class="feature-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="3 6 9 3 15 6 21 3 21 18 15 21 9 18 3 21"/><line x1="9" y1="3" x2="9" y2="18"/><line x1="15" y1="6" x2="15" y2="21"/></svg>
+        </div>
+        <h3>Interactive Indoor Maps</h3>
+        <p>Zoom, pan, switch floors, inspect rooms, and follow clear step-by-step routes tailored to each building layout.</p>
+      </article>
+
+      <article class="feature-card">
+        <div class="feature-icon amber">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 22s8-6.5 8-12a8 8 0 1 0-16 0c0 5.5 8 12 8 12z"/><circle cx="12" cy="10" r="3"/></svg>
+        </div>
+        <h3>Verified Outdoor &amp; Indoor Location</h3>
+        <p>GPS detects your approximate outdoor area to find nearby places. Indoor position is confirmed via landmark/QR scanning or manual selection.</p>
+      </article>
+
+      <article class="feature-card">
+        <div class="feature-icon navy">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/></svg>
+        </div>
+        <h3>Landmark &amp; QR Recognition</h3>
+        <p>Use your camera to scan indoor QR markers and verify room signage so you always know which floor and corridor you are on.</p>
+      </article>
+
+      <article class="feature-card">
+        <div class="feature-icon">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="6" cy="19" r="3"/><circle cx="18" cy="5" r="3"/><path d="M12 19h4.5a3.5 3.5 0 0 0 0-7h-9a3.5 3.5 0 0 1 0-7H12"/></svg>
+        </div>
+        <h3>Accessible Multi-Floor Routing</h3>
+        <p>Find the shortest or step-free route across corridors, ramps, stairs, and lifts, with instant rerouting when paths are blocked.</p>
+      </article>
+
+      <article class="feature-card">
+        <div class="feature-icon amber">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>
+        </div>
+        <h3>Calm Voice Guidance</h3>
+        <p>Simple turn-by-turn spoken directions in Tamil, Telugu, Hindi, English, and more, with pause, repeat, and mute controls.</p>
+      </article>
+
+      <article class="feature-card">
+        <div class="feature-icon navy">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/></svg>
+        </div>
+        <h3>Family Support Reminders &amp; Alerts</h3>
+        <p>Set scheduled reminders, gentle inactivity check-ins, route deviation alerts, buzzer volume, and emergency contacts in one place.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="how-it-works" class="section">
+  <div class="container">
+    <div class="section-header">
+      <div class="page-eyebrow">Workflow</div>
+      <h2 class="section-title">How CognitivePath guides you in four clear steps</h2>
+    </div>
+    <div class="steps-grid">
+      <div class="step-card">
+        <div class="step-num">1</div>
+        <h3>Detect or Select Start</h3>
+        <p class="text-sm text-muted">Use GPS for nearby campus detection, scan a registered indoor landmark/QR marker, or pick Building → Floor → Start manually.</p>
+      </div>
+      <div class="step-card">
+        <div class="step-num">2</div>
+        <h3>Search Destination</h3>
+        <p class="text-sm text-muted">Find any department, library, lab, office, restroom, or auditorium across floors with optional step-free accessibility preference.</p>
+      </div>
+      <div class="step-card">
+        <div class="step-num">3</div>
+        <h3>Calculate Best Route</h3>
+        <p class="text-sm text-muted">Evaluates live corridor status, blocked paths, staircases, and lifts to offer primary and step-free routes.</p>
+      </div>
+      <div class="step-card">
+        <div class="step-num">4</div>
+        <h3>Follow Voice &amp; Map</h3>
+        <p class="text-sm text-muted">Switch floors seamlessly as instructed, hear clear spoken cues, reroute instantly if needed, and confirm arrival yourself.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section id="about" class="section" style="padding-top: 12px;">
+  <div class="container">
+    <div class="about-panel">
+      <div>
+        <div class="page-eyebrow" style="color: var(--amber);">Why CognitivePath</div>
+        <h2 style="margin: 6px 0 14px; font-size: 1.9rem; letter-spacing: -0.02em;">Built for calm, confident navigation inside complex spaces</h2>
+        <p style="margin-bottom: 16px;">
+          Large hospitals, campuses, and public offices can feel overwhelming for patients, first-time visitors, and older adults. CognitivePath combines readable indoor maps, calm voice directions, and family support safety alerts so every trip feels predictable and manageable.
+        </p>
+        <p style="margin-bottom: 22px; font-size: 0.9rem;">
+          Explore <strong>{{ buildings|length }} active indoor venue(s)</strong>, discover nearby places worldwide, or request onboarding for your own building.
+        </p>
+        <div class="flex flex-wrap gap-2">
+          <a href="{{ url_for('pages.register_page') }}" class="btn btn-amber">Get Started</a>
+          <a href="{{ url_for('pages.login_page') }}" class="btn btn-outline" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Sign In</a>
+        </div>
+      </div>
+      <div class="palette-grid">
+        <div class="stat-mini">
+          <strong>Multi-Floor Maps</strong>
+          <span>Rooms, lifts, ramps &amp; landmarks</span>
+        </div>
+        <div class="stat-mini">
+          <strong>QR &amp; Signage</strong>
+          <span>Fast indoor position verification</span>
+        </div>
+        <div class="stat-mini">
+          <strong>Step-Free Routes</strong>
+          <span>Accessible lift &amp; reroute support</span>
+        </div>
+        <div class="stat-mini">
+          <strong>Safety Alerts</strong>
+          <span>Reminders &amp; family support controls</span>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+{% endblock %}

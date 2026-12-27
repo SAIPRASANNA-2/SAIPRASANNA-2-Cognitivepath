@@ -1,0 +1,443 @@
+{% extends "base.html" %}
+{% block title %}Admin — CognitivePath{% endblock %}
+
+{% block content %}
+<div class="container page-shell">
+  <div class="page-header">
+    <div>
+      <div class="page-eyebrow">Protected Administrator Studio</div>
+      <h1 class="page-title">Building &amp; Map Management</h1>
+      <p class="page-desc">Configure buildings, floors, calibrated floor plans, rooms, QR/image landmarks, multi-floor graph edges, blocked paths, and system settings.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <select id="admin-building-filter" class="form-control" style="width:auto;min-width:220px;" aria-label="Select building to manage"></select>
+      <a href="{{ url_for('pages.navigation_page') }}" class="btn btn-primary btn-sm">Preview Live Map</a>
+    </div>
+  </div>
+
+  <!-- Admin KPI Counts -->
+  <div class="stats-grid">
+    <div class="stat-card"><div class="stat-label">Buildings</div><div class="stat-value" id="adm-buildings">—</div><div class="stat-sub">Registered venues</div></div>
+    <div class="stat-card"><div class="stat-label">Floors &amp; Rooms</div><div class="stat-value" id="adm-rooms">—</div><div class="stat-sub" id="adm-floors">— floors</div></div>
+    <div class="stat-card"><div class="stat-label">Graph Nodes / Edges</div><div class="stat-value" id="adm-graph">—</div><div class="stat-sub" id="adm-blocked">— blocked</div></div>
+    <div class="stat-card"><div class="stat-label">Total Sessions</div><div class="stat-value" id="adm-sessions">—</div><div class="stat-sub" id="adm-users">— registered users</div></div>
+  </div>
+
+  <div id="graph-health-banner" class="alert alert-info mb-3" style="display:none;"></div>
+
+  <!-- Admin Navigation Tabs -->
+  <div class="tabs" role="tablist">
+    <button class="tab-btn active" type="button" data-tab="buildings">Buildings &amp; Floors</button>
+    <button class="tab-btn" type="button" data-tab="rooms">Rooms &amp; Destinations</button>
+    <button class="tab-btn" type="button" data-tab="landmarks">Landmarks &amp; QR</button>
+    <button class="tab-btn" type="button" data-tab="graph">Nodes, Edges &amp; Blocks</button>
+    <button class="tab-btn" type="button" data-tab="sessions">Sessions</button>
+    <button class="tab-btn" type="button" data-tab="requests">Building Requests</button>
+    <button class="tab-btn" type="button" data-tab="locations">Cities &amp; Categories</button>
+    <button class="tab-btn" type="button" data-tab="settings">Settings &amp; CV Status</button>
+  </div>
+
+  <!-- TAB 1: Buildings & Floors -->
+  <section id="tab-buildings" class="tab-pane active">
+    <div class="dash-grid">
+      <div class="card">
+        <h2 class="card-title mb-3">Register New Building</h2>
+        <form id="form-building">
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">Building Name</label><input class="form-control" name="name" required placeholder="e.g. Science Block B" /></div>
+            <div class="form-group"><label class="form-label">Unique Code</label><input class="form-control" name="code" required placeholder="e.g. SCI-B" /></div>
+          </div>
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">Organization / Campus</label><input class="form-control" name="organization" placeholder="Campus, operator, or authority" /></div>
+            <div class="form-group"><label class="form-label">Building Category</label>
+              <select class="form-control" name="category" id="bldg-category-select"><option value="">Loading categories…</option></select>
+            </div>
+          </div>
+          <div class="form-group" id="bldg-custom-cat-wrap" style="display:none;">
+            <label class="form-label">Custom Category Name</label>
+            <input class="form-control" id="bldg-custom-cat" placeholder="e.g. Science Park, Theme Park, Court" />
+          </div>
+          <div class="form-row-3">
+            <div class="form-group"><label class="form-label">Country</label><input class="form-control" name="country" id="bldg-country-input" list="adm-countries-dl" placeholder="Select or type country" autocomplete="off" /></div>
+            <div class="form-group"><label class="form-label">State / UT / Region</label><input class="form-control" name="state" id="bldg-state-input" list="adm-states-dl" placeholder="State or region" autocomplete="off" /></div>
+            <div class="form-group"><label class="form-label">City or Town</label><input class="form-control" name="city" id="bldg-city-input" list="adm-cities-dl" placeholder="Any city or town" autocomplete="off" /></div>
+          </div>
+          <datalist id="adm-countries-dl"></datalist>
+          <datalist id="adm-states-dl"></datalist>
+          <datalist id="adm-cities-dl"></datalist>
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">Address</label><input class="form-control" name="address" placeholder="Street address or campus zone" /></div>
+            <div class="form-group"><label class="form-label">Postal Code</label><input class="form-control" name="postal_code" placeholder="500001" /></div>
+          </div>
+          <div class="form-row-3">
+            <div class="form-group"><label class="form-label">Latitude (GPS)</label><input class="form-control" type="number" step="any" name="latitude" id="bldg-lat" placeholder="17.3850" /></div>
+            <div class="form-group"><label class="form-label">Longitude (GPS)</label><input class="form-control" type="number" step="any" name="longitude" id="bldg-lon" placeholder="78.4867" /></div>
+            <div class="form-group"><label class="form-label">Outdoor Radius (m)</label><input class="form-control" type="number" name="outdoor_radius_m" value="150" min="10" /></div>
+          </div>
+          <div class="flex flex-wrap gap-2 mb-3">
+            <button id="btn-bldg-use-gps" class="btn btn-outline btn-sm" type="button">📍 Use My Current GPS</button>
+            <select class="form-control" name="status" style="width:auto;min-width:130px;padding:6px 10px;font-size:0.82rem;">
+              <option value="active">Status: Active</option>
+              <option value="draft">Status: Draft</option>
+              <option value="archived">Status: Archived</option>
+            </select>
+          </div>
+          <div class="form-group"><label class="form-label">Description</label><input class="form-control" name="description" placeholder="Brief overview of this building" /></div>
+          <div class="form-group"><label class="form-label">Accessibility Notes</label><input class="form-control" name="accessibility_notes" placeholder="e.g. Ramp at main gate, Braille lift to all floors" /></div>
+          <label class="checkbox-row mb-3"><input type="checkbox" name="is_demo" /><span>Mark as sample building</span></label>
+          <button class="btn btn-primary" type="submit">Register Building</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title mb-3">Add Floor &amp; Upload Floor Plan</h2>
+        <form id="form-floor" class="mb-4">
+          <div class="form-row-3">
+            <div class="form-group"><label class="form-label">Level #</label><input class="form-control" type="number" name="floor_number" required placeholder="0" /></div>
+            <div class="form-group"><label class="form-label">Floor Label</label><input class="form-control" name="label" required placeholder="Ground Floor" /></div>
+            <div class="form-group"><label class="form-label">Scale (m/unit)</label><input class="form-control" type="number" step="0.001" name="scale_meters_per_unit" value="0.08" /></div>
+          </div>
+          <button class="btn btn-navy btn-sm" type="submit">Add Floor to Selected Building</button>
+        </form>
+
+        <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;" />
+
+        <h3 class="card-title text-sm mb-2">Upload Calibrated Floor Plan Image (PNG/JPG/WEBP/SVG)</h3>
+        <form id="form-upload-map">
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">Floor</label><select class="form-control" name="floor_id" id="upload-floor-select"></select></div>
+            <div class="form-group"><label class="form-label">Scale (m/unit)</label><input class="form-control" type="number" step="0.001" name="scale_meters_per_unit" value="0.08" /></div>
+          </div>
+          <div class="form-group"><label class="form-label">Floor Plan File (max 5 MB)</label><input class="form-control" type="file" name="map_file" accept=".png,.jpg,.jpeg,.webp,.svg" required /></div>
+          <button class="btn btn-primary btn-sm" type="submit">Upload &amp; Calibrate Map</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card mt-4">
+      <h2 class="card-title mb-3">Registered Buildings</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Name &amp; Location</th><th>Code</th><th>Category</th><th>Status</th><th>Floors</th><th>Rooms</th><th>Landmarks</th><th>Type</th><th>Actions</th></tr></thead>
+          <tbody id="adm-buildings-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 2: Rooms -->
+  <section id="tab-rooms" class="tab-pane">
+    <div class="card mb-3">
+      <h2 class="card-title mb-3">Add Room / Destination</h2>
+      <form id="form-room">
+        <div class="form-row-3">
+          <div class="form-group"><label class="form-label">Floor</label><select class="form-control" name="floor_id" id="room-floor-select"></select></div>
+          <div class="form-group"><label class="form-label">Name</label><input class="form-control" name="name" required placeholder="e.g. Data Science Lab" /></div>
+          <div class="form-group"><label class="form-label">Room Code</label><input class="form-control" name="code" placeholder="e.g. 1-06" /></div>
+        </div>
+        <div class="form-row-3">
+          <div class="form-group"><label class="form-label">Type</label>
+            <select class="form-control" name="room_type">
+              <option value="room">Room</option><option value="department">Department</option><option value="lab">Laboratory</option>
+              <option value="office">Office</option><option value="library">Library</option><option value="auditorium">Auditorium</option>
+              <option value="facility">Facility</option><option value="restroom">Restroom</option><option value="reception">Reception</option>
+              <option value="entrance">Entrance</option><option value="exit">Exit</option><option value="stairs">Stairs</option><option value="lift">Lift</option>
+            </select>
+          </div>
+          <div class="form-group"><label class="form-label">Linked Nav Node</label><select class="form-control" name="node_id" id="room-node-select"></select></div>
+          <div class="form-group"><label class="form-label">Keywords</label><input class="form-control" name="keywords" placeholder="search keywords" /></div>
+        </div>
+        <div class="form-row-3">
+          <div class="form-group"><label class="form-label">SVG X</label><input class="form-control" type="number" name="svg_x" value="120" /></div>
+          <div class="form-group"><label class="form-label">SVG Y</label><input class="form-control" type="number" name="svg_y" value="120" /></div>
+          <div class="form-group"><label class="form-label">Width × Height</label><div class="flex gap-2"><input class="form-control" type="number" name="width" value="140" /><input class="form-control" type="number" name="height" value="100" /></div></div>
+        </div>
+        <label class="checkbox-row mb-3"><input type="checkbox" name="is_accessible" checked /><span>Accessible room</span></label>
+        <button class="btn btn-primary" type="submit">Add Room</button>
+      </form>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Room</th><th>Code</th><th>Type</th><th>Floor</th><th>Coords</th><th>Accessible</th><th>Action</th></tr></thead>
+          <tbody id="adm-rooms-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 3: Landmarks -->
+  <section id="tab-landmarks" class="tab-pane">
+    <div class="card mb-3">
+      <h2 class="card-title mb-3">Register Indoor Landmark / QR Marker</h2>
+      <form id="form-landmark" enctype="multipart/form-data">
+        <div class="form-row-3">
+          <div class="form-group"><label class="form-label">Floor</label><select class="form-control" name="floor_id" id="lm-floor-select"></select></div>
+          <div class="form-group"><label class="form-label">Landmark Name</label><input class="form-control" name="name" required placeholder="e.g. Library North Sign" /></div>
+          <div class="form-group"><label class="form-label">Sign Text (OCR target)</label><input class="form-control" name="sign_text" placeholder="CENTRAL LIBRARY" /></div>
+        </div>
+        <div class="form-row-3">
+          <div class="form-group"><label class="form-label">Linked Nav Node</label><select class="form-control" name="node_id" id="lm-node-select"></select></div>
+          <div class="form-group">
+            <label class="form-label">QR Code Value (globally unique)</label>
+            <div class="flex gap-2">
+              <input class="form-control" name="qr_code_value" id="lm-qr-input" placeholder="COGNITIVEPATH|CODE|F0|LOCATION" />
+              <button class="btn btn-outline btn-sm" type="button" id="btn-suggest-qr" title="Generate unique QR payload for this building and floor">Generate</button>
+            </div>
+          </div>
+          <div class="form-group"><label class="form-label">Confidence Threshold</label><input class="form-control" type="number" step="0.05" min="0.3" max="0.99" name="confidence_threshold" value="0.65" /></div>
+        </div>
+        <div class="form-row-3">
+          <div class="form-group"><label class="form-label">SVG X</label><input class="form-control" type="number" name="svg_x" value="250" /></div>
+          <div class="form-group"><label class="form-label">SVG Y</label><input class="form-control" type="number" name="svg_y" value="250" /></div>
+          <div class="form-group"><label class="form-label">Reference Photo (ORB matching)</label><input class="form-control" type="file" name="reference_image" accept=".png,.jpg,.jpeg,.webp" /></div>
+        </div>
+        <button class="btn btn-primary" type="submit">Register Landmark</button>
+      </form>
+    </div>
+    <div class="card">
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Landmark</th><th>Floor</th><th>Sign Text</th><th>QR Code</th><th>Ref Photo</th><th>Threshold</th><th>Action</th></tr></thead>
+          <tbody id="adm-landmarks-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 4: Graph Nodes & Edges -->
+  <section id="tab-graph" class="tab-pane">
+    <div class="card mb-3">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Interactive Floor Graph Preview</h2>
+          <p class="card-subtitle">Click anywhere on the map to pre-fill node coordinates (X, Y) below</p>
+        </div>
+        <div id="adm-map-floor-tabs" class="floor-tabs"></div>
+      </div>
+      <div id="adm-map-viewport" class="map-viewport" style="max-height:420px;">
+        <svg id="adm-map-svg" viewBox="0 0 1000 620"></svg>
+      </div>
+      <div id="adm-click-coords" class="text-xs mono text-muted mt-2">Click on map to pick (svg_x, svg_y) coordinates.</div>
+    </div>
+
+    <div class="dash-grid mb-3">
+      <div class="card">
+        <h2 class="card-title mb-3">Add Navigation Node</h2>
+        <form id="form-node">
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">Floor</label><select class="form-control" name="floor_id" id="node-floor-select"></select></div>
+            <div class="form-group"><label class="form-label">Node Type</label>
+              <select class="form-control" name="node_type">
+                <option value="corridor">Corridor</option><option value="junction">Junction</option><option value="room">Room</option>
+                <option value="entrance">Entrance</option><option value="exit">Exit</option><option value="stairs">Stairs</option>
+                <option value="lift">Lift</option><option value="landmark">Landmark</option>
+              </select>
+            </div>
+          </div>
+          <div class="form-group"><label class="form-label">Label</label><input class="form-control" name="label" required placeholder="e.g. North Corridor Junction" /></div>
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">SVG X</label><input class="form-control" type="number" name="svg_x" id="node-x" value="500" required /></div>
+            <div class="form-group"><label class="form-label">SVG Y</label><input class="form-control" type="number" name="svg_y" id="node-y" value="310" required /></div>
+          </div>
+          <label class="checkbox-row mb-3"><input type="checkbox" name="accessible" checked /><span>Accessible node</span></label>
+          <button class="btn btn-navy" type="submit">Add Node</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title mb-3">Connect Nodes (Same-Floor or Multi-Floor)</h2>
+        <form id="form-edge">
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">From Node</label><select class="form-control" name="from_node_id" id="edge-from-select"></select></div>
+            <div class="form-group"><label class="form-label">To Node</label><select class="form-control" name="to_node_id" id="edge-to-select"></select></div>
+          </div>
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">Distance (m)</label><input class="form-control" type="number" step="0.1" min="0.1" name="distance_m" value="10" required /></div>
+            <div class="form-group"><label class="form-label">Edge Type</label>
+              <select class="form-control" name="edge_type">
+                <option value="corridor">Corridor</option><option value="ramp">Ramp (Accessible)</option>
+                <option value="entrance">Entrance</option><option value="lift">Lift (Cross-Floor)</option>
+                <option value="stairs">Stairs (Non-Accessible)</option>
+              </select>
+            </div>
+          </div>
+          <div class="flex gap-3 mb-3">
+            <label class="checkbox-row"><input type="checkbox" name="is_accessible" checked /><span>Accessible</span></label>
+            <label class="checkbox-row"><input type="checkbox" name="bidirectional" checked /><span>Bidirectional</span></label>
+          </div>
+          <button class="btn btn-primary" type="submit">Add Edge</button>
+        </form>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 class="card-title mb-3">Navigation Edges &amp; Blocked Path Control</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>ID</th><th>Connection</th><th>Type</th><th>Distance</th><th>Accessible</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody id="adm-edges-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5: Sessions -->
+  <section id="tab-sessions" class="tab-pane">
+    <div class="card">
+      <h2 class="card-title mb-3">All Navigation Sessions</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>User</th><th>Building</th><th>Trip</th><th>Source</th><th>Dist</th><th>Reroutes</th><th>Status</th><th>Date</th></tr></thead>
+          <tbody id="adm-sessions-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5b: Building Onboarding Requests -->
+  <section id="tab-requests" class="tab-pane">
+    <div class="card">
+      <h2 class="card-title mb-3">Institution Building Registration Requests</h2>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Building &amp; Org</th><th>Location</th><th>Category</th><th>Floors</th><th>Contact</th><th>Notes</th><th>Status</th><th>Actions</th></tr></thead>
+          <tbody id="adm-requests-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 5c: Global Cities, Countries, States & Custom Building Categories -->
+  <section id="tab-locations" class="tab-pane">
+    <div class="dash-grid mb-3">
+      <div class="card">
+        <h2 class="card-title mb-3">Add New Country / State / City</h2>
+        <form id="form-add-country" class="mb-3">
+          <div class="form-row">
+            <div class="form-group" style="margin-bottom:8px;"><label class="form-label text-xs">Country Name</label><input class="form-control" name="name" required placeholder="e.g. Thailand" /></div>
+            <div class="form-group" style="margin-bottom:8px;"><label class="form-label text-xs">ISO Code</label><input class="form-control" name="iso_code" placeholder="TH" maxlength="4" /></div>
+          </div>
+          <button class="btn btn-navy btn-sm" type="submit">Add Country</button>
+        </form>
+
+        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+
+        <form id="form-add-state" class="mb-3">
+          <div class="form-row-3">
+            <div class="form-group" style="margin-bottom:8px;"><label class="form-label text-xs">Country</label><input class="form-control" name="country" list="adm-countries-dl" required placeholder="Country" /></div>
+            <div class="form-group" style="margin-bottom:8px;"><label class="form-label text-xs">State / UT / Region</label><input class="form-control" name="name" required placeholder="Region name" /></div>
+            <div class="form-group" style="margin-bottom:8px;"><label class="form-label text-xs">Type</label><select class="form-control" name="region_type"><option>State</option><option>Union Territory</option><option>Province</option><option>Region</option><option>Emirate</option></select></div>
+          </div>
+          <button class="btn btn-navy btn-sm" type="submit">Add State / Region</button>
+        </form>
+
+        <hr style="border:none;border-top:1px solid var(--border);margin:14px 0;" />
+
+        <form id="form-add-city">
+          <div class="form-row-3">
+            <div class="form-group" style="margin-bottom:8px;"><label class="form-label text-xs">Country</label><input class="form-control" name="country" list="adm-countries-dl" required placeholder="Country" /></div>
+            <div class="form-group" style="margin-bottom:8px;"><label class="form-label text-xs">State / Region</label><input class="form-control" name="state" list="adm-states-dl" placeholder="Optional" /></div>
+            <div class="form-group" style="margin-bottom:8px;"><label class="form-label text-xs">City / Town</label><input class="form-control" name="name" required placeholder="e.g. Madurai" /></div>
+          </div>
+          <button class="btn btn-primary btn-sm" type="submit">Add City / Town</button>
+        </form>
+      </div>
+
+      <div class="card">
+        <h2 class="card-title mb-3">Add Custom Building Category</h2>
+        <form id="form-add-category" class="mb-3">
+          <div class="form-group"><label class="form-label">Category Name</label><input class="form-control" name="name" required placeholder="e.g. Metro Station, Zoo, Science Park" /></div>
+          <div class="form-group"><label class="form-label">Description</label><input class="form-control" name="description" placeholder="Brief description" /></div>
+          <button class="btn btn-primary btn-sm" type="submit">Add Custom Category</button>
+        </form>
+
+        <h3 class="card-title text-sm mb-2">All Building Categories (<span id="adm-cat-count">0</span>)</h3>
+        <div id="adm-categories-list" style="max-height:260px;overflow-y:auto;"></div>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2 class="card-title mb-3">Registered Cities &amp; Towns (<span id="adm-city-count">0</span>)</h2>
+      <div class="table-wrap" style="max-height:360px;overflow-y:auto;">
+        <table>
+          <thead><tr><th>City / Town</th><th>State / Region</th><th>Country</th><th>Buildings</th><th>Action</th></tr></thead>
+          <tbody id="adm-cities-tbody"></tbody>
+        </table>
+      </div>
+    </div>
+  </section>
+
+  <!-- TAB 6: Settings & CV -->
+  <section id="tab-settings" class="tab-pane">
+    <div class="dash-grid">
+      <div class="card">
+        <h2 class="card-title mb-3">System Configuration Settings</h2>
+        <form id="form-settings"></form>
+      </div>
+      <div class="card">
+        <h2 class="card-title mb-3">Computer Vision &amp; Model Status</h2>
+        <div class="alert alert-navy mb-3 text-sm">
+          <div>
+            <strong>Mode:</strong> {{ capabilities.mode_label }}<br />
+            <strong>OpenCV:</strong> {{ capabilities.opencv_version }}<br />
+            <strong>QRCodeDetector:</strong> {{ 'Available' if capabilities.qr_detector_available else 'Unavailable' }}<br />
+            <strong>pytesseract:</strong> {{ 'Installed' if capabilities.pytesseract_installed else 'Not installed' }}<br />
+            <strong>Tesseract binary:</strong> {{ 'Found' if capabilities.tesseract_binary_found else 'Not found' }}<br />
+            <strong>Trained Model:</strong> {{ capabilities.trained_model_path if capabilities.trained_model_configured else 'Not configured (optional)' }}
+          </div>
+        </div>
+        <ul class="text-sm text-muted" style="padding-left:18px;display:flex;flex-direction:column;gap:8px;">
+          {% for note in capabilities.setup_notes %}
+            <li>{{ note }}</li>
+          {% endfor %}
+        </ul>
+      </div>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<!-- Edit Building Modal -->
+<div id="edit-bldg-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="edit-bldg-title">
+  <div class="modal">
+    <h2 id="edit-bldg-title" class="card-title mb-3">Edit Building</h2>
+    <form id="form-edit-building">
+      <input type="hidden" name="id" id="edit-bldg-id" />
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Name</label><input class="form-control" name="name" id="edit-bldg-name" required /></div>
+        <div class="form-group"><label class="form-label">Code</label><input class="form-control" name="code" id="edit-bldg-code" required /></div>
+      </div>
+      <div class="form-row">
+        <div class="form-group"><label class="form-label">Organization</label><input class="form-control" name="organization" id="edit-bldg-org" /></div>
+        <div class="form-group"><label class="form-label">Category</label><input class="form-control" name="category" id="edit-bldg-cat" list="adm-categories-dl" /></div>
+      </div>
+      <datalist id="adm-categories-dl"></datalist>
+      <div class="form-row-3">
+        <div class="form-group"><label class="form-label">City</label><input class="form-control" name="city" id="edit-bldg-city" list="adm-cities-dl" /></div>
+        <div class="form-group"><label class="form-label">State</label><input class="form-control" name="state" id="edit-bldg-state" list="adm-states-dl" /></div>
+        <div class="form-group"><label class="form-label">Country</label><input class="form-control" name="country" id="edit-bldg-country" list="adm-countries-dl" /></div>
+      </div>
+      <div class="form-group"><label class="form-label">Address</label><input class="form-control" name="address" id="edit-bldg-addr" /></div>
+      <div class="form-row-3">
+        <div class="form-group"><label class="form-label">Latitude</label><input class="form-control" type="number" step="any" name="latitude" id="edit-bldg-lat" /></div>
+        <div class="form-group"><label class="form-label">Longitude</label><input class="form-control" type="number" step="any" name="longitude" id="edit-bldg-lon" /></div>
+        <div class="form-group"><label class="form-label">Status</label>
+          <select class="form-control" name="status" id="edit-bldg-status">
+            <option value="active">Active</option><option value="draft">Draft</option><option value="archived">Archived</option>
+          </select>
+        </div>
+      </div>
+      <div class="form-group"><label class="form-label">Accessibility Notes</label><input class="form-control" name="accessibility_notes" id="edit-bldg-acc" /></div>
+      <label class="checkbox-row mb-3"><input type="checkbox" name="is_demo" id="edit-bldg-demo" /><span>Mark as sample building</span></label>
+      <div class="flex justify-between gap-2">
+        <button id="edit-bldg-cancel" class="btn btn-outline" type="button">Cancel</button>
+        <button class="btn btn-primary" type="submit">Save Changes</button>
+      </div>
+    </form>
+  </div>
+</div>
+<script src="{{ url_for('static', filename='js/map.js') }}"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}"></script>
+{% endblock %}

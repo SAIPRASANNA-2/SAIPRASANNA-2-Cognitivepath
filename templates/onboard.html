@@ -1,0 +1,202 @@
+{% extends "base.html" %}
+{% block title %}Institution Onboarding &amp; Building Request — CognitivePath{% endblock %}
+
+{% block content %}
+<div class="container page-shell">
+  <div class="page-header">
+    <div>
+      <div class="page-eyebrow">Building Onboarding</div>
+      <h1 class="page-title">Request Indoor Navigation for a Building</h1>
+      <p class="page-desc">Request indoor map setup for any hospital, campus, office, or public building. Floor plans and landmark details help our team prepare accurate guidance.</p>
+    </div>
+    <a href="{{ url_for('pages.buildings_page') }}" class="btn btn-outline btn-sm">← Back to Registered Buildings</a>
+  </div>
+
+  {% if missing_code %}
+  <div class="alert alert-warn mb-3">
+    <div>
+      <strong>Building code "{{ missing_code }}" is not registered yet.</strong> Indoor navigation is not yet available for this building. You can request this building to be added below.
+    </div>
+  </div>
+  {% endif %}
+
+  <div class="dash-grid">
+    <section class="card">
+      <h2 class="card-title mb-3">Submit Building Registration Request</h2>
+      <div id="onboard-msg" style="display:none;" class="mb-3"></div>
+      <form id="onboard-form">
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="ob-name">Building Name</label>
+            <input id="ob-name" name="building_name" class="form-control" required value="{{ prefill_name or '' }}" placeholder="Enter building or venue name" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ob-org">Organization / Institution</label>
+            <input id="ob-org" name="organization" class="form-control" placeholder="Organization, campus, or operator" />
+          </div>
+        </div>
+
+        <div class="form-row-3">
+          <div class="form-group">
+            <label class="form-label" for="ob-country">Country</label>
+            <input id="ob-country" name="country" list="ob-countries-dl" class="form-control" placeholder="Select or type country" autocomplete="off" />
+            <datalist id="ob-countries-dl"></datalist>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ob-state">State / UT / Region</label>
+            <input id="ob-state" name="state" list="ob-states-dl" class="form-control" placeholder="State, UT, or region" autocomplete="off" />
+            <datalist id="ob-states-dl"></datalist>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ob-city">City or Town</label>
+            <input id="ob-city" name="city" list="ob-cities-dl" class="form-control" placeholder="Any city or town" autocomplete="off" />
+            <datalist id="ob-cities-dl"></datalist>
+          </div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="ob-cat">Building Category</label>
+            <select id="ob-cat" name="category" class="form-control"><option value="">Loading categories…</option></select>
+          </div>
+          <div class="form-group" id="ob-custom-cat-wrap" style="display:none;">
+            <label class="form-label" for="ob-custom-cat">Custom Category Name</label>
+            <input id="ob-custom-cat" class="form-control" placeholder="Specify building category" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ob-floors">Estimated Floors</label>
+            <input id="ob-floors" name="floors_estimate" type="number" min="1" max="200" value="2" class="form-control" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="ob-addr">Street Address</label>
+          <input id="ob-addr" name="address" class="form-control" placeholder="Full building street address" />
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="ob-cname">Your Name</label>
+            <input id="ob-cname" name="contact_name" class="form-control" required value="{{ current_user.full_name if current_user else '' }}" placeholder="Full name" />
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="ob-email">Contact Email</label>
+            <input id="ob-email" name="contact_email" type="email" class="form-control" required value="{{ current_user.email if current_user else '' }}" placeholder="you@institution.org" />
+          </div>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="ob-notes">Accessibility &amp; Floor Plan Notes</label>
+          <textarea id="ob-notes" name="notes" class="form-control" placeholder="Share whether floor plans, elevator locations, or landmark signage photos are available…"></textarea>
+        </div>
+
+        <button id="ob-submit" class="btn btn-primary btn-lg" type="submit">Submit Onboarding Request</button>
+      </form>
+    </section>
+
+    <aside class="card" style="background:linear-gradient(135deg,#24132F 0%,#4C1D61 100%);color:#fff;border-color:rgba(213,43,117,0.38);">
+      <div class="page-eyebrow" style="color:var(--amber);">Why Manual Onboarding Matters</div>
+      <h2 style="margin:6px 0 12px;font-size:1.35rem;color:#fff;">Honest, accurate indoor maps — never guesses</h2>
+      <p class="text-sm" style="color:rgba(255,255,255,0.82);margin-bottom:16px;">
+        CognitivePath works worldwide across every building category, while keeping navigation truthful:
+      </p>
+      <ul class="text-sm" style="color:rgba(255,255,255,0.86);padding-left:18px;display:flex;flex-direction:column;gap:10px;margin-bottom:20px;">
+        <li><strong>Calibrated Floor Plans:</strong> Accurate PNG, JPG, or SVG maps for every level.</li>
+        <li><strong>Rooms &amp; Facilities:</strong> Named areas, entrances, restrooms, lifts, and stairs.</li>
+        <li><strong>Navigation Graph:</strong> Verified walking edges, distances, and step-free routes.</li>
+        <li><strong>Optional Landmarks &amp; QR:</strong> Sign photos or optional QR markers for fast verification.</li>
+      </ul>
+      <div class="text-xs" style="color:var(--amber);">
+        Facility administrators can add buildings and floor plans directly from the Admin workspace.
+      </div>
+    </aside>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(async function () {
+  const qs = new URLSearchParams(window.location.search);
+  const countryEl = document.getElementById("ob-country");
+  const stateEl = document.getElementById("ob-state");
+  const cityEl = document.getElementById("ob-city");
+  const catEl = document.getElementById("ob-cat");
+  const customWrap = document.getElementById("ob-custom-cat-wrap");
+
+  if (qs.get("country")) countryEl.value = qs.get("country");
+  if (qs.get("state")) stateEl.value = qs.get("state");
+  if (qs.get("city")) cityEl.value = qs.get("city");
+
+  async function refreshStates() {
+    const c = countryEl.value.trim();
+    const res = await CP.apiFetch(`/api/locations/states${c ? "?country=" + encodeURIComponent(c) : ""}`);
+    if (res.ok) {
+      document.getElementById("ob-states-dl").innerHTML =
+        (res.data.states || []).map((s) => `<option value="${CP.escapeHtml(s.name)}">`).join("");
+    }
+  }
+  async function refreshCities() {
+    const p = new URLSearchParams({ limit: "250" });
+    if (countryEl.value.trim()) p.set("country", countryEl.value.trim());
+    if (stateEl.value.trim()) p.set("state", stateEl.value.trim());
+    const res = await CP.apiFetch(`/api/locations/cities?${p.toString()}`);
+    if (res.ok) {
+      document.getElementById("ob-cities-dl").innerHTML =
+        (res.data.cities || []).map((ct) => `<option value="${CP.escapeHtml(ct.name)}">`).join("");
+    }
+  }
+
+  const [cRes, catRes] = await Promise.all([
+    CP.apiFetch("/api/locations/countries"),
+    CP.apiFetch("/api/categories"),
+  ]);
+  if (cRes.ok) {
+    document.getElementById("ob-countries-dl").innerHTML =
+      (cRes.data.countries || []).map((c) => `<option value="${CP.escapeHtml(c.name)}">`).join("");
+  }
+  if (catRes.ok) {
+    catEl.innerHTML = (catRes.data.categories || []).map(
+      (bc) => `<option value="${CP.escapeHtml(bc.name)}">${CP.escapeHtml(bc.name)}</option>`
+    ).join("");
+    if (qs.get("category")) catEl.value = qs.get("category");
+  }
+  await refreshStates();
+  await refreshCities();
+
+  countryEl.addEventListener("change", async () => { await refreshStates(); await refreshCities(); });
+  stateEl.addEventListener("change", refreshCities);
+  catEl.addEventListener("change", () => {
+    customWrap.style.display = catEl.value === "Other" ? "block" : "none";
+  });
+
+  document.getElementById("onboard-form").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const btn = document.getElementById("ob-submit");
+    const msg = document.getElementById("onboard-msg");
+    msg.style.display = "none";
+    btn.disabled = true;
+    btn.textContent = "Submitting…";
+
+    const fd = new FormData(e.target);
+    const body = Object.fromEntries(fd.entries());
+    const customCat = document.getElementById("ob-custom-cat").value.trim();
+    if (body.category === "Other" && customCat) body.category = customCat;
+
+    const res = await CP.apiFetch("/api/buildings/requests", { method: "POST", body });
+    btn.disabled = false;
+    btn.textContent = "Submit Onboarding Request";
+    msg.style.display = "flex";
+    if (res.ok) {
+      msg.className = "alert alert-info mb-3";
+      msg.textContent = res.data.message || "Request submitted successfully!";
+      e.target.reset();
+      customWrap.style.display = "none";
+    } else {
+      msg.className = "alert alert-error mb-3";
+      msg.textContent = res.data.error || "Unable to submit request.";
+    }
+  });
+})();
+</script>
+{% endblock %}

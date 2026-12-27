@@ -1,0 +1,28 @@
+# Secrets & local environment
+.env
+.env.*
+!.env.example
+
+# Local SQLite database & backups (use hosted PostgreSQL on Vercel)
+database/*.db
+database/*.db-journal
+database/*.db-wal
+database/*.db-shm
+*.sqlite
+*.sqlite3
+
+# Local uploads (use Vercel Blob / S3 / Supabase Storage on Vercel)
+static/maps/*
+!static/maps/.gitkeep
+static/images/landmarks/*
+!static/images/landmarks/.gitkeep
+
+# Tests, scripts, docs, cache & virtualenvs
+tests/
+scripts/
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+*.log
+*.md

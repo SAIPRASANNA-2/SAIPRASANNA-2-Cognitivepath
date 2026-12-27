@@ -1,0 +1,453 @@
+{% extends "base.html" %}
+{% block title %}Navigation — CognitivePath{% endblock %}
+
+{% block head %}
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+{% endblock %}
+
+{% block content %}
+<div class="container page-shell">
+  <div class="page-header" style="margin-bottom:16px;">
+    <div>
+      <h1 class="page-title">Navigation</h1>
+    </div>
+    <div class="flex flex-wrap items-center gap-2">
+      <button id="nav-voice-mute-top" class="btn btn-outline btn-lg" type="button">🔊 Voice On</button>
+    </div>
+  </div>
+
+  <!-- Clear Two-Mode Switcher (large accessible buttons, strictly separate Outdoor vs Indoor) -->
+  <div class="nav-mode-bar" role="tablist" aria-label="Choose navigation mode">
+    <button id="tab-outdoor-mode" type="button" role="tab" aria-selected="true" aria-controls="outdoor-mode-panel" class="btn btn-primary btn-lg nav-mode-btn">
+      🌳 Outdoor Navigation
+    </button>
+    <button id="tab-indoor-mode" type="button" role="tab" aria-selected="false" aria-controls="indoor-mode-panel" class="btn btn-outline btn-lg nav-mode-btn">
+      🏢 Indoor Navigation
+    </button>
+  </div>
+
+  <!-- ========================================================= -->
+  <!-- MODE 1: OUTDOOR NAVIGATION (GPS -> Destination -> Route)  -->
+  <!-- ========================================================= -->
+  <section id="outdoor-mode-panel" role="tabpanel" aria-labelledby="tab-outdoor-mode">
+    <div id="gps-nav-card" class="card mb-4" aria-labelledby="gps-nav-heading">
+      <div class="card-header" style="margin-bottom:16px;">
+        <div>
+          <h2 id="gps-nav-heading" class="card-title" style="font-size:1.45rem;">Outdoor Navigation</h2>
+        </div>
+        <span id="auto-gps-badge" class="badge badge-grey"><span class="badge-dot"></span>Checking location…</span>
+      </div>
+
+      <div class="outdoor-workspace">
+        <!-- Left: Simple patient-friendly controls -->
+        <div class="nav-side-col">
+          <!-- Step 1: Current Location -->
+          <div class="card card-compact" style="background:var(--ivory-light);border-color:var(--border-strong);">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <strong style="font-size:1rem;color:var(--navy);">Your current location</strong>
+              <span id="auto-loc-source" class="text-xs text-muted">GPS</span>
+            </div>
+            <div id="auto-loc-display" style="font-size:1.15rem;font-weight:700;color:var(--navy);line-height:1.4;">
+              Your location has not been identified yet
+            </div>
+            <div id="auto-loc-details" class="text-sm text-muted mt-1"></div>
+            <div id="auto-loc-error" class="alert alert-warn text-sm mt-2" style="display:none;margin-bottom:0;" role="alert"></div>
+            <div id="gps-nearby-registered" class="mt-3" style="display:none;padding-top:10px;border-top:1px solid var(--border);"></div>
+
+            <div class="nav-action-row mt-3">
+              <button id="btn-refresh-gps" class="btn btn-navy" type="button" style="flex:1;">Refresh Location</button>
+              <button id="btn-toggle-manual-start" class="btn btn-outline" type="button">Enter Manually</button>
+            </div>
+
+            <div id="manual-start-fallback" style="display:none;position:relative;margin-top:12px;">
+              <label class="form-label" for="manual-start-input">Enter your current area</label>
+              <input id="manual-start-input" type="search" class="form-control" placeholder="Type town, village, or landmark…" autocomplete="off" style="font-size:1rem;padding:12px 14px;" />
+              <div id="manual-start-suggestions" class="search-results search-results-float" style="display:none;"></div>
+            </div>
+          </div>
+
+          <!-- Step 2: Destination -->
+          <form id="auto-dest-form" class="card card-compact" novalidate style="background:var(--white);border-color:var(--border-strong);position:relative;">
+            <label class="form-label" for="auto-dest-input" style="font-size:1rem;color:var(--navy);">Where do you want to go?</label>
+            <div class="form-group" style="position:relative;margin-bottom:12px;">
+              <input id="auto-dest-input" type="search" class="form-control" placeholder="Search hospital, pharmacy, temple, or address…" autocomplete="off" aria-autocomplete="list" aria-controls="auto-dest-suggestions" style="font-size:1rem;padding:14px;" />
+              <div id="auto-dest-suggestions" class="search-results search-results-float" style="display:none;max-height:270px;" role="listbox"></div>
+            </div>
+
+            <div id="auto-dest-selected" class="alert alert-info text-sm mb-2" style="display:none;justify-content:space-between;align-items:center;flex-wrap:wrap;"></div>
+            <div id="auto-dest-error" class="alert alert-error text-sm mb-2" style="display:none;" role="alert"></div>
+
+            <div class="nav-action-row">
+              <button id="btn-search-dest" class="btn btn-primary" type="submit" style="flex:1;">Find Route</button>
+              <button id="btn-start-outdoor-nav" class="btn btn-navy" type="button" disabled>Start</button>
+              <button id="btn-cancel-outdoor-nav" class="btn btn-danger" type="button" disabled>Stop</button>
+            </div>
+          </form>
+
+          <!-- Outdoor Route Result -->
+          <div id="outdoor-route-panel" class="card card-compact" style="display:none;background:var(--ivory-light);">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <div>
+                <strong id="outdoor-route-summary" style="font-size:1.1rem;color:var(--navy);">No route available</strong>
+                <div id="outdoor-route-meta" class="text-xs text-muted"></div>
+              </div>
+              <span id="outdoor-route-badge" class="badge badge-teal">Route Ready</span>
+            </div>
+            <div id="outdoor-handoff-box" style="display:none;" class="mb-2"></div>
+            <div id="outdoor-steps-list" class="step-list" style="max-height:230px;"></div>
+          </div>
+        </div>
+
+        <!-- Right: Clean Outdoor Map -->
+        <div class="nav-map-col">
+          <div class="outdoor-map-card">
+            <div id="outdoor-map" class="outdoor-map-box" aria-label="Outdoor map showing your current location"></div>
+            <div id="outdoor-map-status" class="text-xs text-muted mt-2" style="display:none;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Nearby Places kept clean & collapsible so main view stays calm -->
+      <details style="margin-top:20px;padding-top:16px;border-top:1px solid var(--border);">
+        <summary style="cursor:pointer;font-size:1rem;font-weight:700;color:var(--navy);">Find Nearby Hospitals, Pharmacies &amp; Places</summary>
+        <div id="nearby-places-panel" style="margin-top:14px;">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div class="flex flex-wrap gap-2">
+              <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="Hospitals and Clinics">🏥 Hospitals</button>
+              <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="Pharmacies">💊 Pharmacies</button>
+              <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="Banks and ATMs">🏦 Banks &amp; ATMs</button>
+              <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="ATMs">🏧 ATMs</button>
+              <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="Colleges and Universities">🎓 Colleges</button>
+              <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="Restaurants">🍽 Restaurants</button>
+              <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="Railway Stations">🚉 Stations</button>
+              <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="Libraries">📚 Libraries</button>
+            </div>
+            <span id="nearby-source-badge" class="badge badge-grey">Waiting for GPS</span>
+          </div>
+
+          <div class="form-row-3 mb-2">
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label text-xs" for="nearby-cat-select">Category</label>
+              <select id="nearby-cat-select" class="form-control">
+                <option value="Hospitals and Clinics">Hospitals and Clinics</option>
+                <option value="Pharmacies">Pharmacies</option>
+                <option value="Banks and ATMs">Banks and ATMs</option>
+                <option value="Banks">Banks</option>
+                <option value="ATMs">ATMs</option>
+                <option value="Colleges and Universities">Colleges and Universities</option>
+                <option value="Schools">Schools</option>
+                <option value="Restaurants">Restaurants</option>
+                <option value="Hotels">Hotels</option>
+                <option value="Railway Stations">Railway Stations</option>
+                <option value="Bus Stations">Bus Stations</option>
+                <option value="Airports">Airports</option>
+                <option value="Shopping Malls">Shopping Centres / Malls</option>
+                <option value="Government Offices">Government Offices</option>
+                <option value="Libraries">Libraries</option>
+                <option value="Public Buildings">Public Buildings</option>
+                <option value="Other Buildings">Other Buildings</option>
+                <option value="All">All Public Buildings</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:0;">
+              <label class="form-label text-xs" for="nearby-radius-select">Distance</label>
+              <select id="nearby-radius-select" class="form-control">
+                <option value="1000">1 km</option>
+                <option value="3000">3 km</option>
+                <option value="5000" selected>5 km</option>
+                <option value="10000">10 km</option>
+                <option value="20000">20 km</option>
+              </select>
+            </div>
+            <div class="form-group" style="margin-bottom:0;display:flex;align-items:flex-end;gap:8px;">
+              <button id="btn-find-nearby" class="btn btn-primary" type="button" style="flex:1;">Search Nearby</button>
+              <button id="btn-refresh-nearby" class="btn btn-outline" type="button" title="Refresh live nearby results">Refresh</button>
+            </div>
+          </div>
+
+          <div id="nearby-status-msg" class="text-sm text-muted mb-2" style="display:none;"></div>
+          <div id="nearby-results-grid" class="features-grid"></div>
+        </div>
+      </details>
+    </div>
+  </section>
+
+  <!-- ========================================================= -->
+  <!-- MODE 2: INDOOR NAVIGATION (Building -> QR -> Destination) -->
+  <!-- ========================================================= -->
+  <section id="indoor-mode-panel" role="tabpanel" aria-labelledby="tab-indoor-mode" style="display:none;">
+    <div class="card card-compact mb-3">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="card-title" style="font-size:1.45rem;margin:0;">Indoor Navigation</h2>
+          <p class="text-sm text-muted" style="margin:4px 0 0;">Scan a QR code to identify your current indoor location.</p>
+        </div>
+        <span id="nav-source-badge" class="badge badge-danger"><span class="badge-dot"></span>Indoor Location Unavailable</span>
+      </div>
+    </div>
+
+    <div class="nav-workspace">
+      <!-- Left Simple Step Column -->
+      <div class="nav-side-col">
+        <!-- Step 1: Select Building & Destination -->
+        <section id="route-panel-card" class="card card-compact" aria-labelledby="route-panel-title">
+          <div class="card-header" style="margin-bottom:12px;">
+            <h2 id="route-panel-title" class="card-title">Plan Indoor Route</h2>
+            <span id="nav-status-pill" class="badge badge-grey">Ready</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom:12px;">
+            <label class="form-label" for="nav-building" style="font-size:0.98rem;">1. Select Building</label>
+            <select id="nav-building" class="form-control" style="font-size:1rem;padding:12px;"></select>
+            <div id="nav-building-meta" class="text-xs text-muted mt-1" style="display:none;"></div>
+          </div>
+
+          <div class="form-group" style="margin-bottom:12px;">
+            <label class="form-label" for="nav-start" style="font-size:0.98rem;">2. Current Location (from QR or select)</label>
+            <select id="nav-start" class="form-control" style="font-size:1rem;padding:12px;"></select>
+          </div>
+
+          <div class="form-group" style="margin-bottom:12px;">
+            <label class="form-label" for="nav-end" style="font-size:0.98rem;">3. Select Destination</label>
+            <select id="nav-end" class="form-control" style="font-size:1rem;padding:12px;"></select>
+          </div>
+
+          <div class="form-group" style="margin-bottom:14px;">
+            <label class="checkbox-row">
+              <input type="checkbox" id="nav-accessible" {% if initial_accessible == '1' or current_user.preferred_accessible_route %}checked{% endif %} />
+              <span>Use lifts and ramps only</span>
+            </label>
+          </div>
+
+          <div class="flex flex-wrap gap-2">
+            <button id="btn-calc-route" class="btn btn-primary btn-lg" type="button" style="flex:1;">Start Indoor Navigation</button>
+            <button id="btn-swap" class="btn btn-outline btn-icon" type="button" title="Swap start and destination" aria-label="Swap start and destination">⇄</button>
+          </div>
+
+          <div id="route-error" class="alert alert-error mt-3" style="display:none;margin-bottom:0;" role="alert"></div>
+          <div id="route-options" class="mt-3" style="display:none;"></div>
+        </section>
+
+        <!-- Step 2: QR / Landmark Scanner -->
+        <section id="camera-panel" class="card card-compact" aria-labelledby="cam-title">
+          <div class="card-header" style="margin-bottom:10px;">
+            <h2 id="cam-title" class="card-title">Scan QR Code</h2>
+            <span id="camera-status-badge" class="badge badge-grey"><span class="badge-dot"></span>Off</span>
+          </div>
+
+          <div class="camera-frame" id="camera-frame">
+            <video id="camera-video" autoplay playsinline muted style="display:none;"></video>
+            <div id="camera-placeholder" style="text-align:center;padding:18px;">
+              <svg width="36" height="36" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" style="margin-bottom:6px;opacity:0.75;">
+                <path d="M23 19a2 2 0 0 1-2 2H3a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4l2-3h6l2 3h4a2 2 0 0 1 2 2z"/><circle cx="12" cy="13" r="4"/>
+              </svg>
+              <div class="text-sm">Tap <strong>Open Camera</strong> to scan a QR code on the wall or door.</div>
+            </div>
+            <div class="camera-reticle" id="camera-reticle" style="display:none;"></div>
+          </div>
+          <canvas id="camera-canvas" style="display:none;"></canvas>
+
+          <div id="camera-device-label" class="text-xs text-muted mb-2">Camera: Not open</div>
+
+          <div class="cam-actions-grid">
+            <button id="btn-cam-start" class="btn btn-navy" type="button">Open Camera</button>
+            <button id="btn-cam-scan" class="btn btn-primary" type="button" disabled aria-pressed="false">Start Scanning</button>
+            <button id="btn-cam-capture" class="btn btn-outline" type="button" disabled>Scan QR Code</button>
+            <button id="btn-cam-stop" class="btn btn-danger" type="button" disabled>Stop Camera</button>
+            <button id="btn-cam-switch" class="btn btn-outline btn-sm cam-span-2" type="button" disabled>Switch Camera</button>
+          </div>
+
+          <div id="camera-detected-landmark" class="text-sm" style="padding:10px 12px;background:var(--ivory-light);border:1px solid var(--border);border-radius:8px;margin-bottom:10px;">
+            <strong>Current Building &amp; Floor:</strong> Your location has not been identified yet.
+          </div>
+
+          <div id="camera-result" style="display:none;margin-bottom:10px;" role="status" aria-live="polite"></div>
+
+          <details>
+            <summary class="text-xs" style="cursor:pointer;font-weight:700;color:var(--teal);">Upload a photo or type sign text</summary>
+            <div class="form-group mt-2" style="margin-bottom:10px;">
+              <label class="form-label text-xs" for="landmark-upload">Upload QR / sign photo</label>
+              <input id="landmark-upload" type="file" accept="image/*" class="form-control" style="padding:7px;font-size:0.84rem;" />
+            </div>
+            <div class="flex gap-2">
+              <input id="manual-sign-input" type="text" class="form-control" placeholder="e.g. Library" style="font-size:0.88rem;" />
+              <button id="btn-manual-sign" class="btn btn-outline btn-sm" type="button">Match</button>
+            </div>
+          </details>
+        </section>
+
+        <!-- Step-by-Step List -->
+        <section class="card card-compact" id="steps-card" style="display:none;" aria-labelledby="steps-title">
+          <div class="card-header" style="margin-bottom:10px;">
+            <div>
+              <h2 id="steps-title" class="card-title">Directions</h2>
+              <p id="steps-summary" class="card-subtitle"></p>
+            </div>
+          </div>
+          <div id="steps-list" class="step-list"></div>
+        </section>
+
+        <!-- Collapsible Voice & Language Settings -->
+        <details class="card card-compact" id="voice-settings-panel">
+          <summary style="cursor:pointer;font-size:1rem;font-weight:700;color:var(--navy);display:flex;align-items:center;justify-content:space-between;">
+            <span>Voice &amp; Language Settings</span>
+            <span id="voice-status-badge" class="badge badge-teal"><span class="badge-dot"></span>Ready</span>
+          </summary>
+
+          <div style="margin-top:12px;">
+            <div id="voice-status-note" class="alert alert-warn text-xs" style="display:none;margin-bottom:10px;" role="status"></div>
+
+            <div class="flex flex-wrap gap-2 mb-3">
+              <button id="btn-voice-toggle" class="btn btn-primary btn-sm" type="button" style="flex:1;" aria-pressed="true">Voice On</button>
+              <button id="btn-voice-test" class="btn btn-outline btn-sm" type="button">Test Selected Voice</button>
+            </div>
+
+            <div class="form-group" style="margin-bottom:10px;">
+              <label class="form-label text-xs" for="voice-lang-select">Language</label>
+              <select id="voice-lang-select" class="form-control">
+                <option value="">Loading languages…</option>
+              </select>
+            </div>
+
+            <div class="form-group" style="margin-bottom:10px;">
+              <label class="form-label text-xs" for="voice-select">Voice</label>
+              <select id="voice-select" class="form-control">
+                <option value="">Loading available voices…</option>
+              </select>
+            </div>
+
+            <div class="form-row">
+              <div class="form-group" style="margin-bottom:4px;">
+                <label class="form-label text-xs" for="voice-rate">Speed: <span id="voice-rate-val" class="mono">0.95×</span></label>
+                <input id="voice-rate" type="range" min="0.6" max="1.5" step="0.05" value="0.95" style="width:100%;accent-color:var(--teal);" />
+              </div>
+              <div class="form-group" style="margin-bottom:4px;">
+                <label class="form-label text-xs" for="voice-volume">Volume: <span id="voice-volume-val" class="mono">100%</span></label>
+                <input id="voice-volume" type="range" min="0" max="1" step="0.05" value="1" style="width:100%;accent-color:var(--teal);" />
+              </div>
+            </div>
+
+            <div id="voice-active-info" class="text-xs text-muted mt-2" style="display:none;"></div>
+          </div>
+        </details>
+      </div>
+
+      <!-- Right Indoor Floor Map & Calm Guidance Console -->
+      <div class="nav-map-col">
+        <section class="map-card" aria-label="Indoor floor map">
+          <div class="map-toolbar">
+            <div id="floor-tabs" class="floor-tabs" role="tablist" aria-label="Floor switcher"></div>
+            <div class="map-zoom-controls">
+              <button id="zoom-out" class="btn btn-outline btn-icon btn-sm" type="button" title="Zoom out" aria-label="Zoom out">−</button>
+              <span id="zoom-label" class="text-xs mono" style="min-width:44px;text-align:center;font-weight:700;">100%</span>
+              <button id="zoom-in" class="btn btn-outline btn-icon btn-sm" type="button" title="Zoom in" aria-label="Zoom in">+</button>
+              <button id="zoom-reset" class="btn btn-ghost btn-sm" type="button">Reset</button>
+            </div>
+          </div>
+
+          <div id="map-viewport" class="map-viewport" role="region" aria-label="Floor map">
+            <svg id="indoor-map-svg" viewBox="0 0 1000 620" preserveAspectRatio="xMidYMid meet" xmlns="http://www.w3.org/2000/svg"></svg>
+          </div>
+
+          <div id="room-inspector" class="alert alert-navy mt-3" style="display:none;margin-bottom:0;justify-content:space-between;align-items:center;flex-wrap:wrap;"></div>
+
+          <div class="map-legend">
+            <span class="legend-item"><span class="legend-swatch" style="background:#E8DCEF;border-radius:50%;"></span>Start</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#A72BAE;border:1.5px solid #E8DCEF;border-radius:50%;"></span>Destination</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#D52B75;"></span>Route</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#3A1D4D;border:1.5px solid #D52B75;"></span>Landmark</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#B3403A;"></span>Blocked</span>
+          </div>
+        </section>
+
+        <!-- Large Accessible Live Guidance Console -->
+        <section id="guidance-box" class="guidance-box" style="display:none;" aria-live="polite">
+          <div class="guidance-top">
+            <div class="flex flex-wrap items-center gap-2">
+              <span id="guidance-step-tag" class="badge badge-amber">Step 1</span>
+              <span id="guidance-floor-tag" class="badge badge-navy" style="background:rgba(255,255,255,0.14);color:#fff;">Ground Floor</span>
+              <span id="guidance-dest-floor-tag" class="text-xs" style="color:var(--amber);font-weight:700;"></span>
+              <span id="guidance-remaining-tag" class="text-xs" style="color:rgba(255,255,255,0.82);font-weight:600;"></span>
+            </div>
+            <div class="flex items-center gap-2">
+              <button id="ctrl-focus-mode" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);" aria-pressed="false">Focus Mode</button>
+              <span id="guidance-state-tag" class="badge badge-teal">Active</span>
+            </div>
+          </div>
+
+          <div class="flex items-center gap-3" style="margin:12px 0 14px;">
+            <div id="guidance-direction-icon" class="direction-icon-badge" aria-hidden="true">↑</div>
+            <div style="flex:1;min-width:0;">
+              <div id="guidance-instruction" class="guidance-instruction" style="margin:0;font-size:1.35rem;">
+                Tap Start to hear your first direction.
+              </div>
+              <div id="guidance-next-landmark" class="text-sm mt-2" style="color:rgba(255,255,255,0.85);display:none;"></div>
+            </div>
+          </div>
+
+          <div class="progress-track" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="guidance-progressbar">
+            <div id="guidance-progress-fill" class="progress-fill" style="width:0%;"></div>
+          </div>
+
+          <div class="guidance-controls">
+            <button id="ctrl-start" class="btn btn-amber btn-lg" type="button">▶ Start</button>
+            <button id="ctrl-prev" class="btn btn-outline" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">← Back</button>
+            <button id="ctrl-next" class="btn btn-primary btn-lg" type="button">Next →</button>
+            <button id="ctrl-repeat" class="btn btn-outline" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">🔁 Repeat</button>
+            <button id="ctrl-guide-back" class="btn btn-outline" type="button" style="background:transparent;color:#A72BAE;border-color:#A72BAE;">↩ Guide Me Back</button>
+            <button id="ctrl-pause" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Pause</button>
+            <button id="ctrl-mute" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">🔊 Mute</button>
+            <button id="ctrl-reroute" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#A72BAE;border-color:#A72BAE;">Path Blocked</button>
+            <button id="ctrl-save-route" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Save Route</button>
+            <button id="ctrl-arrive" class="btn btn-primary btn-lg" type="button" style="display:none;">✓ I Have Arrived</button>
+            <button id="ctrl-stop" class="btn btn-danger btn-sm" type="button">Stop</button>
+          </div>
+
+          <div id="reroute-banner" class="alert alert-warn mt-3" style="display:none;margin-bottom:0;color:#F2B5F6;"></div>
+        </section>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- Blocked Path Modal -->
+<div id="block-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="block-modal-title">
+  <div class="modal">
+    <h2 id="block-modal-title" class="card-title mb-2">Path Blocked</h2>
+    <p class="text-sm text-muted mb-3">Choose the blocked walkway so we can find another way.</p>
+    <div class="form-group">
+      <label class="form-label" for="block-segment-select">Blocked Area</label>
+      <select id="block-segment-select" class="form-control"></select>
+    </div>
+    <div class="flex justify-between gap-2 mt-4">
+      <button id="block-modal-cancel" class="btn btn-outline" type="button">Cancel</button>
+      <button id="block-modal-confirm" class="btn btn-amber" type="button">Find Another Way</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  window.CP_NAV_INIT = {
+    building_id: {{ initial_building|tojson }},
+    start_node_id: {{ initial_start|tojson }},
+    end_node_id: {{ initial_end|tojson }},
+    start_source: {{ initial_source|tojson }},
+    accessible: {{ initial_accessible|tojson }},
+    session_id: {{ initial_session_id|tojson }},
+    voice_enabled: {{ (current_user.voice_enabled if current_user else 1)|tojson }}
+  };
+</script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="{{ url_for('static', filename='js/map.js') }}?v=20261227b"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261227c"></script>
+<script>
+  window.CP_MAPS_CONFIG = {
+    googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},
+    googleMapsKey: {{ google_maps_js_key|tojson }}
+  };
+</script>
+<script src="{{ url_for('static', filename='js/map_provider.js') }}?v=20261227c"></script>
+<script src="{{ url_for('static', filename='js/gps_nav.js') }}?v=20261227h"></script>
+{% endblock %}

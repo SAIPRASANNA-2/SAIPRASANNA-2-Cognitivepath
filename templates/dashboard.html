@@ -1,0 +1,184 @@
+{% extends "base.html" %}
+{% block title %}Dashboard — CognitivePath{% endblock %}
+
+{% block content %}
+<div class="container page-shell">
+  <div class="page-header">
+    <div>
+      <div class="page-eyebrow">Indoor Navigation Workspace</div>
+      <h1 class="page-title">Welcome, {{ current_user.full_name.split()[0] }}</h1>
+      <p class="page-desc">Detect your outdoor position, identify your indoor landmark, or choose Building → Floor → Location manually to start a guided route.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button id="gps-detect-btn" class="btn btn-navy" type="button">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
+        Detect My Current Location
+      </button>
+      <a href="{{ url_for('pages.navigation_page') }}" class="btn btn-primary">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><polygon points="3 11 22 2 13 21 11 13 3 11"/></svg>
+        Open Indoor Map
+      </a>
+    </div>
+  </div>
+
+  <!-- Live Location Status Banner (never fakes indoor location) -->
+  <div class="card card-compact mb-3" style="background: var(--white);">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div style="flex:1; min-width:260px;">
+        <div class="flex flex-wrap items-center gap-2 mb-2">
+          <span class="text-xs" style="font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--grey);">Outdoor Status:</span>
+          <span id="outdoor-source-badge" class="badge badge-grey"><span class="badge-dot"></span>Not Checked</span>
+          <span class="text-xs" style="font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--grey);margin-left:8px;">Indoor Status:</span>
+          <span id="indoor-source-badge" class="badge badge-danger"><span class="badge-dot"></span>Indoor Location Unavailable</span>
+        </div>
+        <div id="location-status-text" class="text-sm" style="font-weight:600;color:var(--navy);">
+          Indoor location not identified. Please select your starting location manually.
+        </div>
+        <div id="gps-detail-text" class="text-xs text-muted mt-2" style="display:none;"></div>
+      </div>
+      <div class="flex flex-wrap gap-2">
+        <a href="{{ url_for('pages.navigation_page') }}#camera-panel" class="btn btn-outline btn-sm">Scan Landmark / QR</a>
+        <button id="clear-position-btn" class="btn btn-ghost btn-sm" type="button" style="display:none;">Reset Position</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Summary KPI Row -->
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-label">Available Buildings</div>
+      <div class="stat-value" id="stat-buildings">—</div>
+      <div class="stat-sub">Indoor maps ready to use</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">My Navigations</div>
+      <div class="stat-value" id="stat-sessions">—</div>
+      <div class="stat-sub" id="stat-completed">— completed</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Favourite Places</div>
+      <div class="stat-value" id="stat-favs">—</div>
+      <div class="stat-sub">Quick one-tap access</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Safety &amp; Alerts</div>
+      <div class="stat-value" style="font-size:1.1rem;margin-top:8px;">
+        <a href="{{ url_for('pages.caregiver_page') }}" style="color:var(--teal-dark);text-decoration:none;">Family Support →</a>
+      </div>
+      <div class="stat-sub">Reminders, buzzer &amp; voice alerts</div>
+    </div>
+  </div>
+
+  <div class="dash-grid">
+    <!-- Left Column: Start + Destination Planner -->
+    <div style="display:flex;flex-direction:column;gap:20px;">
+      <!-- Starting Location Card -->
+      <section class="card" aria-labelledby="start-heading">
+        <div class="card-header">
+          <div>
+            <h2 id="start-heading" class="card-title">1. Select Starting Location</h2>
+            <p class="card-subtitle">Manual fallback via Building → Floor → Starting Location</p>
+          </div>
+          <span id="start-chosen-badge" class="badge badge-amber">Not Selected</span>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="start-building">Building <a href="{{ url_for('pages.buildings_page') }}" class="text-xs" style="font-weight:600;margin-left:6px;">Browse / Search →</a></label>
+            <select id="start-building" class="form-control"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="start-floor">Floor</label>
+            <select id="start-floor" class="form-control"></select>
+          </div>
+        </div>
+        <div class="form-group" style="margin-bottom:0;">
+          <label class="form-label" for="start-location">Starting Room / Landmark</label>
+          <select id="start-location" class="form-control"></select>
+        </div>
+      </section>
+
+      <!-- Destination Card -->
+      <section class="card" aria-labelledby="dest-heading">
+        <div class="card-header">
+          <div>
+            <h2 id="dest-heading" class="card-title">2. Select Destination</h2>
+            <p class="card-subtitle">Search rooms, departments, labs, offices, or facilities</p>
+          </div>
+          <span id="dest-chosen-badge" class="badge badge-navy">Not Selected</span>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="dest-search">Search Registered Destinations</label>
+          <input id="dest-search" type="search" class="form-control" placeholder="e.g. Library, Computer Science, Auditorium, Restroom…" autocomplete="off" />
+          <div id="dest-search-results" class="search-results" style="display:none;"></div>
+        </div>
+
+        <div class="form-row">
+          <div class="form-group">
+            <label class="form-label" for="dest-floor">Filter by Floor</label>
+            <select id="dest-floor" class="form-control"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="dest-location">Destination Room / Facility</label>
+            <select id="dest-location" class="form-control"></select>
+          </div>
+        </div>
+
+        <div class="flex flex-wrap items-center justify-between gap-3 mt-3" style="padding-top:14px;border-top:1px solid var(--border);">
+          <label class="checkbox-row">
+            <input type="checkbox" id="dash-accessible" {% if current_user.preferred_accessible_route %}checked{% endif %} />
+            <span>Prefer accessible (step-free lift/ramp) route</span>
+          </label>
+          <div class="flex gap-2">
+            <button id="toggle-fav-btn" class="btn btn-outline btn-sm" type="button" title="Save destination as favourite">☆ Save Favourite</button>
+            <button id="plan-route-btn" class="btn btn-primary" type="button">Calculate Route →</button>
+          </div>
+        </div>
+        <div id="planner-error" class="alert alert-error mt-3" style="display:none;" role="alert"></div>
+      </section>
+    </div>
+
+    <!-- Right Column: Favourites, Quick Navigation, History -->
+    <div style="display:flex;flex-direction:column;gap:20px;">
+      <section class="card" aria-labelledby="fav-heading">
+        <div class="card-header">
+          <div>
+            <h2 id="fav-heading" class="card-title">Favourite Destinations</h2>
+            <p class="card-subtitle">Tap any saved destination to pre-fill your trip</p>
+          </div>
+        </div>
+        <div id="favorites-list" class="quick-grid">
+          <p class="text-sm text-muted">Loading favourites…</p>
+        </div>
+      </section>
+
+      <section class="card" aria-labelledby="nearby-heading" id="nearby-card" style="display:none;">
+        <div class="card-header">
+          <div>
+            <h2 id="nearby-heading" class="card-title">Nearby Buildings</h2>
+          </div>
+        </div>
+        <div id="nearby-list"></div>
+      </section>
+
+      <section class="card" aria-labelledby="recent-heading">
+        <div class="card-header">
+          <div>
+            <h2 id="recent-heading" class="card-title">Recent Navigation History</h2>
+            <p class="card-subtitle">Your latest indoor trips</p>
+          </div>
+          <a href="{{ url_for('pages.history_page') }}" class="btn btn-ghost btn-sm">View All</a>
+        </div>
+        <div id="recent-history">
+          <p class="text-sm text-muted">Loading recent sessions…</p>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261227c"></script>
+{% endblock %}

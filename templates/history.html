@@ -1,0 +1,259 @@
+{% extends "base.html" %}
+{% block title %}History &amp; Analytics — CognitivePath{% endblock %}
+
+{% block content %}
+<div class="container page-shell">
+  <div class="page-header">
+    <div>
+      <div class="page-eyebrow">Navigation History</div>
+      <h1 class="page-title">History</h1>
+      <p class="page-desc">Review past indoor journeys, resume paused sessions, and reopen your saved routes.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      {% if current_user.role == 'admin' %}
+        <button id="scope-toggle" class="btn btn-outline btn-sm" type="button" data-scope="user">Showing: My Data</button>
+      {% endif %}
+      <a href="{{ url_for('pages.navigation_page') }}" class="btn btn-primary btn-sm">New Navigation</a>
+    </div>
+  </div>
+
+  <!-- Analytics KPIs -->
+  <div class="stats-grid">
+    <div class="stat-card">
+      <div class="stat-label">Total Sessions</div>
+      <div class="stat-value" id="an-total">0</div>
+      <div class="stat-sub" id="an-reroutes">0 reroutes triggered</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Completed</div>
+      <div class="stat-value" id="an-completed">0</div>
+      <div class="stat-sub" id="an-rate">0% completion rate</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Distance Navigated</div>
+      <div class="stat-value" id="an-dist">0 m</div>
+      <div class="stat-sub" id="an-avg">Avg 0 m per trip</div>
+    </div>
+    <div class="stat-card">
+      <div class="stat-label">Accessible Routes</div>
+      <div class="stat-value" id="an-accessible">0</div>
+      <div class="stat-sub">Step-free lifts / ramps</div>
+    </div>
+  </div>
+
+  <div class="dash-grid mb-3">
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Frequently Visited Destinations</h2>
+          <p class="card-subtitle">Top destinations across stored sessions</p>
+        </div>
+      </div>
+      <div id="top-dest-chart" class="bar-list">
+        <p class="text-sm text-muted">No sessions recorded yet.</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Starting Location Sources</h2>
+          <p class="card-subtitle">How indoor trips were initialized</p>
+        </div>
+      </div>
+      <div id="source-chart" class="bar-list">
+        <p class="text-sm text-muted">No sessions recorded yet.</p>
+      </div>
+    </section>
+  </div>
+
+  <!-- Saved Routes (Smart Route Memory) -->
+  <section class="card mb-3">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">My Saved Routes</h2>
+        <p class="card-subtitle">Reopen remembered routes or launch a return trip with one tap</p>
+      </div>
+    </div>
+    <div id="saved-routes-list" class="quick-grid">
+      <p class="text-sm text-muted">Loading saved routes…</p>
+    </div>
+  </section>
+
+  <!-- History Table -->
+  <section class="card">
+    <div class="card-header">
+      <div>
+        <h2 class="card-title">Navigation Sessions</h2>
+        <p class="card-subtitle">Filter, resume, repeat, or remove recorded trips</p>
+      </div>
+      <select id="status-filter" class="form-control" style="width:auto;min-width:160px;">
+        <option value="">All Statuses</option>
+        <option value="completed">Completed</option>
+        <option value="active">Active</option>
+        <option value="paused">Paused</option>
+        <option value="cancelled">Cancelled</option>
+      </select>
+    </div>
+
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th>Route</th>
+            <th>Building</th>
+            <th>Start Source</th>
+            <th>Distance</th>
+            <th>Reroutes</th>
+            <th>Status</th>
+            <th>Started</th>
+            <th>Actions</th>
+          </tr>
+        </thead>
+        <tbody id="history-tbody">
+          <tr><td colspan="8" class="text-muted">Loading history…</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  let scope = "user";
+
+  async function loadAnalytics() {
+    const res = await CP.apiFetch(`/api/analytics?scope=${scope}`);
+    if (!res.ok) return;
+    const a = res.data.analytics;
+    document.getElementById("an-total").textContent = a.total_sessions;
+    document.getElementById("an-reroutes").textContent = `${a.total_reroutes} reroute(s) triggered`;
+    document.getElementById("an-completed").textContent = a.completed_sessions;
+    document.getElementById("an-rate").textContent = `${a.completion_rate}% completion rate`;
+    document.getElementById("an-dist").textContent = `${a.total_distance_m} m`;
+    document.getElementById("an-avg").textContent = `Avg ${a.avg_distance_m} m per trip`;
+    document.getElementById("an-accessible").textContent = a.accessible_sessions;
+
+    const topEl = document.getElementById("top-dest-chart");
+    if (!a.top_destinations.length) {
+      topEl.innerHTML = `<p class="text-sm text-muted">Complete a navigation session to populate destination charts.</p>`;
+    } else {
+      const maxV = Math.max(...a.top_destinations.map((d) => d.visits), 1);
+      topEl.innerHTML = a.top_destinations.map((d) => `
+        <div class="bar-row">
+          <span style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;" title="${CP.escapeHtml(d.destination)}">${CP.escapeHtml(d.destination)}</span>
+          <div class="bar-track"><div class="bar-fill" style="width:${Math.round((d.visits / maxV) * 100)}%;"></div></div>
+          <strong style="text-align:right;">${d.visits}</strong>
+        </div>
+      `).join("");
+    }
+
+    const srcEl = document.getElementById("source-chart");
+    if (!a.source_breakdown.length) {
+      srcEl.innerHTML = `<p class="text-sm text-muted">No starting location source records yet.</p>`;
+    } else {
+      const maxS = Math.max(...a.source_breakdown.map((s) => s.count), 1);
+      srcEl.innerHTML = a.source_breakdown.map((s) => `
+        <div class="bar-row">
+          <span>${CP.escapeHtml(s.source)}</span>
+          <div class="bar-track"><div class="bar-fill amber" style="width:${Math.round((s.count / maxS) * 100)}%;"></div></div>
+          <strong style="text-align:right;">${s.count}</strong>
+        </div>
+      `).join("");
+    }
+  }
+
+  async function loadHistory() {
+    const status = document.getElementById("status-filter").value;
+    const res = await CP.apiFetch(`/api/history${status ? "?status=" + encodeURIComponent(status) : ""}`);
+    const tbody = document.getElementById("history-tbody");
+    if (!res.ok) return;
+    const rows = res.data.sessions || [];
+    if (!rows.length) {
+      tbody.innerHTML = `<tr><td colspan="8" class="text-muted">No navigation sessions match this filter.</td></tr>`;
+      return;
+    }
+    tbody.innerHTML = rows.map((s) => {
+      const badgeCls = s.status === "completed" ? "badge-teal" : s.status === "cancelled" ? "badge-danger" : "badge-amber";
+      return `
+        <tr>
+          <td><strong>${CP.escapeHtml(s.start_label)}</strong><br/><span class="text-xs text-muted">→ ${CP.escapeHtml(s.end_label)}</span></td>
+          <td>${CP.escapeHtml(s.building_name)}</td>
+          <td><span class="badge ${CP.sourceBadgeClass(s.start_source)}">${CP.escapeHtml(s.start_source)}</span></td>
+          <td class="mono">${s.total_distance_m} m${s.accessible_only ? '<br/><span class="text-xs" style="color:var(--teal);">Step-free</span>' : ''}</td>
+          <td>${s.reroute_count}</td>
+          <td><span class="badge ${badgeCls}">${CP.escapeHtml(s.status)}</span></td>
+          <td class="text-xs text-muted">${CP.escapeHtml(s.started_at)}</td>
+          <td>
+            <div class="flex gap-2">
+              <a class="btn btn-outline btn-sm" href="/navigation?session_id=${s.id}">${s.status === "completed" ? "View" : "Resume"}</a>
+              <button class="btn btn-ghost btn-sm" type="button" data-del="${s.id}" style="color:var(--danger);">Delete</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+
+    tbody.querySelectorAll("[data-del]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("Delete this navigation session record?")) return;
+        const dr = await CP.apiFetch(`/api/history/${btn.dataset.del}`, { method: "DELETE" });
+        if (dr.ok) {
+          CP.toast("Session deleted.");
+          loadHistory();
+          loadAnalytics();
+        }
+      });
+    });
+  }
+
+  async function loadSavedRoutes() {
+    const res = await CP.apiFetch("/api/saved-routes");
+    const box = document.getElementById("saved-routes-list");
+    if (!res.ok) return;
+    const routes = res.data.saved_routes || [];
+    if (!routes.length) {
+      box.innerHTML = `<p class="text-sm text-muted" style="grid-column:1/-1;">No saved routes yet. Plan a route on the Navigate page and click "Save Route" to remember it here.</p>`;
+      return;
+    }
+    box.innerHTML = routes.map((r) => `
+      <div class="quick-item" style="cursor:default;">
+        <div class="flex justify-between items-center gap-2" style="width:100%;">
+          <strong>${CP.escapeHtml(r.label)}</strong>
+          ${r.accessible_only ? `<span class="badge badge-teal">Step-Free</span>` : ""}
+        </div>
+        <span>${CP.escapeHtml(r.building_name)} · ${CP.escapeHtml(r.building_code)}</span>
+        <div class="flex flex-wrap gap-2 mt-2">
+          <a class="btn btn-primary btn-sm" href="/navigation?building_id=${r.building_id}&start_node_id=${r.start_node_id}&end_node_id=${r.end_node_id}&accessible=${r.accessible_only ? 1 : 0}">Reopen</a>
+          <a class="btn btn-outline btn-sm" href="/navigation?building_id=${r.building_id}&start_node_id=${r.end_node_id}&end_node_id=${r.start_node_id}&accessible=${r.accessible_only ? 1 : 0}">↩ Guide Back</a>
+          <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-sr="${r.id}">Remove</button>
+        </div>
+      </div>
+    `).join("");
+    box.querySelectorAll("[data-del-sr]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const dr = await CP.apiFetch(`/api/saved-routes/${btn.dataset.delSr}`, { method: "DELETE" });
+        if (dr.ok) { CP.toast("Saved route removed."); loadSavedRoutes(); }
+      });
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    document.getElementById("status-filter").addEventListener("change", loadHistory);
+    const scopeBtn = document.getElementById("scope-toggle");
+    if (scopeBtn) {
+      scopeBtn.addEventListener("click", () => {
+        scope = scope === "user" ? "global" : "user";
+        scopeBtn.textContent = scope === "global" ? "Showing: All Campus Users" : "Showing: My Data";
+        loadAnalytics();
+      });
+    }
+    loadSavedRoutes();
+    loadAnalytics();
+    loadHistory();
+  });
+})();
+</script>
+{% endblock %}

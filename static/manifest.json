@@ -1,0 +1,19 @@
+{
+  "name": "CognitivePath — Indoor Accessibility",
+  "short_name": "CognitivePath",
+  "description": "Navigate Indoors. Independently. Confidently. Accessible multi-building indoor navigation with voice guidance and landmark positioning.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#11101A",
+  "theme_color": "#D52B75",
+  "icons": [
+    {
+      "src": "/static/images/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

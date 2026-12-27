@@ -1,0 +1,570 @@
+/* CognitivePath Admin Dashboard Controller */
+(function () {
+  const state = {
+    buildingId: null,
+    buildings: [],
+    floors: [],
+    nodes: [],
+    edges: [],
+    previewFloorId: null,
+  };
+  let adminMap = null;
+
+  function initTabs() {
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.remove("active"));
+        document.querySelectorAll(".tab-pane").forEach((p) => p.classList.remove("active"));
+        btn.classList.add("active");
+        document.getElementById(`tab-${btn.dataset.tab}`).classList.add("active");
+        if (btn.dataset.tab === "graph" && state.previewFloorId) {
+          loadPreviewFloor(state.previewFloorId);
+        }
+      });
+    });
+  }
+
+  async function loadReferenceData() {
+    const res = await CP.apiFetch("/api/admin/reference");
+    if (!res.ok) return;
+    const { countries, states, cities, categories } = res.data;
+
+    document.getElementById("adm-countries-dl").innerHTML = (countries || []).map(
+      (c) => `<option value="${CP.escapeHtml(c.name)}">`
+    ).join("");
+    document.getElementById("adm-states-dl").innerHTML = (states || []).map(
+      (s) => `<option value="${CP.escapeHtml(s.name)}">${CP.escapeHtml(s.country_name)}</option>`
+    ).join("");
+    document.getElementById("adm-cities-dl").innerHTML = (cities || []).map(
+      (ct) => `<option value="${CP.escapeHtml(ct.name)}">${CP.escapeHtml([ct.state_name, ct.country_name].filter(Boolean).join(", "))}</option>`
+    ).join("");
+    const catDl = document.getElementById("adm-categories-dl");
+    if (catDl) {
+      catDl.innerHTML = (categories || []).map((bc) => `<option value="${CP.escapeHtml(bc.name)}">`).join("");
+    }
+    const catSel = document.getElementById("bldg-category-select");
+    if (catSel) {
+      catSel.innerHTML = (categories || []).map(
+        (bc) => `<option value="${CP.escapeHtml(bc.name)}">${CP.escapeHtml(bc.name)}</option>`
+      ).join("");
+    }
+
+    // Categories management list
+    const catCount = document.getElementById("adm-cat-count");
+    const catList = document.getElementById("adm-categories-list");
+    if (catCount && catList) {
+      catCount.textContent = String((categories || []).length);
+      catList.innerHTML = (categories || []).map((bc) => `
+        <div class="search-item" style="cursor:default;">
+          <div>
+            <strong>${CP.escapeHtml(bc.name)}</strong>
+            <small>${bc.is_custom ? "Custom category" : "Standard"} · ${bc.building_count} building(s)</small>
+          </div>
+          ${bc.is_custom ? `<button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-cat="${bc.id}">Delete</button>` : `<span class="badge badge-grey">Built-in</span>`}
+        </div>
+      `).join("");
+      catList.querySelectorAll("[data-del-cat]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const dr = await CP.apiFetch(`/api/admin/categories/${btn.dataset.delCat}`, { method: "DELETE" });
+          if (dr.ok) { CP.toast("Category deleted."); loadReferenceData(); }
+        });
+      });
+    }
+
+    // Cities management table
+    const cityCount = document.getElementById("adm-city-count");
+    const cityBody = document.getElementById("adm-cities-tbody");
+    if (cityCount && cityBody) {
+      cityCount.textContent = String((cities || []).length);
+      cityBody.innerHTML = (cities || []).map((ct) => `
+        <tr>
+          <td><strong>${CP.escapeHtml(ct.name)}</strong></td>
+          <td>${CP.escapeHtml(ct.state_name || "—")}</td>
+          <td>${CP.escapeHtml(ct.country_name)}</td>
+          <td>${ct.building_count}</td>
+          <td><button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-city="${ct.id}">Delete</button></td>
+        </tr>
+      `).join("");
+      cityBody.querySelectorAll("[data-del-city]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const dr = await CP.apiFetch(`/api/admin/cities/${btn.dataset.delCity}`, { method: "DELETE" });
+          if (dr.ok) { CP.toast("City removed."); loadReferenceData(); }
+        });
+      });
+    }
+  }
+
+  async function loadOverview() {
+    const res = await CP.apiFetch("/api/admin/overview");
+    if (!res.ok) return;
+    const { counts, buildings, graph_validations, settings } = res.data;
+    state.buildings = buildings || [];
+
+    document.getElementById("adm-buildings").textContent = counts.buildings;
+    document.getElementById("adm-rooms").textContent = counts.rooms;
+    document.getElementById("adm-floors").textContent = `${counts.floors} floor(s)`;
+    document.getElementById("adm-graph").textContent = `${counts.nodes} / ${counts.edges}`;
+    document.getElementById("adm-blocked").textContent = `${counts.blocked_edges} blocked edge(s)`;
+    document.getElementById("adm-sessions").textContent = counts.sessions;
+    document.getElementById("adm-users").textContent = `${counts.users} registered user(s)`;
+
+    const sel = document.getElementById("admin-building-filter");
+    const prev = sel.value;
+    sel.innerHTML = state.buildings.map((b) => `<option value="${b.id}">${CP.escapeHtml(b.name)}</option>`).join("");
+    if (prev && state.buildings.some((b) => String(b.id) === prev)) sel.value = prev;
+    state.buildingId = Number(sel.value) || null;
+
+    // Render buildings table
+    document.getElementById("adm-buildings-tbody").innerHTML = state.buildings.map((b) => {
+      const loc = [b.city, b.state, b.country].filter(Boolean).join(", ");
+      const statusCls = b.status === "active" ? "badge-teal" : b.status === "draft" ? "badge-amber" : "badge-grey";
+      return `
+        <tr>
+          <td><strong>${CP.escapeHtml(b.name)}</strong><br/><span class="text-xs text-muted">${CP.escapeHtml(loc || b.address || "No location set")}</span></td>
+          <td class="mono">${CP.escapeHtml(b.code)}</td>
+          <td>${CP.escapeHtml(b.category)}</td>
+          <td><span class="badge ${statusCls}">${CP.escapeHtml(b.status || "active")}</span></td>
+          <td>${b.floor_count}</td>
+          <td>${b.room_count}</td>
+          <td>${b.landmark_count}</td>
+          <td><span class="badge ${b.is_demo ? "badge-amber" : "badge-teal"}">${b.is_demo ? "Sample" : "Live"}</span></td>
+          <td>
+            <div class="flex gap-2">
+              <button type="button" class="btn btn-outline btn-sm" data-edit-bldg="${b.id}">Edit</button>
+              <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-bldg="${b.id}">Delete</button>
+            </div>
+          </td>
+        </tr>
+      `;
+    }).join("");
+    document.querySelectorAll("[data-edit-bldg]").forEach((btn) => {
+      btn.addEventListener("click", () => openEditBuilding(Number(btn.dataset.editBldg)));
+    });
+    document.querySelectorAll("[data-del-bldg]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        if (!confirm("Delete this building and all its floors, rooms, and graph data?")) return;
+        const dr = await CP.apiFetch(`/api/admin/buildings/${btn.dataset.delBldg}`, { method: "DELETE" });
+        if (dr.ok) { CP.toast("Building deleted."); loadOverview(); }
+      });
+    });
+
+    // Graph validation warnings banner
+    const banner = document.getElementById("graph-health-banner");
+    const val = state.buildingId ? graph_validations[state.buildingId] : null;
+    if (val && val.warnings && val.warnings.length) {
+      banner.className = "alert alert-warn mb-3";
+      banner.style.display = "flex";
+      banner.innerHTML = `<div><strong>Graph Validation Notice:</strong> ${val.warnings.map(CP.escapeHtml).join(" · ")}</div>`;
+    } else if (val) {
+      banner.className = "alert alert-info mb-3";
+      banner.style.display = "flex";
+      banner.innerHTML = `<div><strong>Graph Healthy:</strong> ${val.node_count} nodes, ${val.edge_count} edges, ${val.cross_floor_edges} cross-floor link(s), ${val.accessible_cross_floor_edges} accessible lift link(s).</div>`;
+    } else {
+      banner.style.display = "none";
+    }
+
+    // Settings form
+    document.getElementById("form-settings").innerHTML = settings.map((s) => `
+      <div class="form-group">
+        <label class="form-label mono text-xs">${CP.escapeHtml(s.key)}</label>
+        <input class="form-control" name="${CP.escapeHtml(s.key)}" value="${CP.escapeHtml(s.value)}" />
+        <span class="form-hint">${CP.escapeHtml(s.description)}</span>
+      </div>
+    `).join("") + `<button class="btn btn-primary" type="submit">Save Settings</button>`;
+
+    if (state.buildingId) await loadBuildingDetails();
+  }
+
+  async function loadBuildingDetails() {
+    if (!state.buildingId) return;
+    const [fRes, rRes, lRes, gRes, sRes, reqRes] = await Promise.all([
+      CP.apiFetch(`/api/admin/floors?building_id=${state.buildingId}`),
+      CP.apiFetch(`/api/admin/rooms?building_id=${state.buildingId}`),
+      CP.apiFetch(`/api/admin/landmarks?building_id=${state.buildingId}`),
+      CP.apiFetch(`/api/admin/graph/${state.buildingId}`),
+      CP.apiFetch(`/api/admin/sessions`),
+      CP.apiFetch(`/api/admin/building-requests`),
+    ]);
+
+    state.floors = fRes.ok ? fRes.data.floors : [];
+    state.nodes = gRes.ok ? gRes.data.nodes : [];
+    state.edges = gRes.ok ? gRes.data.edges : [];
+
+    const floorOpts = state.floors.map((f) => `<option value="${f.id}">${CP.escapeHtml(f.label)} (L${f.floor_number})</option>`).join("");
+    ["upload-floor-select", "room-floor-select", "lm-floor-select", "node-floor-select"].forEach((id) => {
+      document.getElementById(id).innerHTML = floorOpts;
+    });
+
+    const nodeOpts = `<option value="">— None —</option>` + state.nodes.map(
+      (n) => `<option value="${n.id}">#${n.id} ${CP.escapeHtml(n.label)} (${CP.escapeHtml(n.floor_label)})</option>`
+    ).join("");
+    document.getElementById("room-node-select").innerHTML = nodeOpts;
+    document.getElementById("lm-node-select").innerHTML = nodeOpts;
+    const reqNodeOpts = state.nodes.map(
+      (n) => `<option value="${n.id}">#${n.id} ${CP.escapeHtml(n.label)} (${CP.escapeHtml(n.floor_label)})</option>`
+    ).join("");
+    document.getElementById("edge-from-select").innerHTML = reqNodeOpts;
+    document.getElementById("edge-to-select").innerHTML = reqNodeOpts;
+
+    // Rooms table
+    const rooms = rRes.ok ? rRes.data.rooms : [];
+    document.getElementById("adm-rooms-tbody").innerHTML = rooms.map((r) => `
+      <tr>
+        <td><strong>${CP.escapeHtml(r.name)}</strong></td>
+        <td class="mono">${CP.escapeHtml(r.code)}</td>
+        <td>${CP.escapeHtml(r.room_type)}</td>
+        <td>${CP.escapeHtml(r.floor_label)}</td>
+        <td class="mono text-xs">(${r.svg_x}, ${r.svg_y}) ${r.width}×${r.height}</td>
+        <td><span class="badge ${r.is_accessible ? "badge-teal" : "badge-grey"}">${r.is_accessible ? "Yes" : "No"}</span></td>
+        <td><button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-room="${r.id}">Delete</button></td>
+      </tr>
+    `).join("") || `<tr><td colspan="7" class="text-muted">No rooms yet.</td></tr>`;
+    document.querySelectorAll("[data-del-room]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const dr = await CP.apiFetch(`/api/admin/rooms/${btn.dataset.delRoom}`, { method: "DELETE" });
+        if (dr.ok) { CP.toast("Room deleted."); loadOverview(); }
+      });
+    });
+
+    // Landmarks table
+    const lms = lRes.ok ? lRes.data.landmarks : [];
+    document.getElementById("adm-landmarks-tbody").innerHTML = lms.map((lm) => `
+      <tr>
+        <td><strong>${CP.escapeHtml(lm.name)}</strong></td>
+        <td>${CP.escapeHtml(lm.floor_label)}</td>
+        <td class="mono text-xs">${CP.escapeHtml(lm.sign_text)}</td>
+        <td class="mono text-xs">${CP.escapeHtml(lm.qr_code_value || "—")}</td>
+        <td>${lm.reference_image_path ? `<a href="${CP.escapeHtml(lm.reference_image_path)}" target="_blank">View</a>` : "—"}</td>
+        <td>${Math.round(lm.confidence_threshold * 100)}%</td>
+        <td><button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-lm="${lm.id}">Delete</button></td>
+      </tr>
+    `).join("") || `<tr><td colspan="7" class="text-muted">No landmarks yet.</td></tr>`;
+    document.querySelectorAll("[data-del-lm]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const dr = await CP.apiFetch(`/api/admin/landmarks/${btn.dataset.delLm}`, { method: "DELETE" });
+        if (dr.ok) { CP.toast("Landmark deleted."); loadOverview(); }
+      });
+    });
+
+    // Edges table
+    document.getElementById("adm-edges-tbody").innerHTML = state.edges.map((e) => `
+      <tr>
+        <td class="mono">#${e.id}</td>
+        <td><strong>${CP.escapeHtml(e.from_label)}</strong> (F${e.from_floor_number}) ↔ <strong>${CP.escapeHtml(e.to_label)}</strong> (F${e.to_floor_number})</td>
+        <td><span class="badge badge-navy">${CP.escapeHtml(e.edge_type)}</span></td>
+        <td class="mono">${e.distance_m} m</td>
+        <td>${e.is_accessible ? "Yes" : "No"}</td>
+        <td><span class="badge ${e.is_blocked ? "badge-danger" : "badge-teal"}">${e.is_blocked ? "Blocked" : "Open"}</span>${e.block_reason ? `<br/><span class="text-xs text-muted">${CP.escapeHtml(e.block_reason)}</span>` : ""}</td>
+        <td>
+          <div class="flex gap-2">
+            <button type="button" class="btn ${e.is_blocked ? "btn-primary" : "btn-amber"} btn-sm" data-toggle-block="${e.id}" data-cur-blocked="${e.is_blocked ? 1 : 0}">
+              ${e.is_blocked ? "Unblock" : "Block"}
+            </button>
+            <button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-edge="${e.id}">Delete</button>
+          </div>
+        </td>
+      </tr>
+    `).join("") || `<tr><td colspan="7" class="text-muted">No graph edges configured yet.</td></tr>`;
+
+    document.querySelectorAll("[data-toggle-block]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const curBlocked = btn.dataset.curBlocked === "1";
+        let reason = "";
+        if (!curBlocked) {
+          reason = prompt("Optional reason for blocking this path:", "Maintenance work") || "Blocked by admin";
+        }
+        const ur = await CP.apiFetch(`/api/admin/edges/${btn.dataset.toggleBlock}`, {
+          method: "PATCH",
+          body: { is_blocked: !curBlocked, block_reason: reason },
+        });
+        if (ur.ok) {
+          CP.toast(!curBlocked ? "Path marked as blocked." : "Path reopened.");
+          loadOverview();
+        }
+      });
+    });
+    document.querySelectorAll("[data-del-edge]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const dr = await CP.apiFetch(`/api/admin/edges/${btn.dataset.delEdge}`, { method: "DELETE" });
+        if (dr.ok) { CP.toast("Edge deleted."); loadOverview(); }
+      });
+    });
+
+    // Sessions table
+    const sessions = sRes.ok ? sRes.data.sessions : [];
+    document.getElementById("adm-sessions-tbody").innerHTML = sessions.map((s) => `
+      <tr>
+        <td><strong>${CP.escapeHtml(s.user_name)}</strong><br/><span class="text-xs text-muted">${CP.escapeHtml(s.user_email)}</span></td>
+        <td>${CP.escapeHtml(s.building_name)}</td>
+        <td class="text-xs">${CP.escapeHtml(s.start_label)} → ${CP.escapeHtml(s.end_label)}</td>
+        <td><span class="badge ${CP.sourceBadgeClass(s.start_source)}">${CP.escapeHtml(s.start_source)}</span></td>
+        <td class="mono">${s.total_distance_m} m</td>
+        <td>${s.reroute_count}</td>
+        <td><span class="badge ${s.status === "completed" ? "badge-teal" : s.status === "cancelled" ? "badge-danger" : "badge-amber"}">${CP.escapeHtml(s.status)}</span></td>
+        <td class="text-xs text-muted">${CP.escapeHtml(s.started_at)}</td>
+      </tr>
+    `).join("") || `<tr><td colspan="8" class="text-muted">No navigation sessions recorded yet.</td></tr>`;
+
+    // Building onboarding requests table
+    const requests = reqRes && reqRes.ok ? (reqRes.data.requests || []) : [];
+    const reqBody = document.getElementById("adm-requests-tbody");
+    if (reqBody) {
+      reqBody.innerHTML = requests.map((rq) => {
+        const loc = [rq.city, rq.state, rq.country].filter(Boolean).join(", ");
+        const cls = rq.status === "approved" ? "badge-teal" : rq.status === "declined" ? "badge-danger" : rq.status === "reviewed" ? "badge-navy" : "badge-amber";
+        return `
+          <tr>
+            <td><strong>${CP.escapeHtml(rq.building_name)}</strong><br/><span class="text-xs text-muted">${CP.escapeHtml(rq.organization || "—")}</span></td>
+            <td class="text-xs">${CP.escapeHtml(loc || rq.address || "—")}</td>
+            <td>${CP.escapeHtml(rq.category)}</td>
+            <td>${rq.floors_estimate}</td>
+            <td class="text-xs"><strong>${CP.escapeHtml(rq.contact_name)}</strong><br/>${CP.escapeHtml(rq.contact_email)}</td>
+            <td class="text-xs text-muted">${CP.escapeHtml(rq.notes || "—")}</td>
+            <td><span class="badge ${cls}">${CP.escapeHtml(rq.status)}</span></td>
+            <td>
+              <div class="flex gap-2">
+                <button type="button" class="btn btn-primary btn-sm" data-req-status="approved" data-req-id="${rq.id}">Approve</button>
+                <button type="button" class="btn btn-outline btn-sm" data-req-status="declined" data-req-id="${rq.id}">Decline</button>
+              </div>
+            </td>
+          </tr>
+        `;
+      }).join("") || `<tr><td colspan="8" class="text-muted">No onboarding requests submitted yet.</td></tr>`;
+      reqBody.querySelectorAll("[data-req-id]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          const ur = await CP.apiFetch(`/api/admin/building-requests/${btn.dataset.reqId}`, {
+            method: "PATCH",
+            body: { status: btn.dataset.reqStatus },
+          });
+          if (ur.ok) { CP.toast(`Request marked ${btn.dataset.reqStatus}.`); loadBuildingDetails(); }
+        });
+      });
+    }
+
+    // Admin map preview floor tabs
+    const tabsEl = document.getElementById("adm-map-floor-tabs");
+    tabsEl.innerHTML = state.floors.map((f) => `
+      <button type="button" class="floor-tab ${f.id === state.previewFloorId ? "active" : ""}" data-pfloor="${f.id}">${CP.escapeHtml(f.label)}</button>
+    `).join("");
+    tabsEl.querySelectorAll("[data-pfloor]").forEach((b) => {
+      b.addEventListener("click", () => loadPreviewFloor(Number(b.dataset.pfloor)));
+    });
+    if (state.floors.length) {
+      if (!state.previewFloorId || !state.floors.some((f) => f.id === state.previewFloorId)) {
+        state.previewFloorId = state.floors[0].id;
+      }
+      await loadPreviewFloor(state.previewFloorId);
+    }
+  }
+
+  async function loadPreviewFloor(floorId) {
+    state.previewFloorId = floorId;
+    document.querySelectorAll("[data-pfloor]").forEach((b) => {
+      b.classList.toggle("active", Number(b.dataset.pfloor) === floorId);
+    });
+    const res = await CP.apiFetch(`/api/floors/${floorId}/map`);
+    if (res.ok && adminMap) adminMap.setFloorData(res.data);
+  }
+
+  function formToJson(form) {
+    const fd = new FormData(form);
+    const obj = {};
+    for (const [k, v] of fd.entries()) obj[k] = v;
+    form.querySelectorAll('input[type="checkbox"]').forEach((cb) => { obj[cb.name] = cb.checked; });
+    return obj;
+  }
+
+  function openEditBuilding(id) {
+    const b = state.buildings.find((x) => x.id === id);
+    if (!b) return;
+    document.getElementById("edit-bldg-id").value = String(b.id);
+    document.getElementById("edit-bldg-name").value = b.name || "";
+    document.getElementById("edit-bldg-code").value = b.code || "";
+    document.getElementById("edit-bldg-org").value = b.organization || "";
+    document.getElementById("edit-bldg-cat").value = b.category || "Other";
+    document.getElementById("edit-bldg-city").value = b.city || "";
+    document.getElementById("edit-bldg-state").value = b.state || "";
+    document.getElementById("edit-bldg-country").value = b.country || "India";
+    document.getElementById("edit-bldg-addr").value = b.address || "";
+    document.getElementById("edit-bldg-lat").value = b.latitude ?? "";
+    document.getElementById("edit-bldg-lon").value = b.longitude ?? "";
+    document.getElementById("edit-bldg-status").value = b.status || "active";
+    document.getElementById("edit-bldg-acc").value = b.accessibility_notes || "";
+    document.getElementById("edit-bldg-demo").checked = Boolean(b.is_demo);
+    document.getElementById("edit-bldg-modal").classList.add("open");
+  }
+
+  function bindForms() {
+    document.getElementById("btn-bldg-use-gps").addEventListener("click", () => {
+      if (!navigator.geolocation) {
+        CP.toast("Geolocation unavailable in this browser.", "warn");
+        return;
+      }
+      navigator.geolocation.getCurrentPosition(
+        (pos) => {
+          document.getElementById("bldg-lat").value = pos.coords.latitude.toFixed(6);
+          document.getElementById("bldg-lon").value = pos.coords.longitude.toFixed(6);
+          CP.toast(`Captured outdoor GPS (±${Math.round(pos.coords.accuracy)} m).`);
+        },
+        (err) => CP.toast(`GPS failed: ${err.message}`, "warn"),
+        { enableHighAccuracy: true, timeout: 10000 }
+      );
+    });
+
+    document.getElementById("btn-suggest-qr").addEventListener("click", async () => {
+      const floorId = document.getElementById("lm-floor-select").value;
+      const nameInput = document.querySelector('#form-landmark input[name="name"]');
+      const name = (nameInput && nameInput.value.trim()) || "LANDMARK";
+      if (!state.buildingId || !floorId) {
+        CP.toast("Select a building and floor first.", "warn");
+        return;
+      }
+      const res = await CP.apiFetch(`/api/admin/landmarks/suggest-qr?building_id=${state.buildingId}&floor_id=${floorId}&name=${encodeURIComponent(name)}`);
+      if (res.ok) {
+        document.getElementById("lm-qr-input").value = res.data.qr_code_value;
+        CP.toast("Generated unique building-scoped QR value.");
+      } else {
+        CP.toast(res.data.error || "Could not generate QR value.", "error");
+      }
+    });
+
+    document.getElementById("edit-bldg-cancel").addEventListener("click", () => {
+      document.getElementById("edit-bldg-modal").classList.remove("open");
+    });
+
+    document.getElementById("form-edit-building").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = formToJson(e.target);
+      const id = body.id;
+      delete body.id;
+      const res = await CP.apiFetch(`/api/admin/buildings/${id}`, { method: "PUT", body });
+      if (res.ok) {
+        document.getElementById("edit-bldg-modal").classList.remove("open");
+        CP.toast("Building updated.");
+        loadOverview();
+      } else {
+        CP.toast(res.data.error || "Failed to update building.", "error");
+      }
+    });
+
+    document.getElementById("bldg-category-select").addEventListener("change", (e) => {
+      document.getElementById("bldg-custom-cat-wrap").style.display = e.target.value === "Other" ? "block" : "none";
+    });
+
+    document.getElementById("form-add-country").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await CP.apiFetch("/api/admin/countries", { method: "POST", body: formToJson(e.target) });
+      if (res.ok) { CP.toast("Country added!"); e.target.reset(); loadReferenceData(); }
+      else CP.toast(res.data.error || "Failed to add country.", "error");
+    });
+    document.getElementById("form-add-state").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await CP.apiFetch("/api/admin/states", { method: "POST", body: formToJson(e.target) });
+      if (res.ok) { CP.toast("State/region added!"); e.target.reset(); loadReferenceData(); }
+      else CP.toast(res.data.error || "Failed to add state.", "error");
+    });
+    document.getElementById("form-add-city").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await CP.apiFetch("/api/admin/cities", { method: "POST", body: formToJson(e.target) });
+      if (res.ok) { CP.toast("City/town added!"); e.target.reset(); loadReferenceData(); }
+      else CP.toast(res.data.error || "Failed to add city.", "error");
+    });
+    document.getElementById("form-add-category").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await CP.apiFetch("/api/admin/categories", { method: "POST", body: formToJson(e.target) });
+      if (res.ok) { CP.toast("Custom building category added!"); e.target.reset(); loadReferenceData(); }
+      else CP.toast(res.data.error || "Failed to add category.", "error");
+    });
+
+    document.getElementById("form-building").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = formToJson(e.target);
+      const customCat = document.getElementById("bldg-custom-cat").value.trim();
+      if (body.category === "Other" && customCat) body.category = customCat;
+      const res = await CP.apiFetch("/api/admin/buildings", { method: "POST", body });
+      if (res.ok) {
+        CP.toast("Building registered and location/category indexed!");
+        e.target.reset();
+        document.getElementById("bldg-custom-cat-wrap").style.display = "none";
+        loadReferenceData();
+        loadOverview();
+      } else CP.toast(res.data.error || "Failed to add building.", "error");
+    });
+
+    document.getElementById("form-floor").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = formToJson(e.target);
+      body.building_id = state.buildingId;
+      const res = await CP.apiFetch("/api/admin/floors", { method: "POST", body });
+      if (res.ok) { CP.toast("Floor created."); e.target.reset(); loadOverview(); }
+      else CP.toast(res.data.error || "Failed to add floor.", "error");
+    });
+
+    document.getElementById("form-upload-map").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      const fid = fd.get("floor_id");
+      const res = await CP.apiFetch(`/api/admin/floors/${fid}/upload-map`, { method: "POST", body: fd });
+      if (res.ok) { CP.toast("Floor plan uploaded and calibrated!"); e.target.reset(); loadOverview(); }
+      else CP.toast(res.data.error || "Upload failed.", "error");
+    });
+
+    document.getElementById("form-room").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = formToJson(e.target);
+      body.building_id = state.buildingId;
+      const res = await CP.apiFetch("/api/admin/rooms", { method: "POST", body });
+      if (res.ok) { CP.toast("Room added."); e.target.reset(); loadOverview(); }
+      else CP.toast(res.data.error || "Failed to add room.", "error");
+    });
+
+    document.getElementById("form-landmark").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const fd = new FormData(e.target);
+      fd.append("building_id", state.buildingId);
+      const res = await CP.apiFetch("/api/admin/landmarks", { method: "POST", body: fd });
+      if (res.ok) { CP.toast("Landmark registered."); e.target.reset(); loadOverview(); }
+      else CP.toast(res.data.error || "Failed to register landmark.", "error");
+    });
+
+    document.getElementById("form-node").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await CP.apiFetch("/api/admin/nodes", { method: "POST", body: formToJson(e.target) });
+      if (res.ok) { CP.toast("Navigation node added."); loadOverview(); }
+      else CP.toast(res.data.error || "Failed to add node.", "error");
+    });
+
+    document.getElementById("form-edge").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await CP.apiFetch("/api/admin/edges", { method: "POST", body: formToJson(e.target) });
+      if (res.ok) { CP.toast("Edge connected."); loadOverview(); }
+      else CP.toast(res.data.error || "Failed to add edge.", "error");
+    });
+
+    document.getElementById("form-settings").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const res = await CP.apiFetch("/api/admin/settings", { method: "PUT", body: formToJson(e.target) });
+      if (res.ok) { CP.toast("Settings updated."); loadOverview(); }
+      else CP.toast(res.data.error || "Failed to update settings.", "error");
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    initTabs();
+    bindForms();
+    adminMap = CPMap(document.getElementById("adm-map-svg"), document.getElementById("adm-map-viewport"), {
+      showGraphNodes: true,
+      onMapClick: ({ x, y }) => {
+        document.getElementById("node-x").value = x;
+        document.getElementById("node-y").value = y;
+        document.getElementById("adm-click-coords").textContent = `Picked coordinate: svg_x = ${x}, svg_y = ${y} (copied into Add Node form).`;
+      },
+    });
+    document.getElementById("admin-building-filter").addEventListener("change", (e) => {
+      state.buildingId = Number(e.target.value);
+      loadOverview();
+    });
+    loadReferenceData();
+    loadOverview();
+  });
+})();

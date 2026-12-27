@@ -1,0 +1,141 @@
+{% extends "base.html" %}
+{% block title %}Locations &amp; Nearby Places — CognitivePath{% endblock %}
+
+{% block head %}
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="" />
+{% endblock %}
+
+{% block content %}
+<div class="container page-shell">
+  <div class="page-header">
+    <div>
+      <div class="page-eyebrow">Location &amp; Place Search</div>
+      <h1 class="page-title">Find Locations &amp; Nearby Places</h1>
+      <p class="page-desc">Search countries, states, districts, cities, towns, and villages — or use your current GPS location to find nearby banks, ATMs, hospitals, schools, and other places.</p>
+    </div>
+    <div class="flex flex-wrap gap-2">
+      <button id="dir-gps-btn" class="btn btn-navy" type="button">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
+        Find Nearby with GPS
+      </button>
+      {% if current_user and current_user.role == 'admin' %}
+        <a href="{{ url_for('pages.admin_page') }}" class="btn btn-primary">+ Register Building</a>
+      {% endif %}
+    </div>
+  </div>
+
+  <!-- Global Location Hierarchy & Smart Autocomplete -->
+  <form id="dir-search-form" class="card card-compact mb-3" novalidate aria-label="Global location autocomplete and nearby places search">
+    <div class="form-row">
+      <div class="form-group" style="margin-bottom:10px;">
+        <label class="form-label text-xs" for="dir-country">Country (Optional Filter)</label>
+        <select id="dir-country" class="form-control"><option value="">All Countries</option></select>
+      </div>
+      <div class="form-group" style="margin-bottom:10px;">
+        <label class="form-label text-xs" for="dir-state">State / UT / Region</label>
+        <select id="dir-state" class="form-control"><option value="">All States &amp; Regions</option></select>
+      </div>
+    </div>
+
+    <div class="form-row">
+      <div class="form-group" style="margin-bottom:10px;position:relative;">
+        <label class="form-label text-xs" for="dir-district">District / County (Autocomplete)</label>
+        <input id="dir-district" type="search" class="form-control" placeholder="Type e.g. Viru → Virudhunagar, Madurai…" autocomplete="off" aria-autocomplete="list" aria-controls="district-suggestions" />
+        <div id="district-suggestions" class="search-results search-results-float" style="display:none;max-height:240px;" role="listbox" aria-label="District suggestions"></div>
+      </div>
+      <div class="form-group" style="margin-bottom:10px;">
+        <label class="form-label text-xs" for="dir-loc-type">Location Type</label>
+        <select id="dir-loc-type" class="form-control">
+          <option value="">All Types (Cities, Towns, Villages…)</option>
+          <option value="City">City</option>
+          <option value="Town">Town</option>
+          <option value="Village">Village</option>
+          <option value="District">District</option>
+          <option value="State">State / Region</option>
+          <option value="Country">Country</option>
+          <option value="Suburb">Suburb / Settlement</option>
+        </select>
+      </div>
+    </div>
+
+    <div class="form-group" style="position:relative;margin-bottom:10px;">
+      <label class="form-label text-xs" for="dir-city">City, Town, Village or Settlement (Autocomplete)</label>
+      <div class="flex gap-2">
+        <input id="dir-city" type="search" class="form-control" placeholder="Type e.g. Krish → Krishnankoil, Madurai, Melur, London…" autocomplete="off" aria-autocomplete="list" aria-controls="geo-suggestions" />
+        <button id="geo-search-btn" class="btn btn-outline btn-sm" type="button">Find Location</button>
+      </div>
+      <div id="geo-suggestions" class="search-results search-results-float" style="display:none;max-height:290px;" role="listbox" aria-label="Global location suggestions"></div>
+      <div id="geo-meta-msg" class="text-xs text-muted mt-2" style="display:none;"></div>
+    </div>
+
+    <!-- Selected Geographic Location Banner -->
+    <div id="selected-loc-card" class="alert alert-navy text-xs" style="display:none;justify-content:space-between;align-items:center;flex-wrap:wrap;margin-bottom:10px;"></div>
+
+    <div class="form-row-3">
+      <div class="form-group" style="margin-bottom:0;">
+        <label class="form-label text-xs" for="dir-category">Category</label>
+        <select id="dir-category" class="form-control"><option value="">All Categories</option></select>
+      </div>
+      <div class="form-group" style="margin-bottom:0;">
+        <label class="form-label text-xs" for="dir-radius">Search Radius</label>
+        <select id="dir-radius" class="form-control">
+          <option value="1000">1 km</option>
+          <option value="3000">3 km</option>
+          <option value="5000">5 km</option>
+          <option value="10000" selected>10 km</option>
+          <option value="20000">20 km</option>
+          <option value="0">Entire locality (up to 20 km)</option>
+        </select>
+      </div>
+      <div class="form-group" style="margin-bottom:0;position:relative;">
+        <label class="form-label text-xs" for="dir-search">Place Name / Address (Optional)</label>
+        <input id="dir-search" type="search" class="form-control" placeholder="Optional filter e.g. Bank, Hospital…" autocomplete="off" aria-autocomplete="list" aria-controls="bldg-suggestions" />
+        <div id="bldg-suggestions" class="search-results search-results-float" style="display:none;max-height:260px;" role="listbox" aria-label="Place name suggestions"></div>
+      </div>
+    </div>
+
+    <div class="flex flex-wrap justify-between items-center gap-2 mt-3">
+      <span class="text-xs text-muted">Choose a location or use GPS to explore nearby places.</span>
+      <div class="flex gap-2">
+        <button id="dir-clear-btn" class="btn btn-ghost btn-sm" type="button">Clear Filters</button>
+        <button id="dir-refresh-btn" class="btn btn-outline btn-sm" type="button">Refresh</button>
+        <button id="dir-discover-btn" class="btn btn-primary btn-sm" type="submit">Search Places</button>
+      </div>
+    </div>
+
+    <div id="dir-error-banner" class="alert alert-error text-xs mt-3" style="display:none;margin-bottom:0;" role="alert"></div>
+    <div id="dir-gps-status" class="alert alert-navy text-xs mt-3" style="display:none;margin-bottom:0;" role="status"></div>
+  </form>
+
+  <!-- Interactive Map -->
+  <section id="dir-map-section" class="card card-compact mb-3" style="display:none;" aria-label="Interactive nearby places map">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+      <strong class="text-sm" style="color:var(--navy);">Interactive Map</strong>
+      <span id="dir-map-legend" class="text-xs text-muted">Navy: Search Centre · Amber: Nearby Place</span>
+    </div>
+    <div id="dir-map" style="width:100%;height:360px;border-radius:var(--radius);border:1px solid var(--border-strong);background:var(--ivory-dark);z-index:1;position:relative;"></div>
+  </section>
+
+  <!-- Nearby Places Results -->
+  <section id="ext-section" style="display:none;" aria-labelledby="ext-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+      <h2 id="ext-heading" class="card-title" style="margin:0;">Nearby Places</h2>
+      <span id="dir-summary" class="text-xs text-muted"></span>
+    </div>
+    <div id="ext-note" class="alert alert-warn text-xs mb-3" style="display:none;"></div>
+    <div id="ext-grid" class="features-grid"></div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  window.CP_MAPS_CONFIG = {
+    googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},
+    googleMapsKey: {{ google_maps_js_key|tojson }}
+  };
+</script>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
+<script src="{{ url_for('static', filename='js/map_provider.js') }}?v=20261227c"></script>
+<script src="{{ url_for('static', filename='js/buildings.js') }}?v=20261227e"></script>
+{% endblock %}

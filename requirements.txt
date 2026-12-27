@@ -1,0 +1,18 @@
+Flask>=3.0.0
+Werkzeug>=3.0.0
+requests>=2.31.0
+opencv-python-headless>=4.8.0
+numpy>=1.24.0
+Pillow>=10.0.0
+psycopg[binary]>=3.2.0
+
+# Optional for self-hosted WSGI servers (NOT needed on Vercel):
+# gunicorn>=21.2.0     # Linux / macOS
+# waitress>=3.0.0      # Windows
+
+# Optional for real text OCR on indoor signs (also requires Tesseract OCR binary installed on the OS):
+# pytesseract>=0.3.10
+#
+# Optional for trained YOLO / ONNX object-detection landmark models:
+# onnxruntime>=1.16.0
+# ultralytics>=8.0.0

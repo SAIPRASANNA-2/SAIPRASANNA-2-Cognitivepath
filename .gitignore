@@ -1,0 +1,40 @@
+# Secrets & environment
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Vercel local link metadata
+.vercel/
+
+# Databases & backups (never commit live user/building data)
+database/*.db
+database/*.db-journal
+database/*.db-wal
+database/*.db-shm
+backups/
+*.sqlite
+*.sqlite3
+
+# User-uploaded floor maps and landmark photos
+static/maps/*
+!static/maps/.gitkeep
+static/images/landmarks/*
+!static/images/landmarks/.gitkeep
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+
+# Logs & OS
+*.log
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
