@@ -926,10 +926,11 @@
       } catch (_) {}
     }
 
-    // Open Indoor automatically when arriving via a building share link, saved route, or QR shortcut
+    // Indoor Navigation is now the primary default mode!
+    // Open Outdoor only when explicitly requested via ?mode=outdoor or a confirmed /buildings location handoff.
     const navInit = window.CP_NAV_INIT || {};
-    const openIndoorFirst = !preselectedStart && !preselectedDest && qp.get("mode") !== "outdoor" && Boolean(navInit.building_id || navInit.session_id || location.hash === "#camera-panel");
-    if (openIndoorFirst) {
+    const forceOutdoor = Boolean(preselectedStart || preselectedDest || qp.get("mode") === "outdoor");
+    if (!forceOutdoor) {
       setMode("indoor");
     } else if (preselectedStart) {
       // Set confirmed Starting Location without triggering auto-GPS overwrite
@@ -944,16 +945,7 @@
         city: preselectedStart.city || preselectedStart.name,
         source: "Selected Starting Location",
       };
-      document.getElementById("outdoor-section").style.display = "block";
-      document.getElementById("indoor-section").style.display = "none";
-      const outB = document.getElementById("tab-outdoor-mode");
-      const inB = document.getElementById("tab-indoor-mode");
-      if (outB && inB) {
-        outB.className = "btn btn-primary";
-        inB.className = "btn btn-outline";
-        outB.setAttribute("aria-pressed", "true");
-        inB.setAttribute("aria-pressed", "false");
-      }
+      setMode("outdoor");
       setGpsBadge("Starting Location Set", "badge-teal");
       document.getElementById("auto-loc-source").textContent = "Selected from Locations page";
       document.getElementById("auto-loc-display").textContent = preselectedStart.name;
@@ -966,6 +958,7 @@
     } else {
       setMode("outdoor");
     }
+    void navInit;
     if (preselectedDest) {
       selectDestination(preselectedDest);
       const destInput = document.getElementById("auto-dest-input");

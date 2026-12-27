@@ -174,6 +174,18 @@ def api_update_building(building_id: int):
     if status not in ("active", "draft", "archived"):
         return jsonify({"ok": False, "error": "Invalid building status."}), 400
 
+    validation = validate_building_graph(building_id)
+    strict_publish = bool(data.get("strict_publish", False))
+    transitioning_to_active = status == "active" and (row.get("status") or "").lower() != "active"
+    if transitioning_to_active and strict_publish and not validation["healthy"]:
+        return jsonify(
+            {
+                "ok": False,
+                "error": "Cannot publish building until floor connections and navigation paths are valid.",
+                "validation": validation,
+            }
+        ), 422
+
     try:
         sb.table("buildings").update(
             {
@@ -210,7 +222,51 @@ def api_update_building(building_id: int):
         latitude=lat,
         longitude=lon,
     )
-    return jsonify({"ok": True, "id": building_id})
+    return jsonify({"ok": True, "id": building_id, "validation": validation})
+
+
+@admin_bp.route("/buildings/<int:building_id>/validate", methods=["GET"])
+@admin_required
+def api_validate_building(building_id: int):
+    """Run full pre-publish validation of floors, graph reachability, lifts, rooms, and QR landmarks."""
+    sb = get_supabase_admin()
+    b_rows = sb.table("buildings").select("id, name, status").eq("id", building_id).limit(1).execute().data
+    if not b_rows:
+        return jsonify({"ok": False, "error": "Building not found."}), 404
+    validation = validate_building_graph(building_id)
+    floors = list_floors(building_id)
+    rooms = list_rooms(building_id)
+    lms = list_landmarks(building_id)
+
+    unlinked_rooms = [r["name"] for r in rooms if not r.get("node_id")]
+    floors_without_rooms = [f["label"] for f in floors if not any(r["floor_id"] == f["id"] for r in rooms)]
+    qr_landmarks = [lm for lm in lms if lm.get("qr_code_value")]
+    unlinked_qr = [lm["name"] for lm in qr_landmarks if not lm.get("node_id")]
+
+    extra_warnings = list(validation.get("warnings") or [])
+    if not floors:
+        extra_warnings.append("No floors have been added to this building.")
+    if floors_without_rooms:
+        extra_warnings.append(f"Floor(s) without rooms/destinations: {', '.join(floors_without_rooms)}.")
+    if unlinked_rooms:
+        extra_warnings.append(f"{len(unlinked_rooms)} room(s) are not linked to a navigation node.")
+    if unlinked_qr:
+        extra_warnings.append(f"{len(unlinked_qr)} QR landmark(s) are not linked to a navigation node.")
+
+    validation["warnings"] = extra_warnings
+    validation["registered_floors"] = len(floors)
+    validation["room_count"] = len(rooms)
+    validation["unlinked_rooms"] = unlinked_rooms
+    validation["floors_without_rooms"] = floors_without_rooms
+    validation["qr_landmark_count"] = len(qr_landmarks)
+    validation["unlinked_qr_landmarks"] = unlinked_qr
+    validation["ready_to_publish"] = (
+        bool(validation.get("healthy"))
+        and len(floors) > 0
+        and len(unlinked_qr) == 0
+        and len(rooms) > 0
+    )
+    return jsonify({"ok": True, "building": b_rows[0], "validation": validation})
 
 
 @admin_bp.route("/buildings/<int:building_id>", methods=["DELETE"])

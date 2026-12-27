@@ -11,6 +11,7 @@
     </div>
     <div class="flex flex-wrap gap-2">
       <select id="admin-building-filter" class="form-control" style="width:auto;min-width:220px;" aria-label="Select building to manage"></select>
+      <button id="btn-validate-publish" class="btn btn-outline btn-sm" type="button">Validate Connections</button>
       <a href="{{ url_for('pages.navigation_page') }}" class="btn btn-primary btn-sm">Preview Live Map</a>
     </div>
   </div>
@@ -438,6 +439,6 @@
     </form>
   </div>
 </div>
-<script src="{{ url_for('static', filename='js/map.js') }}"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}"></script>
+<script src="{{ url_for('static', filename='js/map.js') }}?v=20261228b"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261228b"></script>
 {% endblock %}

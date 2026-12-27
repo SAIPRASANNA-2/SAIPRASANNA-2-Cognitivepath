@@ -16,20 +16,20 @@
     </div>
   </div>
 
-  <!-- Clear Two-Mode Switcher (large accessible buttons, strictly separate Outdoor vs Indoor) -->
+  <!-- Clear Two-Mode Switcher (Indoor Navigation is Primary) -->
   <div class="nav-mode-bar" role="tablist" aria-label="Choose navigation mode">
-    <button id="tab-outdoor-mode" type="button" role="tab" aria-selected="true" aria-controls="outdoor-mode-panel" class="btn btn-primary btn-lg nav-mode-btn">
-      🌳 Outdoor Navigation
-    </button>
-    <button id="tab-indoor-mode" type="button" role="tab" aria-selected="false" aria-controls="indoor-mode-panel" class="btn btn-outline btn-lg nav-mode-btn">
+    <button id="tab-indoor-mode" type="button" role="tab" aria-selected="true" aria-controls="indoor-mode-panel" class="btn btn-primary btn-lg nav-mode-btn">
       🏢 Indoor Navigation
+    </button>
+    <button id="tab-outdoor-mode" type="button" role="tab" aria-selected="false" aria-controls="outdoor-mode-panel" class="btn btn-outline btn-lg nav-mode-btn">
+      🌳 Outdoor Navigation
     </button>
   </div>
 
   <!-- ========================================================= -->
   <!-- MODE 1: OUTDOOR NAVIGATION (GPS -> Destination -> Route)  -->
   <!-- ========================================================= -->
-  <section id="outdoor-mode-panel" role="tabpanel" aria-labelledby="tab-outdoor-mode">
+  <section id="outdoor-mode-panel" role="tabpanel" aria-labelledby="tab-outdoor-mode" style="display:none;">
     <div id="gps-nav-card" class="card mb-4" aria-labelledby="gps-nav-heading">
       <div class="card-header" style="margin-bottom:16px;">
         <div>
@@ -173,54 +173,113 @@
   </section>
 
   <!-- ========================================================= -->
-  <!-- MODE 2: INDOOR NAVIGATION (Building -> QR -> Destination) -->
+  <!-- MODE 2: INDOOR NAVIGATION (PRIMARY EXPERIENCE)            -->
   <!-- ========================================================= -->
-  <section id="indoor-mode-panel" role="tabpanel" aria-labelledby="tab-indoor-mode" style="display:none;">
+  <section id="indoor-mode-panel" role="tabpanel" aria-labelledby="tab-indoor-mode">
+    <!-- Top Progress / Step Header -->
     <div class="card card-compact mb-3">
-      <div class="flex flex-wrap items-center justify-between gap-2">
+      <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h2 class="card-title" style="font-size:1.45rem;margin:0;">Indoor Navigation</h2>
-          <p class="text-sm text-muted" style="margin:4px 0 0;">Scan a QR code to identify your current indoor location.</p>
+          <p class="text-sm text-muted" style="margin:4px 0 0;">Select a building, verify your starting point, and choose where you want to go.</p>
         </div>
         <span id="nav-source-badge" class="badge badge-danger"><span class="badge-dot"></span>Indoor Location Unavailable</span>
+      </div>
+      <div class="indoor-flow-strip" aria-label="Indoor navigation steps">
+        <span class="indoor-flow-step active" id="flow-step-building">1. Building</span>
+        <span class="indoor-flow-sep">→</span>
+        <span class="indoor-flow-step" id="flow-step-start">2. Starting Point</span>
+        <span class="indoor-flow-sep">→</span>
+        <span class="indoor-flow-step" id="flow-step-dest">3. Destination</span>
+        <span class="indoor-flow-sep">→</span>
+        <span class="indoor-flow-step" id="flow-step-route">4. Route &amp; Guide</span>
       </div>
     </div>
 
     <div class="nav-workspace">
-      <!-- Left Simple Step Column -->
+      <!-- Left Primary Indoor Workflow Column -->
       <div class="nav-side-col">
-        <!-- Step 1: Select Building & Destination -->
+        <!-- Step 1: Select Building (Searchable Supabase Buildings) -->
+        <section id="indoor-building-card" class="card card-compact" aria-labelledby="indoor-bldg-title">
+          <div class="card-header" style="margin-bottom:10px;">
+            <h2 id="indoor-bldg-title" class="card-title">1. Select Building</h2>
+            <span id="indoor-bldg-count" class="badge badge-grey">Loading…</span>
+          </div>
+
+          <div class="form-group" style="margin-bottom:10px;">
+            <input id="indoor-building-search" type="search" class="form-control" placeholder="Search registered buildings, category, or city…" autocomplete="off" aria-label="Search registered buildings" />
+          </div>
+
+          <div id="indoor-building-list" class="indoor-picker-list" role="listbox" aria-label="Registered buildings">
+            <div class="text-sm text-muted" style="padding:10px;">Loading registered buildings…</div>
+          </div>
+
+          <div class="form-group mt-2" style="margin-bottom:0;">
+            <label class="form-label text-xs text-muted" for="nav-building">Selected Building</label>
+            <select id="nav-building" class="form-control" style="font-size:0.95rem;padding:10px 12px;"></select>
+            <div id="nav-building-meta" class="text-xs text-muted mt-1" style="display:none;"></div>
+          </div>
+        </section>
+
+        <!-- Step 2: Starting Location Detection (Option A: QR, Option B: BLE/Wi-Fi check) -->
+        <section id="indoor-start-card" class="card card-compact" aria-labelledby="indoor-start-title" style="display:none;">
+          <div class="card-header" style="margin-bottom:10px;">
+            <h2 id="indoor-start-title" class="card-title">2. Set Starting Location</h2>
+            <span id="start-verified-badge" class="badge badge-grey">Not Set</span>
+          </div>
+
+          <div class="start-options-grid">
+            <button id="btn-start-opt-qr" class="start-option-card" type="button">
+              <span class="start-opt-badge">Option A</span>
+              <strong>Scan QR Code</strong>
+              <span class="text-xs text-muted">Scan a registered building QR marker for exact floor &amp; position.</span>
+            </button>
+            <button id="btn-start-opt-detect" class="start-option-card" type="button">
+              <span class="start-opt-badge">Option B</span>
+              <strong>Detect My Current Location</strong>
+              <span class="text-xs text-muted">Check BLE / Wi-Fi indoor positioning availability.</span>
+            </button>
+          </div>
+
+          <div id="indoor-detect-status" class="alert alert-warn text-xs mt-3" style="display:none;flex-direction:column;margin-bottom:0;" role="status" aria-live="polite"></div>
+
+          <div class="form-group mt-3" style="margin-bottom:0;">
+            <label class="form-label text-xs" for="nav-start">Verified or Manual Starting Point</label>
+            <select id="nav-start" class="form-control" style="font-size:0.95rem;padding:10px 12px;"></select>
+          </div>
+        </section>
+
+        <!-- Step 3: Destination Selection ("WHERE DO YOU WANT TO GO?") -->
         <section id="route-panel-card" class="card card-compact" aria-labelledby="route-panel-title">
-          <div class="card-header" style="margin-bottom:12px;">
-            <h2 id="route-panel-title" class="card-title">Plan Indoor Route</h2>
+          <div class="card-header" style="margin-bottom:10px;">
+            <h2 id="route-panel-title" class="card-title" style="letter-spacing:0.01em;">WHERE DO YOU WANT TO GO?</h2>
             <span id="nav-status-pill" class="badge badge-grey">Ready</span>
           </div>
 
-          <div class="form-group" style="margin-bottom:12px;">
-            <label class="form-label" for="nav-building" style="font-size:0.98rem;">1. Select Building</label>
-            <select id="nav-building" class="form-control" style="font-size:1rem;padding:12px;"></select>
-            <div id="nav-building-meta" class="text-xs text-muted mt-1" style="display:none;"></div>
+          <div class="form-group" style="margin-bottom:10px;">
+            <input id="indoor-dest-search" type="search" class="form-control" placeholder="Search department, room, lab, pharmacy, library…" autocomplete="off" aria-label="Search indoor destination" />
+          </div>
+
+          <div id="indoor-dest-filters" class="dest-chip-row mb-2" aria-label="Filter destinations by category"></div>
+
+          <div id="indoor-dest-list" class="indoor-picker-list mb-3" role="listbox" aria-label="Available destinations">
+            <div class="text-sm text-muted" style="padding:10px;">Select a building to view its registered destinations.</div>
+          </div>
+
+          <div class="form-group" style="margin-bottom:10px;">
+            <label class="form-label text-xs" for="nav-end">Selected Destination</label>
+            <select id="nav-end" class="form-control" style="font-size:0.95rem;padding:10px 12px;"></select>
           </div>
 
           <div class="form-group" style="margin-bottom:12px;">
-            <label class="form-label" for="nav-start" style="font-size:0.98rem;">2. Current Location (from QR or select)</label>
-            <select id="nav-start" class="form-control" style="font-size:1rem;padding:12px;"></select>
-          </div>
-
-          <div class="form-group" style="margin-bottom:12px;">
-            <label class="form-label" for="nav-end" style="font-size:0.98rem;">3. Select Destination</label>
-            <select id="nav-end" class="form-control" style="font-size:1rem;padding:12px;"></select>
-          </div>
-
-          <div class="form-group" style="margin-bottom:14px;">
             <label class="checkbox-row">
               <input type="checkbox" id="nav-accessible" {% if initial_accessible == '1' or current_user.preferred_accessible_route %}checked{% endif %} />
-              <span>Use lifts and ramps only</span>
+              <span>Accessible route (prefer elevators &amp; ramps, avoid stairs)</span>
             </label>
           </div>
 
           <div class="flex flex-wrap gap-2">
-            <button id="btn-calc-route" class="btn btn-primary btn-lg" type="button" style="flex:1;">Start Indoor Navigation</button>
+            <button id="btn-calc-route" class="btn btn-primary btn-lg" type="button" style="flex:1;">Calculate Route</button>
             <button id="btn-swap" class="btn btn-outline btn-icon" type="button" title="Swap start and destination" aria-label="Swap start and destination">⇄</button>
           </div>
 
@@ -228,7 +287,7 @@
           <div id="route-options" class="mt-3" style="display:none;"></div>
         </section>
 
-        <!-- Step 2: QR / Landmark Scanner -->
+        <!-- Step 2A: QR / Landmark Scanner -->
         <section id="camera-panel" class="card card-compact" aria-labelledby="cam-title">
           <div class="card-header" style="margin-bottom:10px;">
             <h2 id="cam-title" class="card-title">Scan QR Code</h2>
@@ -379,9 +438,10 @@
             <div id="guidance-direction-icon" class="direction-icon-badge" aria-hidden="true">↑</div>
             <div style="flex:1;min-width:0;">
               <div id="guidance-instruction" class="guidance-instruction" style="margin:0;font-size:1.35rem;">
-                Tap Start to hear your first direction.
+                Tap START NAVIGATION to begin step-by-step guidance.
               </div>
               <div id="guidance-next-landmark" class="text-sm mt-2" style="color:rgba(255,255,255,0.85);display:none;"></div>
+              <div id="guidance-next-instruction" class="text-xs mt-1" style="color:rgba(232,220,239,0.78);display:none;"></div>
             </div>
           </div>
 
@@ -390,10 +450,11 @@
           </div>
 
           <div class="guidance-controls">
-            <button id="ctrl-start" class="btn btn-amber btn-lg" type="button">▶ Start</button>
+            <button id="ctrl-start" class="btn btn-amber btn-lg" type="button">▶ START NAVIGATION</button>
             <button id="ctrl-prev" class="btn btn-outline" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">← Back</button>
             <button id="ctrl-next" class="btn btn-primary btn-lg" type="button">Next →</button>
             <button id="ctrl-repeat" class="btn btn-outline" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">🔁 Repeat</button>
+            <button id="ctrl-rescan-qr" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#E8DCEF;border-color:rgba(232,220,239,0.4);">Scan QR Again</button>
             <button id="ctrl-guide-back" class="btn btn-outline" type="button" style="background:transparent;color:#A72BAE;border-color:#A72BAE;">↩ Guide Me Back</button>
             <button id="ctrl-pause" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Pause</button>
             <button id="ctrl-mute" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">🔊 Mute</button>
@@ -440,8 +501,8 @@
   };
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="{{ url_for('static', filename='js/map.js') }}?v=20261227b"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261227d"></script>
+<script src="{{ url_for('static', filename='js/map.js') }}?v=20261228b"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228b"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},
@@ -449,5 +510,5 @@
   };
 </script>
 <script src="{{ url_for('static', filename='js/map_provider.js') }}?v=20261227c"></script>
-<script src="{{ url_for('static', filename='js/gps_nav.js') }}?v=20261228a"></script>
+<script src="{{ url_for('static', filename='js/gps_nav.js') }}?v=20261228b"></script>
 {% endblock %}

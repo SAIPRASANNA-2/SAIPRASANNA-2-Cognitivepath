@@ -55,15 +55,30 @@ def list_buildings(
     room_counts = _counts_by_key("rooms", "building_id")
     lm_counts = _counts_by_key("landmarks", "building_id")
 
-    # Map floor_id -> building_id for node_count
-    floors_data = sb.table("floors").select("id, building_id").execute().data or []
+    # Map floor_id -> building_id for node_count and collect floor metadata per building
+    floors_data = sb.table("floors").select("id, building_id, floor_number, label").execute().data or []
     floor_to_bldg = {f["id"]: f["building_id"] for f in floors_data}
+    floors_by_bldg: dict[int, list[dict]] = {}
+    for f in floors_data:
+        floors_by_bldg.setdefault(f["building_id"], []).append(
+            {
+                "id": f["id"],
+                "floor_number": f.get("floor_number"),
+                "label": f.get("label") or f"Floor {f.get('floor_number')}",
+            }
+        )
+    for b_floors in floors_by_bldg.values():
+        b_floors.sort(key=lambda x: x.get("floor_number") if x.get("floor_number") is not None else 0)
+
     node_rows = sb.table("navigation_nodes").select("floor_id").execute().data or []
     node_counts = Counter(floor_to_bldg.get(n["floor_id"]) for n in node_rows if n.get("floor_id") in floor_to_bldg)
 
     for r in rows:
         bid = r["id"]
+        b_floors = floors_by_bldg.get(bid, [])
         r["floor_count"] = floor_counts.get(bid, 0)
+        r["floors"] = b_floors
+        r["floor_labels"] = [f["label"] for f in b_floors]
         r["room_count"] = room_counts.get(bid, 0)
         r["landmark_count"] = lm_counts.get(bid, 0)
         r["node_count"] = node_counts.get(bid, 0)

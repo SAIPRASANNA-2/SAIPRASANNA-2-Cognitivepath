@@ -115,17 +115,31 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
     if first_edge["edge_type"] in ("stairs", "lift"):
         direction = "up" if first_node["floor_number"] > start_node["floor_number"] else "down"
         verb = (
-            f"Use the stairs to go {direction} and reach {first_node['floor_label']}"
+            f"Take the stairs {direction} to {first_node['floor_label']}"
             if first_edge["edge_type"] == "stairs"
-            else f"Use the lift to go {direction} and reach {first_node['floor_label']}"
+            else f"Take the elevator {direction} to {first_node['floor_label']}"
         )
         intro = f"Starting at {start_node['label']}. {verb} ({first_node['label']})."
         icon = first_edge["edge_type"]
         action = "floor_change"
+    elif total_edges > 1 and edge_list[1]["edge_type"] == "lift":
+        intro = (
+            f"Start at {start_node['label']} on {start_node['floor_label']}. "
+            f"Walk straight {first_dist} meters to reach the elevator ({first_node['label']})."
+        )
+        icon = "straight"
+        action = "start"
+    elif total_edges > 1 and edge_list[1]["edge_type"] == "stairs":
+        intro = (
+            f"Start at {start_node['label']} on {start_node['floor_label']}. "
+            f"Walk straight {first_dist} meters to reach the stairs ({first_node['label']})."
+        )
+        icon = "straight"
+        action = "start"
     else:
         intro = (
             f"Start at {start_node['label']} on {start_node['floor_label']}. "
-            f"Proceed straight {first_dist} meters towards {first_node['label']}."
+            f"Walk straight {first_dist} meters towards {first_node['label']}."
         )
         icon = "straight"
         action = "start"
@@ -159,10 +173,10 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
         if curr_n["floor_id"] != next_n["floor_id"] or edge["edge_type"] in ("stairs", "lift"):
             direction = "up" if next_n["floor_number"] > curr_n["floor_number"] else "down"
             if edge["edge_type"] == "lift":
-                instr = f"Use the lift to go {direction} and reach {next_n['floor_label']} ({next_n['label']})."
+                instr = f"Take the elevator {direction} to {next_n['floor_label']} ({next_n['label']})."
                 icon = "lift"
             else:
-                instr = f"Use the stairs to go {direction} and reach {next_n['floor_label']} ({next_n['label']})."
+                instr = f"Take the stairs {direction} to {next_n['floor_label']} ({next_n['label']})."
                 icon = "stairs"
             steps.append(
                 {
@@ -184,38 +198,50 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
             )
             continue
 
+        # Detect if the upcoming edge is an elevator or staircase so approach guidance is clear
+        next_is_lift = i + 1 < total_edges and edge_list[i + 1]["edge_type"] == "lift"
+        next_is_stairs = i + 1 < total_edges and edge_list[i + 1]["edge_type"] == "stairs"
+        approach_suffix = (
+            " to reach the elevator"
+            if next_is_lift
+            else (" to reach the stairs" if next_is_stairs else "")
+        )
+
         # If we just exited stairs/lift onto a new floor
         if prev_n["floor_id"] != curr_n["floor_id"]:
             instr = (
-                f"Now on {curr_n['floor_label']}. Exit onto the corridor and proceed straight "
-                f"{dist} meters towards {next_n['label']}."
+                f"Now on {curr_n['floor_label']}. Follow the corridor straight "
+                f"{dist} meters{approach_suffix} towards {next_n['label']}."
             )
             icon = "straight"
             action = "corridor"
         else:
             turn = _turn_direction(prev_n, curr_n, next_n)
             if turn == "right":
-                instr = f"Turn right at {curr_n['label']} and proceed {dist} meters towards {next_n['label']}."
+                instr = f"Turn right at {curr_n['label']} and walk {dist} meters{approach_suffix} towards {next_n['label']}."
                 icon = "right"
                 action = "turn_right"
             elif turn == "slightly right":
-                instr = f"Bear slightly right at {curr_n['label']} for {dist} meters towards {next_n['label']}."
+                instr = f"Bear slightly right at {curr_n['label']} for {dist} meters{approach_suffix} towards {next_n['label']}."
                 icon = "right"
                 action = "turn_right"
             elif turn == "left":
-                instr = f"Turn left at {curr_n['label']} and proceed {dist} meters towards {next_n['label']}."
+                instr = f"Turn left at {curr_n['label']} and walk {dist} meters{approach_suffix} towards {next_n['label']}."
                 icon = "left"
                 action = "turn_left"
             elif turn == "slightly left":
-                instr = f"Bear slightly left at {curr_n['label']} for {dist} meters towards {next_n['label']}."
+                instr = f"Bear slightly left at {curr_n['label']} for {dist} meters{approach_suffix} towards {next_n['label']}."
                 icon = "left"
                 action = "turn_left"
             elif turn == "around":
-                instr = f"Turn around at {curr_n['label']} and proceed {dist} meters to {next_n['label']}."
+                instr = f"Turn around at {curr_n['label']} and walk {dist} meters{approach_suffix} to {next_n['label']}."
                 icon = "straight"
                 action = "u_turn"
             else:
-                instr = f"Proceed straight past {curr_n['label']} for {dist} meters towards {next_n['label']}."
+                instr = (
+                    f"Follow the corridor straight past {curr_n['label']} for {dist} meters"
+                    f"{approach_suffix} towards {next_n['label']}."
+                )
                 icon = "straight"
                 action = "straight"
 
@@ -445,7 +471,9 @@ def calculate_routes(
 
 
 def validate_building_graph(building_id: int) -> dict:
-    """Validate graph connectivity and detect configuration warnings for Admin."""
+    """Validate graph connectivity, floor reachability, and accessible lift paths for Admin."""
+    from collections import deque
+
     nodes, edges = get_building_graph(building_id)
     node_map = {n["id"]: n for n in nodes}
     degree = defaultdict(int)
@@ -453,11 +481,24 @@ def validate_building_graph(building_id: int) -> dict:
     cross_floor_edges = 0
     accessible_cross_floor = 0
 
+    adj_all = defaultdict(set)
+    adj_acc = defaultdict(set)
+
     for e in edges:
-        degree[e["from_node_id"]] += 1
-        degree[e["to_node_id"]] += 1
-        n1 = node_map.get(e["from_node_id"])
-        n2 = node_map.get(e["to_node_id"])
+        u = e["from_node_id"]
+        v = e["to_node_id"]
+        degree[u] += 1
+        degree[v] += 1
+        if not e.get("is_blocked"):
+            adj_all[u].add(v)
+            if e.get("bidirectional", 1):
+                adj_all[v].add(u)
+            if e.get("is_accessible"):
+                adj_acc[u].add(v)
+                if e.get("bidirectional", 1):
+                    adj_acc[v].add(u)
+        n1 = node_map.get(u)
+        n2 = node_map.get(v)
         if n1 and n2 and n1["floor_id"] != n2["floor_id"]:
             cross_floor_edges += 1
             if e["is_accessible"] and not e["is_blocked"]:
@@ -472,10 +513,47 @@ def validate_building_graph(building_id: int) -> dict:
         warnings.append(f"{len(isolated_nodes)} disconnected node(s) have no connecting edges.")
 
     floors = {n["floor_id"] for n in nodes}
+
+    def _connected_components(adj_map):
+        seen = set()
+        comps = []
+        for nid in node_map:
+            if nid in seen:
+                continue
+            q = deque([nid])
+            seen.add(nid)
+            comp = []
+            while q:
+                cur = q.popleft()
+                comp.append(cur)
+                for nxt in adj_map.get(cur, ()):
+                    if nxt in node_map and nxt not in seen:
+                        seen.add(nxt)
+                        q.append(nxt)
+            comps.append(comp)
+        return comps
+
+    components = _connected_components(adj_all) if nodes else []
+    disconnected_floor_groups = []
+    if len(components) > 1:
+        for comp in components:
+            labels = sorted({node_map[nid]["floor_label"] for nid in comp})
+            disconnected_floor_groups.append({"node_count": len(comp), "floors": labels})
+        warnings.append(
+            f"Navigation graph is split into {len(components)} disconnected area(s); "
+            "some floors or rooms cannot be routed to each other."
+        )
+
     if len(floors) > 1 and cross_floor_edges == 0:
         warnings.append("Multiple floors exist, but no stairs or lift edges connect them.")
     elif len(floors) > 1 and accessible_cross_floor == 0:
         warnings.append("No accessible (step-free lift/ramp) connection exists between floors.")
+    elif len(floors) > 1 and nodes:
+        # Check if all floors share at least one accessible cross-floor component
+        acc_comps = _connected_components(adj_acc)
+        acc_floor_sets = [{node_map[nid]["floor_id"] for nid in c} for c in acc_comps if c]
+        if max((len(s) for s in acc_floor_sets), default=0) < len(floors):
+            warnings.append("Not all floors are reachable via accessible (step-free lift/ramp) paths.")
 
     blocked_edges = sum(1 for e in edges if e["is_blocked"])
     if blocked_edges > 0:
@@ -489,6 +567,12 @@ def validate_building_graph(building_id: int) -> dict:
         "accessible_cross_floor_edges": accessible_cross_floor,
         "blocked_edges": blocked_edges,
         "isolated_nodes": isolated_nodes,
+        "component_count": len(components),
+        "disconnected_groups": disconnected_floor_groups,
         "warnings": warnings,
-        "healthy": len(isolated_nodes) == 0 and (len(floors) <= 1 or cross_floor_edges > 0),
+        "healthy": (
+            len(isolated_nodes) == 0
+            and len(components) <= 1
+            and (len(floors) <= 1 or cross_floor_edges > 0)
+        ),
     }

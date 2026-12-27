@@ -158,7 +158,7 @@
     } else if (val) {
       banner.className = "alert alert-info mb-3";
       banner.style.display = "flex";
-      banner.innerHTML = `<div><strong>Graph Healthy:</strong> ${val.node_count} nodes, ${val.edge_count} edges, ${val.cross_floor_edges} cross-floor link(s), ${val.accessible_cross_floor_edges} accessible lift link(s).</div>`;
+      banner.innerHTML = `<div><strong>Graph Healthy:</strong> ${val.node_count} nodes, ${val.edge_count} edges, ${val.floor_count} floor(s), ${val.cross_floor_edges} cross-floor link(s), ${val.accessible_cross_floor_edges} accessible lift link(s).</div>`;
     } else {
       banner.style.display = "none";
     }
@@ -437,15 +437,44 @@
       const body = formToJson(e.target);
       const id = body.id;
       delete body.id;
+      body.strict_publish = body.status === "active";
       const res = await CP.apiFetch(`/api/admin/buildings/${id}`, { method: "PUT", body });
       if (res.ok) {
         document.getElementById("edit-bldg-modal").classList.remove("open");
-        CP.toast("Building updated.");
+        const warns = res.data.validation && res.data.validation.warnings;
+        CP.toast(warns && warns.length ? `Building updated (${warns.length} validation warning(s)).` : "Building updated.");
         loadOverview();
       } else {
-        CP.toast(res.data.error || "Failed to update building.", "error");
+        const warns = res.data.validation && res.data.validation.warnings;
+        CP.toast(
+          (res.data.error || "Failed to update building.") + (warns && warns.length ? " " + warns[0] : ""),
+          "error"
+        );
       }
     });
+
+    const valBtn = document.getElementById("btn-validate-publish");
+    if (valBtn) {
+      valBtn.addEventListener("click", async () => {
+        if (!state.buildingId) {
+          CP.toast("Select a building first.", "warn");
+          return;
+        }
+        const res = await CP.apiFetch(`/api/admin/buildings/${state.buildingId}/validate`);
+        const banner = document.getElementById("graph-health-banner");
+        if (!res.ok) {
+          CP.toast(res.data.error || "Validation failed.", "error");
+          return;
+        }
+        const v = res.data.validation;
+        banner.className = `alert ${v.ready_to_publish ? "alert-info" : "alert-warn"} mb-3`;
+        banner.style.display = "flex";
+        banner.innerHTML = v.ready_to_publish
+          ? `<div><strong>Ready to Publish (${CP.escapeHtml(res.data.building.name)}):</strong> ${v.registered_floors} floor(s), ${v.room_count} room(s), ${v.node_count} nodes, ${v.edge_count} edges, ${v.accessible_cross_floor_edges} accessible lift link(s), ${v.qr_landmark_count} QR landmark(s) all connected.</div>`
+          : `<div><strong>Pre-Publish Validation Issues (${CP.escapeHtml(res.data.building.name)}):</strong> ${(v.warnings || []).map(CP.escapeHtml).join(" · ") || "Check floors and graph connectivity."}</div>`;
+        CP.toast(v.ready_to_publish ? "All floor connections & navigation paths are valid!" : "Validation found issues — see notice above.", v.ready_to_publish ? "info" : "warn");
+      });
+    }
 
     document.getElementById("bldg-category-select").addEventListener("change", (e) => {
       document.getElementById("bldg-custom-cat-wrap").style.display = e.target.value === "Other" ? "block" : "none";
