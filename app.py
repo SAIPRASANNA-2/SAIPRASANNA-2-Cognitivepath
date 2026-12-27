@@ -14,7 +14,7 @@ from routes.admin import admin_bp
 from routes.alerts import alerts_bp
 from routes.auth import auth_bp
 from routes.buildings import buildings_bp
-from routes.helpers import admin_required, get_csrf_token, is_api_request, login_required, verify_csrf
+from routes.helpers import admin_required, get_csrf_token, inspect_csrf, is_api_request, login_required
 from routes.history import history_bp
 from routes.locations import locations_bp
 from routes.navigation import navigation_bp
@@ -196,17 +196,34 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.before_request
     def _csrf_guard():
-        # Ensure every visitor has a CSRF token in session
-        get_csrf_token()
         if request.method in ("POST", "PUT", "PATCH", "DELETE"):
             if app.config.get("WTF_CSRF_ENABLED", True) is False:
+                get_csrf_token()
                 return None
-            # Allow auth login/register/logout even if a fresh cookie hasn't posted yet?
-            # Still verify CSRF whenever browser session already holds token.
-            if not verify_csrf():
+            ok, reason, meta = inspect_csrf()
+            if not ok:
+                app.logger.warning(
+                    "CSRF validation failed: method=%s path=%s reason=%s cookie=%s session_csrf=%s hdr=%s form=%s json=%s env_secret=%s",
+                    request.method,
+                    request.path,
+                    reason,
+                    meta["has_session_cookie"],
+                    meta["has_session_csrf"],
+                    meta["has_header_token"],
+                    meta["has_form_token"],
+                    meta["has_json_token"],
+                    meta["has_env_secret_key"],
+                )
+                get_csrf_token()
                 if is_api_request():
-                    return jsonify({"ok": False, "error": "Invalid or missing CSRF token. Refresh the page and retry."}), 403
+                    return jsonify({
+                        "ok": False,
+                        "error": "Invalid or missing CSRF token. Refresh the page and retry.",
+                        "reason": reason,
+                    }), 403
                 return render_template("error.html", code=403, message="Invalid or missing CSRF token."), 403
+        # Ensure every visitor on GET/HEAD/OPTIONS receives a valid CSRF token in session
+        get_csrf_token()
 
     @app.after_request
     def _security_headers(response):

@@ -15,16 +15,40 @@ def get_csrf_token() -> str:
     return session["csrf_token"]
 
 
-def verify_csrf() -> bool:
+def inspect_csrf() -> tuple[bool, str, dict]:
+    """Validate CSRF token and return (is_valid, reason_code, safe_meta_booleans).
+
+    Never includes actual token values, cookies, passwords, or secret keys in metadata.
+    """
+    has_session_cookie = bool(request.cookies.get(current_app.config.get("SESSION_COOKIE_NAME", "session")))
     expected = session.get("csrf_token")
+    hdr_tok = request.headers.get("X-CSRF-Token")
+    form_tok = request.form.get("csrf_token")
+    json_tok = (request.get_json(silent=True) or {}).get("csrf_token") if request.is_json else None
+    provided = hdr_tok or form_tok or json_tok
+
+    meta = {
+        "has_session_cookie": has_session_cookie,
+        "has_session_csrf": bool(expected),
+        "has_header_token": bool(hdr_tok),
+        "has_form_token": bool(form_tok),
+        "has_json_token": bool(json_tok),
+        "has_env_secret_key": bool(current_app.config.get("HAS_ENV_SECRET_KEY")),
+    }
+    if not has_session_cookie:
+        return False, "missing_session_cookie", meta
     if not expected:
-        return False
-    provided = (
-        request.headers.get("X-CSRF-Token")
-        or request.form.get("csrf_token")
-        or (request.get_json(silent=True) or {}).get("csrf_token")
-    )
-    return bool(provided and secrets.compare_digest(str(expected), str(provided)))
+        return False, "session_unreadable_or_missing_csrf", meta
+    if not provided:
+        return False, "missing_submitted_token", meta
+    if not secrets.compare_digest(str(expected), str(provided)):
+        return False, "token_mismatch", meta
+    return True, "ok", meta
+
+
+def verify_csrf() -> bool:
+    ok, _reason, _meta = inspect_csrf()
+    return ok
 
 
 def is_api_request() -> bool:
