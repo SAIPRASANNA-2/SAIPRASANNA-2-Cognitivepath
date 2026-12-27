@@ -5,6 +5,7 @@
     lon: null,
     selectedLocation: null, // { name, location_type, district, state, country, lat, lon, source }
     selectedPlace: null,    // { name, category, address, city, district, state, country, lat, lon, ... }
+    selectedRole: "",       // "" | "start" | "destination" (explicit user choice required)
     geoPage: 1,
     geoResults: [],
     distResults: [],
@@ -611,8 +612,12 @@
     };
 
     try {
-      sessionStorage.setItem("cp_selected_destination", JSON.stringify({ ...state.selectedPlace, confirmed: false }));
+      sessionStorage.setItem("cp_selected_location", JSON.stringify({ ...state.selectedPlace, role: "", confirmed: false }));
     } catch (_) {}
+
+    // Reset role choice cleanly whenever a different place is selected
+    state.selectedRole = "";
+    updateRoleButtons();
 
     // Highlight selected card and update button labels cleanly
     const grid = document.getElementById("ext-grid");
@@ -645,16 +650,53 @@
     document.getElementById("selected-place-meta").textContent = metaParts.join(" · ");
     document.getElementById("selected-place-coords").textContent =
       lat !== null && lon !== null ? `Coordinates: ${lat}, ${lon}` : "Coordinates: Unavailable";
-    const confirmBtn = document.getElementById("confirm-place-btn");
-    confirmBtn.disabled = (lat === null || lon === null);
+    updateConfirmButtonState();
     panel.style.display = "block";
     panel.scrollIntoView({ behavior: "smooth", block: "nearest" });
-    CP.toast(`Selected: ${state.selectedPlace.name}`);
+    CP.toast(`Selected: ${state.selectedPlace.name}. Choose Starting Location or Destination.`);
+  }
+
+  function updateRoleButtons() {
+    const startBtn = document.getElementById("role-start-btn");
+    const destBtn = document.getElementById("role-dest-btn");
+    const hint = document.getElementById("selected-role-hint");
+    if (startBtn) {
+      const active = state.selectedRole === "start";
+      startBtn.className = `btn ${active ? "btn-primary" : "btn-outline"} btn-sm`;
+      startBtn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    if (destBtn) {
+      const active = state.selectedRole === "destination";
+      destBtn.className = `btn ${active ? "btn-primary" : "btn-outline"} btn-sm`;
+      destBtn.setAttribute("aria-pressed", active ? "true" : "false");
+    }
+    if (hint) {
+      if (state.selectedRole === "start") {
+        hint.textContent = "This location will be set as your Starting Location when you confirm.";
+      } else if (state.selectedRole === "destination") {
+        hint.textContent = "This location will be set as your Destination when you confirm.";
+      } else {
+        hint.textContent = "Choose Starting Location or Destination to continue.";
+      }
+    }
+    updateConfirmButtonState();
+  }
+
+  function updateConfirmButtonState() {
+    const confirmBtn = document.getElementById("confirm-place-btn");
+    if (!confirmBtn) return;
+    const hasCoords = Boolean(state.selectedPlace && state.selectedPlace.lat !== null && state.selectedPlace.lon !== null);
+    confirmBtn.disabled = !(hasCoords && (state.selectedRole === "start" || state.selectedRole === "destination"));
   }
 
   function clearSelectedPlace() {
     state.selectedPlace = null;
-    try { sessionStorage.removeItem("cp_selected_destination"); } catch (_) {}
+    state.selectedRole = "";
+    try {
+      sessionStorage.removeItem("cp_selected_location");
+      sessionStorage.removeItem("cp_selected_destination");
+    } catch (_) {}
+    updateRoleButtons();
     const panel = document.getElementById("selected-place-panel");
     if (panel) panel.style.display = "none";
     document.getElementById("ext-grid").querySelectorAll("[data-ext-card]").forEach((card) => {
@@ -675,20 +717,29 @@
       CP.toast("Please select a location with valid coordinates first.", "warn");
       return;
     }
+    if (state.selectedRole !== "start" && state.selectedRole !== "destination") {
+      CP.toast("Please choose Starting Location or Destination first.", "warn");
+      return;
+    }
+    const role = state.selectedRole;
     try {
-      sessionStorage.setItem("cp_selected_destination", JSON.stringify({ ...p, confirmed: true, timestamp: Date.now() }));
+      sessionStorage.setItem(
+        "cp_selected_location",
+        JSON.stringify({ ...p, role, confirmed: true, timestamp: Date.now() })
+      );
+      sessionStorage.removeItem("cp_selected_destination");
     } catch (_) {}
-    const params = new URLSearchParams({
-      mode: "outdoor",
-      dest_name: p.name,
-      dest_category: p.category || "",
-      dest_address: p.address || "",
-      dest_lat: String(p.lat),
-      dest_lon: String(p.lon),
-    });
-    if (p.city) params.set("dest_city", p.city);
-    if (p.state) params.set("dest_state", p.state);
-    if (p.country) params.set("dest_country", p.country);
+
+    const params = new URLSearchParams({ mode: "outdoor", role });
+    const prefix = role === "start" ? "start" : "dest";
+    params.set(`${prefix}_name`, p.name);
+    params.set(`${prefix}_category`, p.category || "");
+    params.set(`${prefix}_address`, p.address || "");
+    params.set(`${prefix}_lat`, String(p.lat));
+    params.set(`${prefix}_lon`, String(p.lon));
+    if (p.city) params.set(`${prefix}_city`, p.city);
+    if (p.state) params.set(`${prefix}_state`, p.state);
+    if (p.country) params.set(`${prefix}_country`, p.country);
     if (p.is_registered && p.building_id) params.set("building_id", String(p.building_id));
     window.location.href = `/navigation?${params.toString()}`;
   }
@@ -817,6 +868,12 @@
     if (confirmPlaceBtn) confirmPlaceBtn.addEventListener("click", confirmSelectedPlace);
     const clearPlaceBtn = document.getElementById("clear-place-btn");
     if (clearPlaceBtn) clearPlaceBtn.addEventListener("click", clearSelectedPlace);
+    document.querySelectorAll("[data-loc-role]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.selectedRole = btn.dataset.locRole;
+        updateRoleButtons();
+      });
+    });
 
     document.getElementById("dir-clear-btn").addEventListener("click", async () => {
       state.selectedLocation = null;

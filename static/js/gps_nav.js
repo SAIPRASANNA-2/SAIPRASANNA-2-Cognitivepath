@@ -874,10 +874,25 @@
 
     window.addEventListener("pagehide", stopLocationWatch);
 
-    // Check if user confirmed a location/place on /buildings (URL params or fresh sessionStorage handoff)
+    // Check if user confirmed a Starting Location OR Destination on /buildings (URL params or fresh sessionStorage handoff)
     const qp = new URLSearchParams(window.location.search);
+    let preselectedStart = null;
     let preselectedDest = null;
-    if (qp.get("dest_lat") && qp.get("dest_lon") && qp.get("dest_name")) {
+
+    if (qp.get("start_lat") && qp.get("start_lon") && qp.get("start_name")) {
+      preselectedStart = {
+        name: qp.get("start_name"),
+        category: qp.get("start_category") || "Place",
+        address: qp.get("start_address") || "",
+        city: qp.get("start_city") || "",
+        state: qp.get("start_state") || "",
+        country: qp.get("start_country") || "",
+        lat: Number(qp.get("start_lat")),
+        lon: Number(qp.get("start_lon")),
+        source: "Selected Starting Location",
+      };
+      try { sessionStorage.removeItem("cp_selected_location"); } catch (_) {}
+    } else if (qp.get("dest_lat") && qp.get("dest_lon") && qp.get("dest_name")) {
       preselectedDest = {
         name: qp.get("dest_name"),
         category: qp.get("dest_category") || "Place",
@@ -889,18 +904,23 @@
         lon: Number(qp.get("dest_lon")),
         is_registered: Boolean(qp.get("building_id")),
         building_id: qp.get("building_id") ? Number(qp.get("building_id")) : null,
-        source: "Selected Location",
+        source: "Selected Destination",
       };
-      try { sessionStorage.removeItem("cp_selected_destination"); } catch (_) {}
+      try {
+        sessionStorage.removeItem("cp_selected_location");
+        sessionStorage.removeItem("cp_selected_destination");
+      } catch (_) {}
     } else {
       try {
-        const raw = sessionStorage.getItem("cp_selected_destination");
+        const raw = sessionStorage.getItem("cp_selected_location") || sessionStorage.getItem("cp_selected_destination");
         if (raw) {
           const parsed = JSON.parse(raw);
           const fresh = !parsed.timestamp || (Date.now() - Number(parsed.timestamp)) < 30 * 60 * 1000;
           if (parsed.confirmed && fresh && parsed.lat !== null && parsed.lon !== null && parsed.name) {
-            preselectedDest = parsed;
+            if (parsed.role === "start") preselectedStart = parsed;
+            else preselectedDest = parsed;
           }
+          sessionStorage.removeItem("cp_selected_location");
           sessionStorage.removeItem("cp_selected_destination");
         }
       } catch (_) {}
@@ -908,9 +928,41 @@
 
     // Open Indoor automatically when arriving via a building share link, saved route, or QR shortcut
     const navInit = window.CP_NAV_INIT || {};
-    const openIndoorFirst = !preselectedDest && qp.get("mode") !== "outdoor" && Boolean(navInit.building_id || navInit.session_id || location.hash === "#camera-panel");
+    const openIndoorFirst = !preselectedStart && !preselectedDest && qp.get("mode") !== "outdoor" && Boolean(navInit.building_id || navInit.session_id || location.hash === "#camera-panel");
     if (openIndoorFirst) {
       setMode("indoor");
+    } else if (preselectedStart) {
+      // Set confirmed Starting Location without triggering auto-GPS overwrite
+      state.current = {
+        lat: Number(preselectedStart.lat),
+        lon: Number(preselectedStart.lon),
+        accuracy: null,
+        label: preselectedStart.address ? `${preselectedStart.name} — ${preselectedStart.address}` : preselectedStart.name,
+        country: preselectedStart.country || "",
+        state: preselectedStart.state || "",
+        district: preselectedStart.district || "",
+        city: preselectedStart.city || preselectedStart.name,
+        source: "Selected Starting Location",
+      };
+      document.getElementById("outdoor-section").style.display = "block";
+      document.getElementById("indoor-section").style.display = "none";
+      const outB = document.getElementById("tab-outdoor-mode");
+      const inB = document.getElementById("tab-indoor-mode");
+      if (outB && inB) {
+        outB.className = "btn btn-primary";
+        inB.className = "btn btn-outline";
+        outB.setAttribute("aria-pressed", "true");
+        inB.setAttribute("aria-pressed", "false");
+      }
+      setGpsBadge("Starting Location Set", "badge-teal");
+      document.getElementById("auto-loc-source").textContent = "Selected from Locations page";
+      document.getElementById("auto-loc-display").textContent = preselectedStart.name;
+      document.getElementById("auto-loc-details").textContent =
+        [preselectedStart.address, `Coordinates: ${preselectedStart.lat}, ${preselectedStart.lon}`].filter(Boolean).join(" · ");
+      showLocError("");
+      updateMapMarkers();
+      if (state.map) state.map.invalidateSize();
+      CP.toast(`Starting Location ready: ${preselectedStart.name}`);
     } else {
       setMode("outdoor");
     }
