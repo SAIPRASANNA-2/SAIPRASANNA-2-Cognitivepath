@@ -76,25 +76,53 @@
       <section class="card" aria-labelledby="start-heading">
         <div class="card-header">
           <div>
-            <h2 id="start-heading" class="card-title">1. Select Starting Location</h2>
-            <p class="card-subtitle">Manual fallback via Building → Floor → Starting Location</p>
+            <h2 id="start-heading" class="card-title">1. Starting Location</h2>
+            <p class="card-subtitle" id="start-subtitle">Automatically detecting your location…</p>
           </div>
-          <span id="start-chosen-badge" class="badge badge-amber">Not Selected</span>
+          <div class="flex items-center gap-2">
+            <span id="start-chosen-badge" class="badge badge-amber">Detecting…</span>
+            <button id="change-location-btn" class="btn btn-ghost btn-sm" type="button" style="display:none;">Change Location</button>
+          </div>
         </div>
 
-        <div class="form-row">
-          <div class="form-group">
-            <label class="form-label" for="start-building">Building <a href="{{ url_for('pages.buildings_page') }}" class="text-xs" style="font-weight:600;margin-left:6px;">Browse / Search →</a></label>
-            <select id="start-building" class="form-control"></select>
+        <!-- Auto-detected summary card -->
+        <div id="auto-location-summary" style="display:none;padding:14px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-subtle);margin-bottom:14px;">
+          <div class="form-row-3" style="gap:12px;">
+            <div>
+              <div class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Building</div>
+              <div id="auto-building-name" class="text-sm" style="font-weight:700;color:var(--navy);margin-top:2px;">—</div>
+            </div>
+            <div>
+              <div class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Floor</div>
+              <div id="auto-floor-name" class="text-sm" style="font-weight:700;color:var(--navy);margin-top:2px;">—</div>
+            </div>
+            <div>
+              <div class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Starting Room / Landmark</div>
+              <div id="auto-room-name" class="text-sm" style="font-weight:700;color:var(--navy);margin-top:2px;">—</div>
+            </div>
           </div>
-          <div class="form-group">
-            <label class="form-label" for="start-floor">Floor</label>
-            <select id="start-floor" class="form-control"></select>
+          <div id="auto-qr-prompt" class="flex flex-wrap items-center justify-between gap-2 mt-3" style="display:none;padding-top:10px;border-top:1px solid var(--border);">
+            <span class="text-xs text-muted">GPS detected your building, not your exact indoor floor or room. Scan a QR marker to confirm.</span>
+            <a id="auto-qr-link" href="{{ url_for('pages.navigation_page') }}#camera-panel" class="btn btn-primary btn-sm">Scan QR Code</a>
           </div>
         </div>
-        <div class="form-group" style="margin-bottom:0;">
-          <label class="form-label" for="start-location">Starting Room / Landmark</label>
-          <select id="start-location" class="form-control"></select>
+
+        <!-- Manual fallback controls (shown when auto-detection is incomplete or user clicks Change Location) -->
+        <div id="manual-start-controls">
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label" for="start-building">Building <a href="{{ url_for('pages.buildings_page') }}" class="text-xs" style="font-weight:600;margin-left:6px;">Browse / Search →</a></label>
+              <select id="start-building" class="form-control"></select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="start-floor">Floor</label>
+              <select id="start-floor" class="form-control"></select>
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="start-location">Starting Room / Landmark</label>
+            <select id="start-location" class="form-control"></select>
+          </div>
         </div>
       </section>
 
@@ -180,5 +208,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261227c"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261227d"></script>
 {% endblock %}

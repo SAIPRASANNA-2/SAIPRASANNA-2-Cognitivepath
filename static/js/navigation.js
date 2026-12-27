@@ -1492,7 +1492,19 @@
 
     setSourceBadge(source);
     state.currentNodeId = lm.node_id;
-    // Do NOT persist indoor QR position to localStorage so stale locations never return after refresh!
+    // Save fresh QR/landmark verification (4h TTL, cleared on logout/reset) so Dashboard auto-fills start
+    if (source === "Camera Landmark Identified" && lm.node_id && lm.building_id) {
+      CP.saveLastPosition({
+        building_id: lm.building_id,
+        building_name: lm.building_name || "",
+        floor_id: lm.floor_id,
+        floor_label: lm.floor_label || "",
+        node_id: lm.node_id,
+        label: lm.name || "",
+        source: "Camera Landmark Identified",
+        timestamp: Date.now(),
+      });
+    }
 
     if (lm.building_id && lm.building_id !== currentBuildingId) {
       els["nav-building"].value = String(lm.building_id);

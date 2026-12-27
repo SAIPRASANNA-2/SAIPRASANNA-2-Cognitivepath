@@ -40,7 +40,8 @@ def api_eval_gps():
     if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
         return jsonify({"ok": False, "error": "Coordinates out of valid WGS84 range."}), 400
 
-    result = evaluate_outdoor_position(lat, lon, acc_val)
+    include_demo = bool(data.get("include_demo", False))
+    result = evaluate_outdoor_position(lat, lon, acc_val, include_demo=include_demo)
     rev = reverse_geocode(lat, lon)
     result["place"] = rev
     return jsonify({"ok": True, **result})
