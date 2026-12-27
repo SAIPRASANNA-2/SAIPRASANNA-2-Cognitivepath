@@ -209,8 +209,10 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
 
         # If we just exited stairs/lift onto a new floor
         if prev_n["floor_id"] != curr_n["floor_id"]:
+            prev_edge_type = edge_list[i - 1]["edge_type"]
+            exit_noun = "elevator" if prev_edge_type == "lift" else ("stairs" if prev_edge_type == "stairs" else "landing")
             instr = (
-                f"Now on {curr_n['floor_label']}. Follow the corridor straight "
+                f"Exit the {exit_noun} on {curr_n['floor_label']}. Follow the corridor straight "
                 f"{dist} meters{approach_suffix} towards {next_n['label']}."
             )
             icon = "straight"
@@ -559,6 +561,29 @@ def validate_building_graph(building_id: int) -> dict:
     if blocked_edges > 0:
         warnings.append(f"{blocked_edges} edge(s) are currently marked as blocked.")
 
+    # Verify navigation node coordinates sit inside each floor's registered map bounds
+    out_of_bounds_nodes = []
+    try:
+        from models.building import list_floors
+        floor_bounds = {
+            f["id"]: (float(f.get("map_width") or 1000.0), float(f.get("map_height") or 620.0))
+            for f in list_floors(building_id)
+        }
+        for n in nodes:
+            w, h = floor_bounds.get(n["floor_id"], (1000.0, 620.0))
+            x = float(n.get("svg_x") or 0.0)
+            y = float(n.get("svg_y") or 0.0)
+            if x < 0 or y < 0 or x > w or y > h:
+                out_of_bounds_nodes.append(
+                    {"id": n["id"], "label": n["label"], "floor_label": n["floor_label"], "svg_x": x, "svg_y": y}
+                )
+        if out_of_bounds_nodes:
+            warnings.append(
+                f"{len(out_of_bounds_nodes)} navigation node(s) fall outside their floor plan dimensions."
+            )
+    except Exception:
+        out_of_bounds_nodes = []
+
     return {
         "node_count": len(nodes),
         "edge_count": len(edges),
@@ -567,11 +592,13 @@ def validate_building_graph(building_id: int) -> dict:
         "accessible_cross_floor_edges": accessible_cross_floor,
         "blocked_edges": blocked_edges,
         "isolated_nodes": isolated_nodes,
+        "out_of_bounds_nodes": out_of_bounds_nodes,
         "component_count": len(components),
         "disconnected_groups": disconnected_floor_groups,
         "warnings": warnings,
         "healthy": (
             len(isolated_nodes) == 0
+            and len(out_of_bounds_nodes) == 0
             and len(components) <= 1
             and (len(floors) <= 1 or cross_floor_edges > 0)
         ),

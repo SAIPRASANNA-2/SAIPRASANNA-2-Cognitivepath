@@ -264,20 +264,60 @@
     btn.disabled = true;
     btn.textContent = "Finding…";
 
-    navigator.geolocation.getCurrentPosition(
+  function haversineMeters(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+  }
+
+  function minDistanceToRouteMeters(lat, lon, coords) {
+    if (!Array.isArray(coords) || !coords.length) return 0;
+    let best = Infinity;
+    for (let i = 0; i < coords.length; i++) {
+      const d = haversineMeters(lat, lon, coords[i][0], coords[i][1]);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  navigator.geolocation.getCurrentPosition(
       async (pos) => {
         btn.disabled = false;
-        btn.textContent = "Refresh Location";
+        btn.textContent = "DETECT MY CURRENT LOCATION";
         await applyFreshGpsPosition(pos);
-        // Keep watching gently only for meaningful location changes while Outdoor tab is active
+        // Keep watching gently for better accuracy OR outdoor deviation recalculation while navigating
         try {
           state.watchId = navigator.geolocation.watchPosition(
             (nextPos) => {
               const outdoorPanel = document.getElementById("outdoor-mode-panel");
               if (!outdoorPanel || outdoorPanel.style.display === "none") return;
               if (!state.current) return;
+              const movedM = haversineMeters(
+                state.current.lat,
+                state.current.lon,
+                nextPos.coords.latitude,
+                nextPos.coords.longitude
+              );
               const prevAcc = state.current.accuracy || 9999;
-              if (nextPos.coords.accuracy && nextPos.coords.accuracy < prevAcc - 30) {
+              const improved = nextPos.coords.accuracy && nextPos.coords.accuracy < prevAcc - 30;
+              if (state.navigating && state.route && state.route.coordinates && movedM >= 30) {
+                const offRouteM = minDistanceToRouteMeters(
+                  nextPos.coords.latitude,
+                  nextPos.coords.longitude,
+                  state.route.coordinates
+                );
+                if (offRouteM >= 85) {
+                  applyFreshGpsPosition(nextPos);
+                  speakText("Route updated from your new location.", { force: true });
+                  return;
+                }
+              }
+              if (improved) {
                 applyFreshGpsPosition(nextPos);
               }
             },
@@ -485,6 +525,8 @@
     summary.textContent = "Calculating route…";
     badge.textContent = "Routing…";
 
+    const modeSel = document.getElementById("outdoor-travel-mode");
+    const travelMode = modeSel ? modeSel.value : "auto";
     const res = await CP.apiFetch("/api/geo/route", {
       method: "POST",
       body: {
@@ -493,7 +535,7 @@
         end_lat: state.destination.lat,
         end_lon: state.destination.lon,
         destination_name: state.destination.name,
-        mode: "auto",
+        mode: travelMode,
       },
     });
 
@@ -505,12 +547,63 @@
       return;
     }
 
+    function renderOutdoorStepsAndLine(rtObj, isEstimateFlag, profileName) {
+      summary.textContent = `${formatDist(rtObj.distance_m)} · ~${CP.formatDuration(rtObj.duration_s)} (${profileName === "foot" ? "Walking" : "Driving"})`;
+      stepsEl.innerHTML = (rtObj.steps || []).map((st, idx) => `
+        <div class="step-item" data-ostep="${idx}">
+          <span class="step-badge-num">${idx + 1}</span>
+          <div>${CP.escapeHtml(st.instruction)}</div>
+          <span class="text-xs mono text-muted">${st.distance_m > 0 ? formatDist(st.distance_m) : ""}</span>
+        </div>
+      `).join("");
+      if (state.map && rtObj.coordinates && rtObj.coordinates.length >= 2) {
+        state.map.setPolyline("route", rtObj.coordinates, {
+          color: isEstimateFlag ? "#E9A36B" : "#1F756D",
+          weight: 5,
+          dashed: isEstimateFlag,
+        });
+        state.hasRoute = true;
+      }
+    }
+
     state.route = res.data;
     const isEstimate = res.data.route_type === "outdoor_estimate";
-    summary.textContent = `${formatDist(res.data.distance_m)} · ~${CP.formatDuration(res.data.duration_s)} (${res.data.profile === "foot" ? "Walking" : "Driving"})`;
     meta.textContent = `${res.data.source} · ${res.data.note}`;
     badge.className = `badge ${isEstimate ? "badge-amber" : "badge-teal"}`;
     badge.textContent = isEstimate ? "Direct Estimate" : "Route Ready";
+    renderOutdoorStepsAndLine(res.data, isEstimate, res.data.profile);
+
+    // Alternative routes selector when provider returns alternatives
+    const altWrap = document.getElementById("outdoor-alt-routes");
+    const alts = Array.isArray(res.data.alternatives) ? res.data.alternatives : [];
+    if (altWrap) {
+      if (alts.length) {
+        const allOpts = [
+          { label: "Fastest / Recommended", distance_m: res.data.distance_m, duration_s: res.data.duration_s, coordinates: res.data.coordinates, steps: res.data.steps },
+          ...alts.map((a, i) => ({ label: `Alternative ${i + 1}`, ...a })),
+        ];
+        altWrap.style.display = "flex";
+        altWrap.className = "flex flex-wrap gap-2 mb-2";
+        altWrap.innerHTML = allOpts.map((opt, idx) => `
+          <button type="button" class="btn ${idx === 0 ? "btn-primary" : "btn-outline"} btn-sm" data-oalt="${idx}">
+            ${CP.escapeHtml(opt.label)} · ${CP.escapeHtml(formatDist(opt.distance_m))} (${CP.escapeHtml(CP.formatDuration(opt.duration_s))})
+          </button>
+        `).join("");
+        altWrap.querySelectorAll("[data-oalt]").forEach((b) => {
+          b.addEventListener("click", () => {
+            const picked = allOpts[Number(b.dataset.oalt)];
+            state.route = { ...res.data, ...picked };
+            altWrap.querySelectorAll("[data-oalt]").forEach((x) => {
+              x.className = `btn ${x === b ? "btn-primary" : "btn-outline"} btn-sm`;
+            });
+            renderOutdoorStepsAndLine(picked, isEstimate, res.data.profile);
+          });
+        });
+      } else {
+        altWrap.style.display = "none";
+        altWrap.innerHTML = "";
+      }
+    }
 
     if (state.destination.is_registered && state.destination.building_id) {
       handoff.style.display = "block";
@@ -525,24 +618,6 @@
       });
       handoff.style.display = "block";
       handoff.innerHTML = `<div class="text-xs text-muted">No indoor floor map registered yet for this venue. <a href="/onboard?${ob.toString()}" style="font-weight:700;">Request indoor navigation →</a></div>`;
-    }
-
-    stepsEl.innerHTML = (res.data.steps || []).map((st, idx) => `
-      <div class="step-item" data-ostep="${idx}">
-        <span class="step-badge-num">${idx + 1}</span>
-        <div>${CP.escapeHtml(st.instruction)}</div>
-        <span class="text-xs mono text-muted">${st.distance_m > 0 ? formatDist(st.distance_m) : ""}</span>
-      </div>
-    `).join("");
-
-    // Draw polyline on active outdoor map (Google Maps JS or Leaflet fallback)
-    if (state.map && res.data.coordinates && res.data.coordinates.length >= 2) {
-      state.map.setPolyline("route", res.data.coordinates, {
-        color: isEstimate ? "#E9A36B" : "#1F756D",
-        weight: 5,
-        dashed: isEstimate,
-      });
-      state.hasRoute = true;
     }
 
     document.getElementById("btn-start-outdoor-nav").disabled = false;
@@ -857,6 +932,12 @@
       destTimer = setTimeout(() => searchDestination(true), 300);
     });
     document.getElementById("btn-start-outdoor-nav").addEventListener("click", startNavigation);
+    const travelModeEl = document.getElementById("outdoor-travel-mode");
+    if (travelModeEl) {
+      travelModeEl.addEventListener("change", () => {
+        if (state.current && state.destination) calculateRoute();
+      });
+    }
     document.getElementById("btn-cancel-outdoor-nav").addEventListener("click", () => {
       cancelNavigation();
       CP.toast("Navigation cancelled.", "warn");

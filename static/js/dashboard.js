@@ -116,7 +116,7 @@
 
         const res = await CP.apiFetch("/api/locations/gps", {
           method: "POST",
-          body: { latitude, longitude, accuracy, include_demo: true },
+          body: { latitude, longitude, accuracy, include_demo: false },
         });
         if (!res.ok) {
           setOutdoorStatus("GPS Error", res.data.error || "Could not evaluate GPS coordinates.", "badge-danger");
@@ -279,7 +279,7 @@
 
   async function loadBuildings() {
     // Load actual active registered buildings from Supabase (including migrated buildings)
-    const res = await CP.apiFetch("/api/buildings?include_demo=1");
+    const res = await CP.apiFetch("/api/buildings?include_demo=0");
     if (!res.ok) {
       els["stat-buildings"].textContent = "0";
       return;

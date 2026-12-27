@@ -62,7 +62,7 @@ def api_buildings():
     state = request.args.get("state", "", type=str)
     city = request.args.get("city", "", type=str)
     category = request.args.get("category", "", type=str)
-    include_demo = request.args.get("include_demo", "1") != "0"
+    include_demo = request.args.get("include_demo", "0") == "1"
     buildings = list_buildings(
         search=q,
         city=city,

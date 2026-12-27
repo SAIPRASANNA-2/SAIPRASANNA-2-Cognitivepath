@@ -2850,6 +2850,61 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
                 external_status = "unavailable"
                 external_msg = "Place search is temporarily unavailable."
 
+            # 2b. OpenStreetMap Nominatim fallback when Photon returns few/no results or is unreachable
+            if len(ext_items) < 4:
+                try:
+                    _polite_wait()
+                    nom_params = {
+                        "q": q,
+                        "format": "jsonv2",
+                        "addressdetails": 1,
+                        "limit": 10,
+                        "accept-language": "en",
+                    }
+                    if lat is not None and lon is not None:
+                        vb = _nominatim_viewbox(lat, lon, 25000)
+                        nom_params["viewbox"] = vb
+                        nom_params["bounded"] = 0
+                    nom_resp = requests.get(
+                        NOMINATIM_SEARCH_URL,
+                        params=nom_params,
+                        headers={"User-Agent": USER_AGENT},
+                        timeout=REQUEST_TIMEOUT_S,
+                    )
+                    if nom_resp.ok and isinstance(nom_resp.json(), list):
+                        for item in nom_resp.json():
+                            pname = (item.get("name") or (item.get("display_name") or "").split(",")[0]).strip()
+                            if not pname or item.get("lat") is None or item.get("lon") is None:
+                                continue
+                            plat, plon = float(item["lat"]), float(item["lon"])
+                            dkm = _haversine_km(lat, lon, plat, plon) if (lat is not None and lon is not None) else None
+                            addr_obj = item.get("address") or {}
+                            raw_cat = (item.get("type") or item.get("category") or "Place").replace("_", " ").title()
+                            cat = _infer_category(f"{pname} {raw_cat}", fallback=raw_cat)
+                            ext_items.append(
+                                {
+                                    "id": f"nominatim:{item.get('osm_type','')}:{item.get('osm_id','')}",
+                                    "name": pname,
+                                    "category": cat,
+                                    "address": item.get("display_name") or pname,
+                                    "city": addr_obj.get("city") or addr_obj.get("town") or addr_obj.get("village") or addr_obj.get("county") or "",
+                                    "state": addr_obj.get("state") or "",
+                                    "country": addr_obj.get("country") or "",
+                                    "lat": round(plat, 6),
+                                    "lon": round(plon, 6),
+                                    "distance_km": round(dkm, 2) if dkm is not None else None,
+                                    "is_registered": False,
+                                    "indoor_navigation_available": False,
+                                    "badge_status": "Destination found (Outdoor)",
+                                    "source": "OpenStreetMap Nominatim",
+                                }
+                            )
+                        if ext_items:
+                            external_status = "ok"
+                            external_msg = ""
+                except requests.RequestException:
+                    pass
+
             # 3. Also query Wikidata when query looks like an institution/landmark name & Photon has few close hits
             if len(q) >= 4:
                 wd_hits, wd_st, _ = _search_wikidata_buildings(
@@ -2936,12 +2991,12 @@ def calculate_outdoor_route(
                 return g_route
             logger.info("Google Routes unavailable (%s) — falling back to OSRM", g_st)
 
-        # Priority 2: OpenStreetMap OSRM
+        # Priority 2: OpenStreetMap OSRM (request alternatives when available)
         try:
             url = f"{OSRM_ROUTE_URL}/{profile}/{start_lon},{start_lat};{end_lon},{end_lat}"
             resp = requests.get(
                 url,
-                params={"overview": "full", "geometries": "geojson", "steps": "true"},
+                params={"overview": "full", "geometries": "geojson", "steps": "true", "alternatives": "true"},
                 headers={"User-Agent": USER_AGENT},
                 timeout=REQUEST_TIMEOUT_S + 2,
             )
@@ -2949,55 +3004,64 @@ def calculate_outdoor_route(
                 payload = resp.json() if isinstance(resp.json(), dict) else {}
                 routes = payload.get("routes") or []
                 if routes:
-                    rt = routes[0]
-                    # Convert GeoJSON [lon, lat] -> Leaflet [lat, lon]
-                    coords = [[round(pt[1], 6), round(pt[0], 6)] for pt in ((rt.get("geometry") or {}).get("coordinates") or [])]
-                    steps = []
-                    for leg in rt.get("legs") or []:
-                        for st in leg.get("steps") or []:
-                            man = st.get("maneuver") or {}
-                            mtype = man.get("type") or "continue"
-                            mod = man.get("modifier") or ""
-                            road = (st.get("name") or "").strip()
-                            dist_m = round(float(st.get("distance") or 0), 1)
-                            if mtype == "arrive":
-                                instr = f"You have reached {dest_name}. Once inside, use CognitivePath Indoor Map for floor and room directions."
-                            elif mtype == "depart":
-                                dir_txt = f" {mod}" if mod else ""
-                                on_txt = f" on {road}" if road else ""
-                                instr = f"Head{dir_txt}{on_txt} for {int(dist_m)} meters."
-                            elif mtype in ("turn", "continue", "end of road", "fork", "merge", "on ramp", "off ramp"):
-                                dir_txt = f"{mod} " if mod else ""
-                                on_txt = f" onto {road}" if road else ""
-                                instr = f"Turn {dir_txt}{on_txt} and proceed {int(dist_m)} meters.".replace("  ", " ")
-                            elif mtype == "roundabout":
-                                ex = man.get("exit")
-                                on_txt = f" onto {road}" if road else ""
-                                instr = f"At the roundabout, take exit {ex or ''}{on_txt} ({int(dist_m)} meters).".replace("  ", " ")
-                            else:
-                                on_txt = f" along {road}" if road else ""
-                                instr = f"Proceed {mod}{on_txt} for {int(dist_m)} meters.".replace("  ", " ")
-                            loc = man.get("location")
-                            steps.append(
-                                {
-                                    "instruction": instr,
-                                    "distance_m": dist_m,
-                                    "duration_s": int(round(float(st.get("duration") or 0))),
-                                    "type": mtype,
-                                    "modifier": mod,
-                                    "lat": loc[1] if isinstance(loc, list) and len(loc) >= 2 else None,
-                                    "lon": loc[0] if isinstance(loc, list) and len(loc) >= 2 else None,
-                                }
-                            )
+                    def _parse_osrm_route(rt_obj):
+                        rcoords = [[round(pt[1], 6), round(pt[0], 6)] for pt in ((rt_obj.get("geometry") or {}).get("coordinates") or [])]
+                        rsteps = []
+                        for leg in rt_obj.get("legs") or []:
+                            for st in leg.get("steps") or []:
+                                man = st.get("maneuver") or {}
+                                mtype = man.get("type") or "continue"
+                                mod = man.get("modifier") or ""
+                                road = (st.get("name") or "").strip()
+                                dist_m = round(float(st.get("distance") or 0), 1)
+                                if mtype == "arrive":
+                                    instr = f"You have reached {dest_name}. Once inside, use CognitivePath Indoor Map for floor and room directions."
+                                elif mtype == "depart":
+                                    dir_txt = f" {mod}" if mod else ""
+                                    on_txt = f" on {road}" if road else ""
+                                    instr = f"Head{dir_txt}{on_txt} for {int(dist_m)} meters."
+                                elif mtype in ("turn", "continue", "end of road", "fork", "merge", "on ramp", "off ramp"):
+                                    dir_txt = f"{mod} " if mod else ""
+                                    on_txt = f" onto {road}" if road else ""
+                                    instr = f"Turn {dir_txt}{on_txt} and proceed {int(dist_m)} meters.".replace("  ", " ")
+                                elif mtype == "roundabout":
+                                    ex = man.get("exit")
+                                    on_txt = f" onto {road}" if road else ""
+                                    instr = f"At the roundabout, take exit {ex or ''}{on_txt} ({int(dist_m)} meters).".replace("  ", " ")
+                                else:
+                                    on_txt = f" along {road}" if road else ""
+                                    instr = f"Proceed {mod}{on_txt} for {int(dist_m)} meters.".replace("  ", " ")
+                                loc = man.get("location")
+                                rsteps.append(
+                                    {
+                                        "instruction": instr,
+                                        "distance_m": dist_m,
+                                        "duration_s": int(round(float(st.get("duration") or 0))),
+                                        "type": mtype,
+                                        "modifier": mod,
+                                        "lat": loc[1] if isinstance(loc, list) and len(loc) >= 2 else None,
+                                        "lon": loc[0] if isinstance(loc, list) and len(loc) >= 2 else None,
+                                    }
+                                )
+                        return {
+                            "distance_m": round(float(rt_obj.get("distance") or 0), 1),
+                            "duration_s": int(round(float(rt_obj.get("duration") or 0))),
+                            "coordinates": rcoords,
+                            "steps": rsteps,
+                        }
+
+                    primary = _parse_osrm_route(routes[0])
+                    alternatives = [_parse_osrm_route(r) for r in routes[1:3]]
                     return {
                         "ok": True,
                         "route_type": "outdoor",
                         "profile": profile,
                         "source": "OpenStreetMap OSRM",
-                        "distance_m": round(float(rt.get("distance") or 0), 1),
-                        "duration_s": int(round(float(rt.get("duration") or 0))),
-                        "coordinates": coords,
-                        "steps": steps,
+                        "distance_m": primary["distance_m"],
+                        "duration_s": primary["duration_s"],
+                        "coordinates": primary["coordinates"],
+                        "steps": primary["steps"],
+                        "alternatives": alternatives,
                         "note": "Outdoor GPS route only. Use CognitivePath indoor floor maps, landmarks, or QR verification once inside the building.",
                     }
         except requests.RequestException:

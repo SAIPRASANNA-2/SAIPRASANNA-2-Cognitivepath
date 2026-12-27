@@ -72,12 +72,16 @@
     state.buildingSearchQuery = "";
     state.destSearchQuery = "";
     state.destCategoryFilter = "all";
+    state.destFloorFilter = "all";
 
     [
       "nav-building", "nav-building-meta", "nav-start", "nav-end", "nav-accessible",
       "indoor-building-search", "indoor-building-list", "indoor-bldg-count",
-      "indoor-start-card", "start-verified-badge", "btn-start-opt-qr", "btn-start-opt-detect",
-      "indoor-detect-status", "indoor-dest-search", "indoor-dest-filters", "indoor-dest-list",
+      "indoor-start-card", "indoor-manual-fallback", "start-verified-badge",
+      "indoor-loc-headline", "indoor-loc-method", "cur-bldg-label", "cur-floor-label", "cur-room-label",
+      "btn-start-opt-qr", "btn-start-opt-detect",
+      "indoor-detect-status", "indoor-dest-search", "indoor-dest-floor-filters", "indoor-dest-filters", "indoor-dest-list",
+      "journey-overview-strip",
       "flow-step-building", "flow-step-start", "flow-step-dest", "flow-step-route",
       "btn-calc-route", "btn-swap", "route-error", "route-options",
       "nav-source-badge", "nav-status-pill", "nav-voice-mute-top",
@@ -572,12 +576,80 @@
     els["nav-source-badge"].className = `badge ${CP.sourceBadgeClass(source)}`;
     els["nav-source-badge"].innerHTML = `<span class="badge-dot"></span>${CP.escapeHtml(source)}`;
     if (els["start-verified-badge"]) {
-      const ok = source === "Camera Landmark Identified";
+      const ok = source === "Camera Landmark Identified" || source === "BLE Beacon Detected";
       const manual = source === "Manually Selected";
       els["start-verified-badge"].className = `badge ${ok ? "badge-teal" : (manual ? "badge-amber" : "badge-grey")}`;
-      els["start-verified-badge"].textContent = ok ? "QR Verified" : (manual ? "Manual Start" : "Not Set");
+      els["start-verified-badge"].textContent = source === "BLE Beacon Detected"
+        ? "BLE Verified"
+        : (source === "Camera Landmark Identified" ? "QR Verified" : (manual ? "Manual Start" : "Not Verified"));
     }
+    updateCurrentIndoorSummary();
     updateFlowStrip();
+  }
+
+  function updateCurrentIndoorSummary(headlineOverride = "") {
+    const bid = Number(els["nav-building"] && els["nav-building"].value || 0);
+    const b = state.buildings.find((x) => x.id === bid);
+    const startId = Number(els["nav-start"] && els["nav-start"].value || 0);
+    const startRoom = state.rooms.find((r) => r.node_id === startId);
+    const curFloor = state.floors.find((f) => f.id === (startRoom ? startRoom.floor_id : state.currentFloorId));
+
+    if (els["cur-bldg-label"]) els["cur-bldg-label"].textContent = b ? b.name : "—";
+    if (els["cur-floor-label"]) els["cur-floor-label"].textContent = startRoom ? startRoom.floor_label : (curFloor ? curFloor.label : "—");
+    if (els["cur-room-label"]) {
+      if (startRoom) {
+        els["cur-room-label"].textContent = startRoom.name;
+      } else if (state.activeRoute && startId) {
+        const n = state.activeRoute.nodes.find((x) => x.id === startId);
+        els["cur-room-label"].textContent = n ? n.label : "Identified Node";
+      } else {
+        els["cur-room-label"].textContent = "Not identified yet";
+      }
+    }
+    if (els["indoor-loc-method"]) {
+      els["indoor-loc-method"].textContent = state.startSource === "Indoor Location Unavailable" ? "Waiting" : state.startSource;
+    }
+    if (els["indoor-loc-headline"]) {
+      if (headlineOverride) {
+        els["indoor-loc-headline"].textContent = headlineOverride;
+      } else if (startRoom && b) {
+        els["indoor-loc-headline"].textContent = `${startRoom.name} · ${startRoom.floor_label}`;
+      } else if (b) {
+        els["indoor-loc-headline"].textContent = `Inside ${b.name} — scan a QR code for your exact position`;
+      } else {
+        els["indoor-loc-headline"].textContent = "Indoor position not detected yet";
+      }
+    }
+  }
+
+  function renderJourneyOverview() {
+    const strip = els["journey-overview-strip"];
+    if (!strip) return;
+    if (!state.activeRoute || !state.activeRoute.floors_visited || !state.activeRoute.floors_visited.length) {
+      strip.style.display = "none";
+      strip.innerHTML = "";
+      return;
+    }
+    const route = state.activeRoute;
+    const floors = route.floors_visited;
+    let html = `<span class="text-xs" style="font-weight:700;color:var(--text-muted);margin-right:4px;">Journey:</span>`;
+    floors.forEach((f, idx) => {
+      const activeCls = f.floor_id === state.currentFloorId ? " active" : "";
+      html += `<button type="button" class="journey-floor-pill${activeCls}" data-journey-floor="${f.floor_id}">${CP.escapeHtml(f.label)}</button>`;
+      if (idx < floors.length - 1) {
+        const nextF = floors[idx + 1];
+        const seg = (route.segments || []).find(
+          (s) => s.from_floor_id === f.floor_id && s.to_floor_id === nextF.floor_id
+        );
+        const via = seg && seg.edge_type === "lift" ? "↕ Elevator" : "↕ Stairs";
+        html += `<span class="journey-connector">→ ${via} →</span>`;
+      }
+    });
+    strip.innerHTML = html;
+    strip.style.display = "flex";
+    strip.querySelectorAll("[data-journey-floor]").forEach((btn) => {
+      btn.addEventListener("click", () => loadFloorMap(Number(btn.dataset.journeyFloor)));
+    });
   }
 
   function updateFlowStrip() {
@@ -646,15 +718,11 @@
         : [`${b.floor_count || 0} floor(s)`]
       ).map((fl) => `<span class="floor-chip">${CP.escapeHtml(fl)}</span>`).join("");
       const selectedCls = b.id === selectedId ? " selected" : "";
-      const sampleTag = b.is_demo ? `<span class="badge badge-amber" style="font-size:0.65rem;padding:2px 7px;">Sample</span>` : "";
       return `
         <button type="button" class="indoor-picker-item${selectedCls}" data-pick-bldg="${b.id}" role="option" aria-selected="${b.id === selectedId}">
           <div class="indoor-picker-top">
             <strong style="font-size:0.95rem;">${CP.escapeHtml(b.name)}</strong>
-            <span class="flex gap-1 items-center">
-              ${sampleTag}
-              <span class="badge badge-navy" style="font-size:0.65rem;padding:2px 7px;">${CP.escapeHtml(b.category || "Building")}</span>
-            </span>
+            <span class="badge badge-navy" style="font-size:0.65rem;padding:2px 7px;">${CP.escapeHtml(b.category || "Building")}</span>
           </div>
           ${addr ? `<div class="text-xs text-muted" style="margin-top:3px;">${CP.escapeHtml(addr)}</div>` : ""}
           <div class="indoor-picker-meta">
@@ -676,6 +744,29 @@
   }
 
   function renderDestinationFilters() {
+    const floorFilterEl = els["indoor-dest-floor-filters"];
+    if (floorFilterEl) {
+      if (!state.floors.length) {
+        floorFilterEl.innerHTML = "";
+      } else {
+        const floorBtns = [{ key: "all", label: "All Floors" }].concat(
+          state.floors.map((f) => ({ key: String(f.id), label: f.label }))
+        );
+        floorFilterEl.innerHTML = floorBtns.map((fb) => `
+          <button type="button" class="dest-chip${state.destFloorFilter === fb.key ? " active" : ""}" data-dest-floor-filter="${CP.escapeHtml(fb.key)}">
+            ${CP.escapeHtml(fb.label)}
+          </button>
+        `).join("");
+        floorFilterEl.querySelectorAll("[data-dest-floor-filter]").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            state.destFloorFilter = btn.dataset.destFloorFilter;
+            renderDestinationFilters();
+            renderDestinationPicker();
+          });
+        });
+      }
+    }
+
     const filterEl = els["indoor-dest-filters"];
     if (!filterEl) return;
     if (!state.rooms.length) {
@@ -683,7 +774,7 @@
       return;
     }
     const cats = [...new Set(state.rooms.map((r) => String(r.room_type || "room").toLowerCase()))].sort();
-    const buttons = [{ key: "all", label: "All" }].concat(
+    const buttons = [{ key: "all", label: "All Categories" }].concat(
       cats.map((c) => ({ key: c, label: formatRoomCategory(c) }))
     );
     filterEl.innerHTML = buttons.map((c) => `
@@ -714,10 +805,12 @@
 
     const q = (state.destSearchQuery || "").trim().toLowerCase();
     const cat = state.destCategoryFilter || "all";
+    const floorFilter = state.destFloorFilter || "all";
     const startNodeId = Number(els["nav-start"].value || 0);
     const endNodeId = Number(els["nav-end"].value || 0);
 
     const filtered = state.rooms.filter((r) => {
+      if (floorFilter !== "all" && String(r.floor_id) !== floorFilter) return false;
       if (cat !== "all" && String(r.room_type || "room").toLowerCase() !== cat) return false;
       if (!q) return true;
       return [r.name, r.code, r.room_type, r.floor_label, r.keywords, r.description]
@@ -778,33 +871,101 @@
     }
   }
 
-  function checkIndoorPositioningAvailability() {
-    if (els["btn-start-opt-detect"]) els["btn-start-opt-detect"].classList.add("active");
-    if (els["btn-start-opt-qr"]) els["btn-start-opt-qr"].classList.remove("active");
+  async function checkIndoorPositioningAvailability(opts = {}) {
+    const silent = Boolean(opts.silent);
+    if (!silent) {
+      if (els["btn-start-opt-detect"]) els["btn-start-opt-detect"].classList.add("active");
+      if (els["btn-start-opt-qr"]) els["btn-start-opt-qr"].classList.remove("active");
+    }
     const statusBox = els["indoor-detect-status"];
-    if (!statusBox) return;
+    if (!silent && statusBox) {
+      statusBox.className = "alert alert-info text-xs mt-3";
+      statusBox.style.display = "flex";
+      statusBox.textContent = "Checking building GPS radius and indoor positioning (BLE / Wi-Fi)…";
+    }
 
-    const hasBleApi = typeof navigator !== "undefined" && "bluetooth" in navigator;
-    const isSecure = typeof window !== "undefined" && (window.isSecureContext || location.hostname === "localhost" || location.hostname === "127.0.0.1");
-    const bleNote = hasBleApi && isSecure
-      ? "Web Bluetooth is supported by this browser, but this building does not yet have mapped BLE beacon UUIDs registered in the database."
-      : "BLE indoor positioning is unavailable in this browser or context (requires HTTPS and Web Bluetooth support).";
+    // Attempt a quick GPS check ONLY to identify which registered building the user is inside
+    let coords = null;
+    if (navigator.geolocation) {
+      coords = await new Promise((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+          }),
+          () => resolve(null),
+          { enableHighAccuracy: true, timeout: silent ? 5000 : 8000, maximumAge: 10000 }
+        );
+      });
+    }
 
-    statusBox.className = "alert alert-warn text-xs mt-3";
-    statusBox.style.display = "flex";
-    statusBox.innerHTML =
-      `<div><strong>Exact Indoor Positioning Unavailable</strong></div>` +
-      `<div style="margin-top:4px;">${CP.escapeHtml(bleNote)} Standard web browsers also cannot scan Wi-Fi signal strengths (RSSI) for indoor triangulation. Outdoor GPS is intentionally <strong>not</strong> used to guess your indoor floor or room.</div>` +
-      `<div class="flex flex-wrap gap-2 mt-2">` +
-      `<button type="button" class="btn btn-primary btn-sm" id="fallback-scan-qr-btn">Scan QR Code Instead</button>` +
-      `<button type="button" class="btn btn-outline btn-sm" id="fallback-manual-start-btn">Select Manually</button>` +
-      `</div>`;
-    const scanBtn = document.getElementById("fallback-scan-qr-btn");
-    const manBtn = document.getElementById("fallback-manual-start-btn");
-    if (scanBtn) scanBtn.addEventListener("click", focusQrScanner);
-    if (manBtn) manBtn.addEventListener("click", () => {
-      if (els["nav-start"]) els["nav-start"].focus();
-    });
+    const currentBid = Number(els["nav-building"] && els["nav-building"].value || 0) || null;
+    const payload = {
+      building_id: currentBid,
+      ...(coords || {}),
+    };
+
+    const res = await CP.apiFetch("/api/locations/indoor-detect", { method: "POST", body: payload });
+    if (!res.ok) {
+      if (!silent && statusBox) {
+        statusBox.className = "alert alert-warn text-xs mt-3";
+        statusBox.style.display = "flex";
+        statusBox.textContent = "Could not check indoor positioning right now. Scan a QR code or select manually.";
+      }
+      return;
+    }
+
+    const d = res.data || {};
+    // If real BLE beacon matched an exact indoor node
+    if (d.indoor_identified && d.node_id && d.building_id) {
+      els["nav-building"].value = String(d.building_id);
+      await onBuildingChange({ startNodeId: d.node_id, floorId: d.floor_id });
+      setSourceBadge("BLE Beacon Detected");
+      if (map && map.focusOnNode) map.focusOnNode(d.node_id, 1.32);
+      if (statusBox) {
+        statusBox.className = "alert alert-info text-xs mt-3";
+        statusBox.style.display = "flex";
+        statusBox.textContent = d.message;
+      }
+      CP.toast(d.message);
+      return;
+    }
+
+    // If GPS matched a registered building's campus radius, auto-select the BUILDING only (never fake floor/room!)
+    if (!currentBid && d.matched_building && d.matched_building.building_id) {
+      const mb = d.matched_building;
+      els["nav-building"].value = String(mb.building_id);
+      await onBuildingChange();
+      updateCurrentIndoorSummary(`Inside ${mb.name} — scan a QR code for your floor & room`);
+    }
+
+    if (silent && !d.matched_building) return;
+
+    if (statusBox) {
+      const hasBleApi = typeof navigator !== "undefined" && "bluetooth" in navigator;
+      const bleNote = d.has_ble_beacons_configured
+        ? `${d.ble_beacon_count} BLE beacon(s) are registered for this building.`
+        : (hasBleApi
+          ? "No BLE beacon UUIDs are registered for this building yet."
+          : "Web Bluetooth BLE positioning is unavailable in this browser.");
+      statusBox.className = "alert alert-warn text-xs mt-3";
+      statusBox.style.display = "flex";
+      statusBox.innerHTML =
+        `<div><strong>Exact Floor &amp; Room Not Auto-Detected</strong></div>` +
+        `<div style="margin-top:4px;">${CP.escapeHtml(d.message || "")} ${CP.escapeHtml(bleNote)} Standard browsers cannot read Wi-Fi signal strengths (RSSI), and outdoor GPS is never used to guess your exact indoor floor or room.</div>` +
+        `<div class="flex flex-wrap gap-2 mt-2">` +
+        `<button type="button" class="btn btn-primary btn-sm" id="fallback-scan-qr-btn">Scan QR Code Instead</button>` +
+        `<button type="button" class="btn btn-outline btn-sm" id="fallback-manual-start-btn">Select Manually</button>` +
+        `</div>`;
+      const scanBtn = document.getElementById("fallback-scan-qr-btn");
+      const manBtn = document.getElementById("fallback-manual-start-btn");
+      if (scanBtn) scanBtn.addEventListener("click", focusQrScanner);
+      if (manBtn) manBtn.addEventListener("click", () => {
+        if (els["indoor-manual-fallback"]) els["indoor-manual-fallback"].open = true;
+        if (els["nav-start"]) els["nav-start"].focus();
+      });
+    }
   }
 
   function setNavStatus(status) {
@@ -840,12 +1001,12 @@
       els["nav-building-meta"].style.display = "none";
       els["nav-building-meta"].textContent = "";
     }
-    if (els["indoor-start-card"]) els["indoor-start-card"].style.display = "none";
     if (els["indoor-detect-status"]) els["indoor-detect-status"].style.display = "none";
     if (els["room-inspector"]) els["room-inspector"].style.display = "none";
     if (els["route-options"]) els["route-options"].style.display = "none";
     if (els["steps-card"]) els["steps-card"].style.display = "none";
     if (els["guidance-box"]) els["guidance-box"].style.display = "none";
+    if (els["journey-overview-strip"]) els["journey-overview-strip"].style.display = "none";
     setSourceBadge("Indoor Location Unavailable");
     if (els["camera-detected-landmark"]) {
       els["camera-detected-landmark"].innerHTML = `<strong>Current Building &amp; Floor:</strong> Your location has not been identified yet.`;
@@ -857,25 +1018,25 @@
     renderBuildingPicker();
     renderDestinationFilters();
     renderDestinationPicker();
+    updateCurrentIndoorSummary();
     updateFlowStrip();
-    map.clear("Select a building and floor to view the map.");
+    map.clear("Scan a QR code or select a building to view the floor map.");
   }
 
   async function loadBuildings() {
     // Always clear any stale position left over from previous sessions so nothing old reappears!
     CP.clearLastPosition();
 
-    // Load all active registered buildings from Supabase so Indoor Navigation is immediately usable.
-    // Sample buildings (if any) are explicitly labeled with a Sample badge.
-    const res = await CP.apiFetch("/api/buildings?include_demo=1");
+    // Load ONLY genuine administrator-registered buildings (excludes demo/sample rows).
+    const res = await CP.apiFetch("/api/buildings?include_demo=0");
     if (!res.ok) return;
     state.buildings = res.data.buildings || [];
 
-    const emptyLabel = state.buildings.length ? "Select a building" : "Select a building (none registered yet)";
+    const emptyLabel = state.buildings.length ? "Select a building" : "No registered indoor buildings yet";
     els["nav-building"].innerHTML =
       `<option value="">${emptyLabel}</option>` +
       state.buildings.map(
-        (b) => `<option value="${b.id}">${CP.escapeHtml(b.name)}${b.is_demo ? " (Sample)" : ""}</option>`
+        (b) => `<option value="${b.id}">${CP.escapeHtml(b.name)}</option>`
       ).join("");
     renderBuildingPicker();
 
@@ -894,9 +1055,10 @@
       return;
     }
 
-    // Default: completely clean empty state! Nothing preselected!
+    // Default: clean empty state, then quietly check if GPS puts user inside a registered building!
     els["nav-building"].value = "";
     showEmptyIndoorState();
+    checkIndoorPositioningAvailability({ silent: true });
   }
 
   function updateBuildingMeta(bid) {
@@ -935,9 +1097,9 @@
     if (opts.endNodeId) els["nav-end"].value = String(opts.endNodeId);
 
     state.destCategoryFilter = "all";
+    state.destFloorFilter = "all";
     state.destSearchQuery = "";
     if (els["indoor-dest-search"]) els["indoor-dest-search"].value = "";
-    if (els["indoor-start-card"]) els["indoor-start-card"].style.display = "block";
     if (els["indoor-detect-status"]) els["indoor-detect-status"].style.display = "none";
 
     state.currentFloorId = null;
@@ -947,6 +1109,8 @@
     renderDestinationFilters();
     renderDestinationPicker();
     renderFloorTabs();
+    renderJourneyOverview();
+    updateCurrentIndoorSummary();
     updateFlowStrip();
 
     if (opts.floorId) {
@@ -955,6 +1119,9 @@
       await loadFloorMap(state.floors[0].id);
     } else {
       map.clear("No floors configured for this building yet.");
+    }
+    if (state.currentNodeId && map && map.focusOnNode) {
+      map.focusOnNode(state.currentNodeId, 1.25);
     }
 
     if (opts.autoCalculate && els["nav-start"].value && els["nav-end"].value) {
@@ -986,6 +1153,8 @@
     const res = await CP.apiFetch(`/api/floors/${floorId}/map`);
     if (!res.ok) return;
     map.setFloorData(res.data);
+    renderJourneyOverview();
+    updateCurrentIndoorSummary();
     syncMapMarkers();
   }
 
@@ -1115,11 +1284,13 @@
 
     const firstFloorId = route.floors_visited[0].floor_id;
     renderFloorTabs();
+    renderJourneyOverview();
     if (state.currentFloorId !== firstFloorId) {
       await loadFloorMap(firstFloorId);
     } else {
       syncMapMarkers();
     }
+    updateCurrentIndoorSummary();
 
     renderStepsList();
     renderGuidanceStep(false);
@@ -1784,8 +1955,10 @@
       await loadFloorMap(lm.floor_id);
       if (savedEnd) els["nav-end"].value = savedEnd;
       renderDestinationPicker();
+      updateCurrentIndoorSummary();
       updateFlowStrip();
     }
+    if (map && map.focusOnNode) map.focusOnNode(lm.node_id, 1.3);
 
     if (deviated) {
       const doGuideBack = async () => {
@@ -1834,10 +2007,12 @@
       }
       CP.toast(`Route deviation detected at ${lm.name}.`, "warn");
     } else {
-      CP.toast(`Indoor location confirmed: ${lm.name} (${lm.building_name}, ${lm.floor_label}).`);
       if (hadActiveRoute) {
+        CP.toast(`Position updated to ${lm.name} (${lm.floor_label}). Remaining route updated.`);
         await calculateRoute();
+        speak(`Position updated to ${lm.name} on ${lm.floor_label}. Remaining route updated.`, { force: true });
       } else {
+        CP.toast(`Indoor location confirmed: ${lm.name} (${lm.building_name}, ${lm.floor_label}).`);
         speak(`Location verified: ${lm.name} on ${lm.floor_label}, ${lm.building_name}.`, { force: true });
       }
     }
@@ -1944,7 +2119,7 @@
       els["btn-start-opt-qr"].addEventListener("click", focusQrScanner);
     }
     if (els["btn-start-opt-detect"]) {
-      els["btn-start-opt-detect"].addEventListener("click", checkIndoorPositioningAvailability);
+      els["btn-start-opt-detect"].addEventListener("click", () => checkIndoorPositioningAvailability({ silent: false }));
     }
     if (els["indoor-dest-search"]) {
       els["indoor-dest-search"].addEventListener("input", (e) => {
@@ -1961,6 +2136,7 @@
       if (els["nav-start"].value) {
         setSourceBadge("Manually Selected");
         state.currentNodeId = Number(els["nav-start"].value);
+        if (map && map.focusOnNode) map.focusOnNode(state.currentNodeId, 1.25);
       } else {
         setSourceBadge("Indoor Location Unavailable");
         state.currentNodeId = null;

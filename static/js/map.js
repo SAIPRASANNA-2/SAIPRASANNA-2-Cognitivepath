@@ -239,7 +239,7 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
       }
     });
 
-    // 3. Active Route Segments on current floor
+    // 3. Active Route Segments on current floor (with directional arrows)
     const floorSegs = routeSegments.filter((s) => s.from_floor_id === currentFloorId && s.to_floor_id === currentFloorId);
     floorSegs.forEach((s) => {
       layer.appendChild(el("line", {
@@ -251,6 +251,22 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
         stroke: "#FF4D9A", "stroke-width": 4.8, "stroke-linecap": "round",
         class: "route-path-anim",
       }));
+      // Draw a crisp midpoint chevron arrow showing travel direction
+      const dx = Number(s.x2) - Number(s.x1);
+      const dy = Number(s.y2) - Number(s.y1);
+      const len = Math.hypot(dx, dy);
+      if (len >= 48) {
+        const mx = (Number(s.x1) + Number(s.x2)) / 2;
+        const my = (Number(s.y1) + Number(s.y2)) / 2;
+        const angle = (Math.atan2(dy, dx) * 180) / Math.PI;
+        layer.appendChild(el("path", {
+          d: "M -6 -5 L 5 0 L -6 5 Z",
+          fill: "#FFFFFF",
+          stroke: "#D52B75",
+          "stroke-width": 1.2,
+          transform: `translate(${mx}, ${my}) rotate(${angle})`,
+        }));
+      }
     });
 
     // Floor transition indicator badge on cross-floor route segment
@@ -299,8 +315,20 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
 
     if (currentNodeId && nodeIndex[currentNodeId]) {
       const cn = nodeIndex[currentNodeId];
-      layer.appendChild(el("circle", { cx: cn.svg_x, cy: cn.svg_y, r: 16, fill: "#D52B75", opacity: 0.35, class: "pulse-ring" }));
-      layer.appendChild(el("circle", { cx: cn.svg_x, cy: cn.svg_y, r: 7.5, fill: "#FFFFFF", stroke: "#D52B75", "stroke-width": 3 }));
+      const labelText = "YOU ARE HERE";
+      const pillW = 92;
+      const pillX = Math.max(8, Math.min(viewW - pillW - 8, Number(cn.svg_x) - pillW / 2));
+      const pillY = Number(cn.svg_y) > 64 ? Number(cn.svg_y) - 42 : Number(cn.svg_y) + 20;
+      layer.appendChild(el("circle", { cx: cn.svg_x, cy: cn.svg_y, r: 19, fill: "#D52B75", opacity: 0.34, class: "pulse-ring" }));
+      layer.appendChild(el("circle", { cx: cn.svg_x, cy: cn.svg_y, r: 9.5, fill: "#FFFFFF", stroke: "#D52B75", "stroke-width": 3.5 }));
+      layer.appendChild(el("rect", {
+        x: pillX, y: pillY, width: pillW, height: 20, rx: 10,
+        fill: "#D52B75", stroke: "#FFFFFF", "stroke-width": 1.4,
+      }));
+      layer.appendChild(el("text", {
+        x: pillX + pillW / 2, y: pillY + 13.5, "text-anchor": "middle",
+        "font-size": 9, "font-weight": 800, fill: "#FFFFFF", "letter-spacing": "0.04em",
+      }, labelText));
     }
 
     // Floor label watermark
@@ -360,6 +388,16 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
     zoomIn() { setZoom(zoom * 1.2); },
     zoomOut() { setZoom(zoom / 1.2); },
     resetView,
+    focusOnNode(nodeId, targetZoom = 1.28) {
+      if (!payload || !payload.nodes) return;
+      const target = payload.nodes.find((n) => n.id === Number(nodeId));
+      if (!target) return;
+      const z = Math.max(1.0, Math.min(2.0, targetZoom));
+      zoom = z;
+      panX = viewW / 2 - Number(target.svg_x) * z;
+      panY = viewH / 2 - Number(target.svg_y) * z;
+      applyTransform();
+    },
     render,
   };
 };

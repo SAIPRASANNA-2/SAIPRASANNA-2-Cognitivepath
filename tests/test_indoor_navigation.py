@@ -243,6 +243,187 @@ class IndoorNavigationTests(unittest.TestCase):
             self.assertEqual(hit["landmark"]["qr_code_value"], fake_lm["qr_code_value"])
             self.assertEqual(hit["landmark"]["node_id"], 4)
 
+    def test_starting_from_third_floor_and_second_floor_same_and_cross_floor(self):
+        with patch.object(route_service, "get_building_graph", side_effect=self._mock_graph), \
+             patch.object(route_service, "get_setting", return_value="1.0"):
+            # Start on Third Floor (Neurology / Room 305 equivalent) -> Fourth Floor (ICU)
+            cross = route_service.calculate_routes(
+                999, self.fn[3]["west"]["id"], self.fn[4]["west"]["id"], accessible_only=True
+            )
+            self.assertTrue(cross["ok"])
+            pr = cross["primary_route"]
+            # Must start strictly at the detected 3rd-floor node — NEVER at Ground Floor Entrance/Reception!
+            self.assertEqual(pr["node_ids"][0], self.fn[3]["west"]["id"])
+            self.assertEqual([f["floor_number"] for f in pr["floors_visited"]], [3, 4])
+            instr_all = " | ".join(s["instruction"].lower() for s in pr["steps"])
+            self.assertIn("take the elevator up to fourth floor", instr_all)
+            self.assertIn("exit the elevator on fourth floor", instr_all)
+
+            # Same-floor navigation on Second Floor (Radiology -> Cardiology)
+            same = route_service.calculate_routes(
+                999, self.fn[2]["west"]["id"], self.fn[2]["east"]["id"], accessible_only=True
+            )
+            self.assertTrue(same["ok"])
+            self.assertFalse(same["primary_route"]["multi_floor"])
+            self.assertEqual([f["floor_number"] for f in same["primary_route"]["floors_visited"]], [2])
+            self.assertEqual(same["primary_route"]["node_ids"][0], self.fn[2]["west"]["id"])
+
+    def test_validate_building_graph_flags_out_of_bounds_node(self):
+        bad_nodes = [dict(n) for n in self.nodes]
+        bad_nodes[0]["svg_x"] = 1450.0  # Outside default 1000px floor width
+        fake_floors = [{"id": fnum + 10, "map_width": 1000.0, "map_height": 620.0} for fnum in range(5)]
+        with patch.object(route_service, "get_building_graph", return_value=(bad_nodes, self.edges)), \
+             patch("models.building.list_floors", return_value=fake_floors):
+            val = route_service.validate_building_graph(999)
+            self.assertFalse(val["healthy"])
+            self.assertEqual(len(val["out_of_bounds_nodes"]), 1)
+            self.assertTrue(any("outside" in w.lower() for w in val["warnings"]))
+
+    def test_indoor_detect_api_gps_and_ble_beacon_matching(self):
+        import json as _json
+        from app import create_app
+
+        test_app = create_app({"TESTING": True, "WTF_CSRF_ENABLED": False})
+        client = test_app.test_client()
+
+        fake_bldg = {"id": 42, "name": "City Care Hospital", "code": "CCH", "is_demo": 0}
+        fake_floors = [
+            {
+                "id": 101,
+                "floor_number": 3,
+                "label": "Third Floor",
+                "calibration_json": _json.dumps({
+                    "ble_beacons": [{"beacon_id": "aa:bb:cc:11:22:33", "node_id": 305, "label": "Room 305 Corridor"}]
+                }),
+            }
+        ]
+        fake_eval = {
+            "matched_building": {"building_id": 42, "name": "City Care Hospital", "distance_m": 12.0, "within_campus_radius": True},
+            "nearby_buildings": [],
+            "indoor_identified": False,
+        }
+
+        with patch("routes.locations.evaluate_outdoor_position", return_value=fake_eval) as mock_eval, \
+             patch("models.building.get_building", return_value=fake_bldg), \
+             patch("models.building.list_floors", return_value=fake_floors), \
+             patch("routes.locations.list_landmarks", return_value=[]):
+            # GPS-only MUST pass include_demo=False and return indoor_identified=False
+            r1 = client.post("/api/locations/indoor-detect", json={"latitude": 9.575, "longitude": 77.681, "accuracy": 18})
+            self.assertEqual(r1.status_code, 200)
+            mock_eval.assert_called_with(9.575, 77.681, 18.0, include_demo=False)
+            self.assertFalse(r1.get_json()["indoor_identified"])
+            self.assertEqual(r1.get_json()["building_id"], 42)
+
+            # Matching real BLE beacon MUST return indoor_identified=True with exact node_id=305
+            r2 = client.post("/api/locations/indoor-detect", json={
+                "building_id": 42,
+                "ble_beacons": [{"beacon_id": "AA:BB:CC:11:22:33", "rssi": -58}],
+            })
+            self.assertEqual(r2.status_code, 200)
+            d2 = r2.get_json()
+            self.assertTrue(d2["indoor_identified"])
+            self.assertEqual(d2["node_id"], 305)
+            self.assertEqual(d2["floor_label"], "Third Floor")
+
+            # Unknown BLE beacon MUST stay honestly indoor_identified=False
+            r3 = client.post("/api/locations/indoor-detect", json={
+                "building_id": 42,
+                "ble_beacons": [{"beacon_id": "ff:ff:ff:00:00:00", "rssi": -50}],
+            })
+            self.assertFalse(r3.get_json()["indoor_identified"])
+
+    def test_public_buildings_api_excludes_demo_by_default(self):
+        from app import create_app
+
+        test_app = create_app({"TESTING": True, "WTF_CSRF_ENABLED": False})
+        client = test_app.test_client()
+        with patch("routes.buildings.list_buildings", return_value=[]) as mock_lb, \
+             patch("routes.buildings.list_building_facets", return_value={}):
+            r = client.get("/api/buildings")
+            self.assertEqual(r.status_code, 200)
+            self.assertFalse(mock_lb.call_args.kwargs.get("include_demo"))
+
+    def test_outdoor_destination_search_falls_back_to_nominatim(self):
+        from services import geo_service
+
+        class _FakeResp:
+            def __init__(self, status, data):
+                self.status_code = status
+                self.ok = 200 <= status < 300
+                self._data = data
+            def json(self):
+                return self._data
+
+        def fake_get(url, **_kwargs):
+            if "photon" in url:
+                return _FakeResp(503, {})
+            if "nominatim" in url:
+                return _FakeResp(200, [{
+                    "osm_type": "way",
+                    "osm_id": 12345,
+                    "name": "Government Hospital",
+                    "display_name": "Government Hospital, Srivilliputhur, Tamil Nadu, India",
+                    "lat": "9.5123",
+                    "lon": "77.6345",
+                    "type": "hospital",
+                    "address": {"town": "Srivilliputhur", "state": "Tamil Nadu", "country": "India"},
+                }])
+            return _FakeResp(404, {})
+
+        class _EmptySb:
+            def table(self, _name): return self
+            def select(self, *_a): return self
+            def neq(self, *_a): return self
+            def eq(self, *_a): return self
+            def execute(self): return type("R", (), {"data": []})()
+
+        with patch.object(geo_service, "get_supabase_admin", return_value=_EmptySb()), \
+             patch.object(geo_service, "_get_cached", return_value=(None, None)), \
+             patch.object(geo_service, "_set_cached", return_value=None), \
+             patch.object(geo_service, "_polite_wait", return_value=None), \
+             patch.object(geo_service, "_external_enabled", return_value=True), \
+             patch.object(geo_service.google_maps_service, "is_places_configured", return_value=False), \
+             patch.object(geo_service, "_search_wikidata_buildings", return_value=([], "ok", "")), \
+             patch.object(geo_service.requests, "get", side_effect=fake_get):
+            res = geo_service.search_destinations_near("Government Hospital", lat=9.51, lon=77.63)
+            self.assertTrue(res["ok"])
+            self.assertTrue(any(it["name"] == "Government Hospital" and it["source"] == "OpenStreetMap Nominatim" for it in res["results"]))
+
+    def test_outdoor_route_returns_osrm_alternatives(self):
+        from services import geo_service
+
+        fake_osrm = {
+            "routes": [
+                {
+                    "distance": 1200.0,
+                    "duration": 240.0,
+                    "geometry": {"coordinates": [[77.63, 9.51], [77.64, 9.52]]},
+                    "legs": [{"steps": [{"distance": 1200.0, "duration": 240.0, "name": "Main Rd", "maneuver": {"type": "depart", "modifier": "north", "location": [77.63, 9.51]}}]}],
+                },
+                {
+                    "distance": 1450.0,
+                    "duration": 290.0,
+                    "geometry": {"coordinates": [[77.63, 9.51], [77.635, 9.522], [77.64, 9.52]]},
+                    "legs": [{"steps": [{"distance": 1450.0, "duration": 290.0, "name": "Bypass Rd", "maneuver": {"type": "depart", "modifier": "east", "location": [77.63, 9.51]}}]}],
+                },
+            ]
+        }
+
+        class _OkResp:
+            ok = True
+            status_code = 200
+            def json(self):
+                return fake_osrm
+
+        with patch.object(geo_service, "_external_enabled", return_value=True), \
+             patch.object(geo_service.google_maps_service, "is_routes_configured", return_value=False), \
+             patch.object(geo_service.requests, "get", return_value=_OkResp()):
+            rt = geo_service.calculate_outdoor_route(9.51, 77.63, 9.52, 77.64, dest_name="Hospital", mode="driving")
+            self.assertTrue(rt["ok"])
+            self.assertEqual(rt["distance_m"], 1200.0)
+            self.assertEqual(len(rt["alternatives"]), 1)
+            self.assertEqual(rt["alternatives"][0]["distance_m"], 1450.0)
+
 
 if __name__ == "__main__":
     unittest.main()
