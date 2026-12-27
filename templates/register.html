@@ -11,6 +11,7 @@
     <div id="register-error" class="alert alert-error" style="display:none;" role="alert"></div>
 
     <form id="register-form" novalidate>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}" />
       <div class="form-group">
         <label class="form-label" for="full_name">Full Name</label>
         <input class="form-control" type="text" id="full_name" name="full_name" placeholder="e.g. Ananya Rao" required autocomplete="name" />

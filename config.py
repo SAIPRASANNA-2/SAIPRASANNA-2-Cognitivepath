@@ -28,6 +28,7 @@ _load_dotenv_if_present()
 
 
 class Config:
+    ON_VERCEL = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
     HAS_ENV_SECRET_KEY = bool(os.environ.get("COGNITIVEPATH_SECRET_KEY"))
     SECRET_KEY = os.environ.get("COGNITIVEPATH_SECRET_KEY") or secrets.token_hex(32)
     DATABASE_URL = os.environ.get("DATABASE_URL", "").strip()
@@ -42,7 +43,9 @@ class Config:
     ALLOWED_IMAGE_EXTENSIONS = {"png", "jpg", "jpeg", "webp"}
     SESSION_COOKIE_HTTPONLY = True
     SESSION_COOKIE_SAMESITE = "Lax"
-    SESSION_COOKIE_SECURE = os.environ.get("COGNITIVEPATH_SECURE_COOKIES", "0") == "1"
+    SESSION_COOKIE_SECURE = (
+        os.environ.get("COGNITIVEPATH_SECURE_COOKIES", "1" if ON_VERCEL else "0") == "1"
+    )
     PERMANENT_SESSION_LIFETIME = 60 * 60 * 24 * 7  # 7 days
     DEFAULT_CONFIDENCE_THRESHOLD = 0.65
     DEFAULT_WALKING_SPEED_MPS = 1.2

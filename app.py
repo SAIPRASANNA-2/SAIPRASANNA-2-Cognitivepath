@@ -2,6 +2,7 @@ import os
 from pathlib import Path
 
 from flask import Blueprint, Flask, jsonify, redirect, render_template, request, send_from_directory, session, url_for
+from werkzeug.middleware.proxy_fix import ProxyFix
 
 from config import Config
 from database.database import close_db, init_db
@@ -126,6 +127,10 @@ def create_app(test_config: dict | None = None) -> Flask:
     if test_config:
         app.config.update(test_config)
 
+    # Trust reverse proxy headers (X-Forwarded-Proto/For/Host) on Vercel / Nginx HTTPS
+    if not app.config.get("TESTING"):
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
+
     # Ensure writable local directories exist only in local non-serverless mode
     explicit_sqlite_test = bool(test_config and "DATABASE_PATH" in test_config and not test_config.get("DATABASE_URL"))
     effective_db_url = "" if explicit_sqlite_test else (app.config.get("DATABASE_URL") or "").strip()
@@ -146,7 +151,13 @@ def create_app(test_config: dict | None = None) -> Flask:
             pass
 
     if not app.config.get("TESTING") and not app.config.get("HAS_ENV_SECRET_KEY"):
-        if os.environ.get("FLASK_DEBUG", "0") != "1":
+        if on_vercel:
+            app.logger.error(
+                "CRITICAL: COGNITIVEPATH_SECRET_KEY is missing on Vercel! "
+                "Each serverless instance will generate a different key, breaking CSRF tokens and sessions. "
+                "Set COGNITIVEPATH_SECRET_KEY in Vercel Project Settings -> Environment Variables."
+            )
+        elif os.environ.get("FLASK_DEBUG", "0") != "1":
             app.logger.warning(
                 "COGNITIVEPATH_SECRET_KEY is not set; using an ephemeral key. "
                 "Set COGNITIVEPATH_SECRET_KEY in production so sessions persist across restarts and workers."
@@ -203,6 +214,9 @@ def create_app(test_config: dict | None = None) -> Flask:
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()")
+        # Prevent caching of auth/form HTML pages holding per-session CSRF tokens
+        if request.path in ("/login", "/register", "/dashboard", "/navigation", "/caregiver", "/history", "/admin") or request.path.startswith("/api/"):
+            response.headers["Cache-Control"] = "no-store, private"
         if app.config.get("SESSION_COOKIE_SECURE"):
             response.headers.setdefault(
                 "Strict-Transport-Security", "max-age=31536000; includeSubDomains"
