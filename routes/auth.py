@@ -2,7 +2,7 @@
 
 from flask import Blueprint, jsonify, request, session
 
-from models.user import find_user_by_id, upsert_profile
+from models.user import find_user_by_email, find_user_by_id, upsert_profile
 from routes.helpers import get_csrf_token, get_json_body, login_required, validate_email
 from services.supabase_client import get_supabase_client
 
@@ -56,6 +56,18 @@ def register():
     if password != confirm:
         return jsonify({"ok": False, "error": "Passwords do not match."}), 400
 
+    # Cleanly catch already-migrated or existing accounts before calling Supabase sign_up
+    try:
+        if find_user_by_email(email):
+            return jsonify(
+                {
+                    "ok": False,
+                    "error": "An account with that email already exists. Please sign in or use Forgot Password.",
+                }
+            ), 409
+    except Exception:
+        return jsonify({"ok": False, "error": "Unable to verify account status right now. Please retry."}), 503
+
     try:
         sb = get_supabase_client()
         resp = sb.auth.sign_up(
@@ -74,7 +86,29 @@ def register():
     if not auth_user:
         return jsonify({"ok": False, "error": "Account creation failed. Please retry."}), 400
 
-    profile = upsert_profile(str(auth_user.id), full_name, email, role="user")
+    # Supabase returns an obfuscated user with empty identities when email confirmation is on
+    identities = getattr(auth_user, "identities", None)
+    if identities is not None and len(identities) == 0:
+        return jsonify(
+            {
+                "ok": False,
+                "error": "An account with that email already exists. Please sign in or use Forgot Password.",
+            }
+        ), 409
+
+    try:
+        profile = upsert_profile(str(auth_user.id), full_name, email, role="user")
+    except Exception as exc:
+        msg = str(exc or "").lower()
+        code = str(getattr(exc, "code", "") or "")
+        if code in ("23505", "23503") or "duplicate key" in msg or "already exists" in msg:
+            return jsonify(
+                {
+                    "ok": False,
+                    "error": "An account with that email already exists. Please sign in or use Forgot Password.",
+                }
+            ), 409
+        return jsonify({"ok": False, "error": "Unable to finish account setup right now. Please retry."}), 500
     auth_session = getattr(resp, "session", None)
     if auth_session is None:
         return jsonify(
