@@ -1,85 +1,126 @@
-from database.database import get_db
+"""Supabase navigation graph, floor map payload, and admin settings access layer."""
+
+from services.supabase_client import get_supabase_admin
 
 
 def get_building_graph(building_id: int):
-    db = get_db()
-    nodes = db.execute(
-        """
-        SELECT n.*, f.floor_number, f.label AS floor_label, f.building_id
-        FROM navigation_nodes n
-        JOIN floors f ON f.id = n.floor_id
-        WHERE f.building_id = ?
-        ORDER BY f.floor_number ASC, n.id ASC
-        """,
-        (building_id,),
-    ).fetchall()
-
-    edges = db.execute(
-        """
-        SELECT e.*,
-               nf.label AS from_label, nf.floor_id AS from_floor_id, ff.floor_number AS from_floor_number,
-               nt.label AS to_label, nt.floor_id AS to_floor_id, ft.floor_number AS to_floor_number
-        FROM navigation_edges e
-        JOIN navigation_nodes nf ON nf.id = e.from_node_id
-        JOIN floors ff ON ff.id = nf.floor_id
-        JOIN navigation_nodes nt ON nt.id = e.to_node_id
-        JOIN floors ft ON ft.id = nt.floor_id
-        WHERE ff.building_id = ? AND ft.building_id = ?
-        ORDER BY e.id ASC
-        """,
-        (building_id, building_id),
-    ).fetchall()
-
-    return [dict(n) for n in nodes], [dict(e) for e in edges]
+    sb = get_supabase_admin()
+    res = sb.rpc("get_building_graph", {"p_building_id": int(building_id)}).execute()
+    data = res.data or {}
+    if isinstance(data, list):
+        data = data[0] if data else {}
+    return list(data.get("nodes") or []), list(data.get("edges") or [])
 
 
 def get_floor_map_payload(floor_id: int):
-    db = get_db()
-    floor = db.execute(
-        """
-        SELECT f.*, b.name AS building_name, b.code AS building_code, b.is_demo AS building_is_demo
-        FROM floors f
-        JOIN buildings b ON b.id = f.building_id
-        WHERE f.id = ?
-        """,
-        (floor_id,),
-    ).fetchone()
-    if not floor:
+    sb = get_supabase_admin()
+    fid = int(floor_id)
+    f_res = (
+        sb.table("floors")
+        .select("*, buildings(name, code, is_demo)")
+        .eq("id", fid)
+        .limit(1)
+        .execute()
+    )
+    if not f_res.data:
         return None
 
-    rooms = db.execute(
-        "SELECT * FROM rooms WHERE floor_id = ? ORDER BY name ASC", (floor_id,)
-    ).fetchall()
-    landmarks = db.execute(
-        "SELECT * FROM landmarks WHERE floor_id = ? ORDER BY name ASC", (floor_id,)
-    ).fetchall()
-    nodes = db.execute(
-        "SELECT * FROM navigation_nodes WHERE floor_id = ? ORDER BY id ASC", (floor_id,)
-    ).fetchall()
-    edges = db.execute(
-        """
-        SELECT e.*,
-               nf.svg_x AS x1, nf.svg_y AS y1, nf.floor_id AS from_floor_id,
-               nt.svg_x AS x2, nt.svg_y AS y2, nt.floor_id AS to_floor_id
-        FROM navigation_edges e
-        JOIN navigation_nodes nf ON nf.id = e.from_node_id
-        JOIN navigation_nodes nt ON nt.id = e.to_node_id
-        WHERE nf.floor_id = ? OR nt.floor_id = ?
-        ORDER BY e.id ASC
-        """,
-        (floor_id, floor_id),
-    ).fetchall()
+    floor_raw = dict(f_res.data[0])
+    bldg = floor_raw.pop("buildings", None) or {}
+    floor_raw["building_name"] = bldg.get("name") or ""
+    floor_raw["building_code"] = bldg.get("code") or ""
+    floor_raw["building_is_demo"] = bldg.get("is_demo", 0)
+
+    rooms = (
+        sb.table("rooms")
+        .select("*")
+        .eq("floor_id", fid)
+        .order("name")
+        .execute()
+        .data
+        or []
+    )
+    landmarks = (
+        sb.table("landmarks")
+        .select("*")
+        .eq("floor_id", fid)
+        .order("name")
+        .execute()
+        .data
+        or []
+    )
+    nodes = (
+        sb.table("navigation_nodes")
+        .select("*")
+        .eq("floor_id", fid)
+        .order("id")
+        .execute()
+        .data
+        or []
+    )
+
+    node_ids = [n["id"] for n in nodes]
+    edges_out = []
+    if node_ids:
+        id_csv = ",".join(str(nid) for nid in node_ids)
+        e_res = (
+            sb.table("navigation_edges")
+            .select("*")
+            .or_(f"from_node_id.in.({id_csv}),to_node_id.in.({id_csv})")
+            .order("id")
+            .execute()
+            .data
+            or []
+        )
+        # Fetch coordinates for all endpoint nodes (handles cross-floor edges cleanly)
+        needed_ids = sorted(
+            {e["from_node_id"] for e in e_res} | {e["to_node_id"] for e in e_res}
+        )
+        node_map = {n["id"]: n for n in nodes}
+        missing_ids = [nid for nid in needed_ids if nid not in node_map]
+        if missing_ids:
+            extra_nodes = (
+                sb.table("navigation_nodes")
+                .select("id, svg_x, svg_y, floor_id")
+                .in_("id", missing_ids)
+                .execute()
+                .data
+                or []
+            )
+            for en in extra_nodes:
+                node_map[en["id"]] = en
+
+        for e in e_res:
+            nf = node_map.get(e["from_node_id"], {})
+            nt = node_map.get(e["to_node_id"], {})
+            item = dict(e)
+            item["x1"] = nf.get("svg_x")
+            item["y1"] = nf.get("svg_y")
+            item["from_floor_id"] = nf.get("floor_id")
+            item["x2"] = nt.get("svg_x")
+            item["y2"] = nt.get("svg_y")
+            item["to_floor_id"] = nt.get("floor_id")
+            edges_out.append(item)
 
     return {
-        "floor": dict(floor),
+        "floor": floor_raw,
         "rooms": [dict(r) for r in rooms],
         "landmarks": [dict(l) for l in landmarks],
         "nodes": [dict(n) for n in nodes],
-        "edges": [dict(e) for e in edges],
+        "edges": edges_out,
     }
 
 
 def get_setting(key: str, default: str = "") -> str:
-    db = get_db()
-    row = db.execute("SELECT value FROM admin_settings WHERE key = ?", (key,)).fetchone()
-    return row["value"] if row else default
+    try:
+        sb = get_supabase_admin()
+        res = (
+            sb.table("admin_settings")
+            .select("value")
+            .eq("key", key)
+            .limit(1)
+            .execute()
+        )
+        return res.data[0]["value"] if res.data else default
+    except Exception:
+        return default

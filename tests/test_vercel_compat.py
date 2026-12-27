@@ -124,24 +124,26 @@ class VercelCompatTestCase(unittest.TestCase):
         conn.executescript(pg_schema)
         self.assertGreater(len(raw.log), 20)
 
-    def test_storage_service_vercel_blob_and_unconfigured_guard(self):
+    def test_storage_service_supabase_and_unconfigured_guard(self):
         from werkzeug.datastructures import FileStorage
 
         fake_png = FileStorage(stream=io.BytesIO(b"\x89PNG\r\n\x1a\nfake"), filename="floor.png", content_type="image/png")
-        with patch.dict(os.environ, {"VERCEL": "1", "BLOB_READ_WRITE_TOKEN": "", "SUPABASE_URL": ""}, clear=False):
+        with patch.dict(os.environ, {"VERCEL": "1", "SUPABASE_URL": "", "SUPABASE_SERVICE_ROLE_KEY": ""}, clear=False):
             self.assertEqual(get_storage_backend(), "unconfigured_serverless")
             url, err = store_uploaded_file(fake_png, "/nonexistent/readonly", {"png"}, "/static/maps", "maps")
             self.assertIsNone(url)
-            self.assertIn("cloud object storage", err.lower())
+            self.assertIn("supabase storage", err.lower())
 
-        fake_resp = MagicMock(status_code=200, content=b'{"url":"https://blob.example/maps/floor.png"}')
-        fake_resp.json.return_value = {"url": "https://blob.example/maps/floor.png"}
-        with patch.dict(os.environ, {"VERCEL": "1", "BLOB_READ_WRITE_TOKEN": "tok_test_only"}, clear=False):
-            with patch("services.storage_service.requests.put", return_value=fake_resp) as mock_put:
+        fake_sb = MagicMock()
+        fake_bucket = MagicMock()
+        fake_bucket.get_public_url.return_value = "https://example.supabase.co/storage/v1/object/public/cognitivepath-uploads/maps/floor.png"
+        fake_sb.storage.from_.return_value = fake_bucket
+        with patch.dict(os.environ, {"VERCEL": "1", "SUPABASE_URL": "https://example.supabase.co", "SUPABASE_SERVICE_ROLE_KEY": "svc-test"}, clear=False):
+            with patch("services.storage_service.get_supabase_admin", return_value=fake_sb):
                 url, err = store_uploaded_file(fake_png, "/nonexistent/readonly", {"png"}, "/static/maps", "maps")
                 self.assertIsNone(err)
-                self.assertEqual(url, "https://blob.example/maps/floor.png")
-                self.assertTrue(mock_put.called)
+                self.assertTrue(url.startswith("https://example.supabase.co/storage/v1/object/public/cognitivepath-uploads/maps/"))
+                self.assertTrue(fake_bucket.upload.called)
 
     def test_vercel_storage_local_fallback(self):
         from werkzeug.datastructures import FileStorage

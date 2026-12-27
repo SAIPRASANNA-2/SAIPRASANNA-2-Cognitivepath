@@ -1,53 +1,57 @@
+"""Navigation history, analytics, and saved routes API (Supabase)."""
+
+from datetime import datetime, timezone
+
 from flask import Blueprint, jsonify, request, session
 
-from database.database import get_db
 from routes.helpers import get_json_body, login_required
 from services.analytics_service import get_analytics_summary
+from services.supabase_client import get_supabase_admin
 
 history_bp = Blueprint("history", __name__, url_prefix="/api")
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 @history_bp.route("/history", methods=["GET"])
 @login_required
 def api_history():
-    db = get_db()
+    sb = get_supabase_admin()
     status_filter = request.args.get("status", "").strip()
-    clauses = ["s.user_id = ?"]
-    params = [session["user_id"]]
+    q = (
+        sb.table("navigation_sessions")
+        .select(
+            "id, building_id, start_node_id, end_node_id, start_label, end_label, "
+            "start_source, accessible_only, total_distance_m, estimated_time_s, status, "
+            "current_step_index, reroute_count, started_at, completed_at, buildings(name)"
+        )
+        .eq("user_id", str(session["user_id"]))
+    )
     if status_filter in ("active", "paused", "completed", "cancelled"):
-        clauses.append("s.status = ?")
-        params.append(status_filter)
-
-    rows = db.execute(
-        f"""
-        SELECT s.id, s.building_id, s.start_node_id, s.end_node_id,
-               s.start_label, s.end_label, s.start_source, s.accessible_only,
-               s.total_distance_m, s.estimated_time_s, s.status,
-               s.current_step_index, s.reroute_count, s.started_at, s.completed_at,
-               b.name AS building_name
-        FROM navigation_sessions s
-        JOIN buildings b ON b.id = s.building_id
-        WHERE {' AND '.join(clauses)}
-        ORDER BY s.started_at DESC, s.id DESC
-        LIMIT 100
-        """,
-        params,
-    ).fetchall()
-    return jsonify({"ok": True, "sessions": [dict(r) for r in rows]})
+        q = q.eq("status", status_filter)
+    res = q.order("started_at", desc=True).order("id", desc=True).limit(100).execute()
+    out = []
+    for raw in res.data or []:
+        d = dict(raw)
+        b = d.pop("buildings", None) or {}
+        d["building_name"] = b.get("name") or "" if isinstance(b, dict) else ""
+        out.append(d)
+    return jsonify({"ok": True, "sessions": out})
 
 
 @history_bp.route("/history/<int:session_id>", methods=["DELETE"])
 @login_required
 def api_delete_history(session_id: int):
-    db = get_db()
-    row = db.execute(
-        "SELECT id FROM navigation_sessions WHERE id = ? AND (user_id = ? OR ? = 'admin')",
-        (session_id, session["user_id"], session.get("user_role")),
-    ).fetchone()
-    if not row:
+    sb = get_supabase_admin()
+    q = sb.table("navigation_sessions").select("id, user_id").eq("id", int(session_id)).limit(1).execute()
+    if not q.data:
         return jsonify({"ok": False, "error": "Session not found."}), 404
-    db.execute("DELETE FROM navigation_sessions WHERE id = ?", (session_id,))
-    db.commit()
+    row = q.data[0]
+    if str(row["user_id"]) != str(session["user_id"]) and session.get("user_role") != "admin":
+        return jsonify({"ok": False, "error": "Session not found."}), 404
+    sb.table("navigation_sessions").delete().eq("id", int(session_id)).execute()
     return jsonify({"ok": True, "deleted": session_id})
 
 
@@ -58,25 +62,30 @@ def api_analytics():
     if scope == "global" and session.get("user_role") == "admin":
         data = get_analytics_summary(user_id=None)
     else:
-        data = get_analytics_summary(user_id=session["user_id"])
+        data = get_analytics_summary(user_id=str(session["user_id"]))
     return jsonify({"ok": True, "analytics": data})
 
 
 @history_bp.route("/saved-routes", methods=["GET"])
 @login_required
 def api_list_saved_routes():
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT sr.*, b.name AS building_name, b.code AS building_code
-        FROM saved_routes sr
-        JOIN buildings b ON b.id = sr.building_id
-        WHERE sr.user_id = ?
-        ORDER BY sr.created_at DESC, sr.id DESC
-        """,
-        (session["user_id"],),
-    ).fetchall()
-    return jsonify({"ok": True, "saved_routes": [dict(r) for r in rows]})
+    sb = get_supabase_admin()
+    res = (
+        sb.table("saved_routes")
+        .select("*, buildings(name, code)")
+        .eq("user_id", str(session["user_id"]))
+        .order("created_at", desc=True)
+        .order("id", desc=True)
+        .execute()
+    )
+    out = []
+    for raw in res.data or []:
+        d = dict(raw)
+        b = d.pop("buildings", None) or {}
+        d["building_name"] = b.get("name") or "" if isinstance(b, dict) else ""
+        d["building_code"] = b.get("code") or "" if isinstance(b, dict) else ""
+        out.append(d)
+    return jsonify({"ok": True, "saved_routes": out})
 
 
 @history_bp.route("/saved-routes", methods=["POST"])
@@ -92,48 +101,67 @@ def api_save_route():
     if start_node_id == end_node_id:
         return jsonify({"ok": False, "error": "Start and destination must be different."}), 400
 
-    db = get_db()
-    n_start = db.execute("SELECT label FROM navigation_nodes WHERE id = ?", (start_node_id,)).fetchone()
-    n_end = db.execute("SELECT label FROM navigation_nodes WHERE id = ?", (end_node_id,)).fetchone()
+    sb = get_supabase_admin()
+    n_start = sb.table("navigation_nodes").select("label").eq("id", start_node_id).limit(1).execute().data
+    n_end = sb.table("navigation_nodes").select("label").eq("id", end_node_id).limit(1).execute().data
     if not n_start or not n_end:
         return jsonify({"ok": False, "error": "Start or destination node does not exist."}), 404
 
-    start_label = (data.get("start_label") or n_start["label"]).strip()
-    end_label = (data.get("end_label") or n_end["label"]).strip()
+    start_label = (data.get("start_label") or n_start[0]["label"]).strip()
+    end_label = (data.get("end_label") or n_end[0]["label"]).strip()
     label = (data.get("label") or f"{start_label} → {end_label}").strip()
     acc = 1 if data.get("accessible_only") else 0
+    uid = str(session["user_id"])
 
-    existing = db.execute(
-        """
-        SELECT id FROM saved_routes
-        WHERE user_id = ? AND building_id = ? AND start_node_id = ? AND end_node_id = ? AND accessible_only = ?
-        """,
-        (session["user_id"], building_id, start_node_id, end_node_id, acc),
-    ).fetchone()
-    if existing:
-        return jsonify({"ok": True, "id": existing["id"], "already_saved": True})
-
-    cur = db.execute(
-        """
-        INSERT INTO saved_routes (user_id, building_id, start_node_id, end_node_id, start_label, end_label, label, accessible_only)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (session["user_id"], building_id, start_node_id, end_node_id, start_label, end_label, label, acc),
+    existing = (
+        sb.table("saved_routes")
+        .select("id")
+        .eq("user_id", uid)
+        .eq("building_id", building_id)
+        .eq("start_node_id", start_node_id)
+        .eq("end_node_id", end_node_id)
+        .eq("accessible_only", acc)
+        .limit(1)
+        .execute()
+        .data
     )
-    db.commit()
-    return jsonify({"ok": True, "id": cur.lastrowid, "already_saved": False}), 201
+    if existing:
+        return jsonify({"ok": True, "id": existing[0]["id"], "already_saved": True})
+
+    res = (
+        sb.table("saved_routes")
+        .insert(
+            {
+                "user_id": uid,
+                "building_id": building_id,
+                "start_node_id": start_node_id,
+                "end_node_id": end_node_id,
+                "start_label": start_label,
+                "end_label": end_label,
+                "label": label,
+                "accessible_only": acc,
+                "created_at": _utc_now(),
+            }
+        )
+        .execute()
+    )
+    return jsonify({"ok": True, "id": res.data[0]["id"], "already_saved": False}), 201
 
 
 @history_bp.route("/saved-routes/<int:route_id>", methods=["DELETE"])
 @login_required
 def api_delete_saved_route(route_id: int):
-    db = get_db()
-    row = db.execute(
-        "SELECT id FROM saved_routes WHERE id = ? AND user_id = ?",
-        (route_id, session["user_id"]),
-    ).fetchone()
+    sb = get_supabase_admin()
+    row = (
+        sb.table("saved_routes")
+        .select("id")
+        .eq("id", int(route_id))
+        .eq("user_id", str(session["user_id"]))
+        .limit(1)
+        .execute()
+        .data
+    )
     if not row:
         return jsonify({"ok": False, "error": "Saved route not found."}), 404
-    db.execute("DELETE FROM saved_routes WHERE id = ?", (route_id,))
-    db.commit()
+    sb.table("saved_routes").delete().eq("id", int(route_id)).execute()
     return jsonify({"ok": True, "deleted": route_id})

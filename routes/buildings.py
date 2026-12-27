@@ -1,6 +1,9 @@
+"""Buildings, discovery, maps, favorites, and onboarding request routes (Supabase)."""
+
+from datetime import datetime, timezone
+
 from flask import Blueprint, jsonify, request, session
 
-from database.database import get_db
 from models.building import (
     get_building,
     get_user_favorites,
@@ -17,8 +20,13 @@ from models.landmark import list_landmarks
 from models.navigation import get_floor_map_payload
 from routes.helpers import get_json_body, login_required, validate_email
 from services.location_service import haversine_meters
+from services.supabase_client import get_supabase_admin
 
 buildings_bp = Blueprint("buildings", __name__, url_prefix="/api")
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
 
 
 @buildings_bp.route("/locations/countries", methods=["GET"])
@@ -56,15 +64,20 @@ def api_buildings():
     category = request.args.get("category", "", type=str)
     include_demo = request.args.get("include_demo", "1") != "0"
     buildings = list_buildings(
-        search=q, city=city, category=category, country=country, state=state,
-        include_archived=False, include_demo=include_demo,
+        search=q,
+        city=city,
+        category=category,
+        country=country,
+        state=state,
+        include_archived=False,
+        include_demo=include_demo,
     )
     return jsonify({"ok": True, "buildings": buildings, "facets": list_building_facets()})
 
 
 @buildings_bp.route("/buildings/discover", methods=["GET"])
 def api_discover_buildings():
-    """Search registered buildings globally by country/state/city/name/address/category and optionally rank by GPS."""
+    """Search registered buildings globally and optionally rank by outdoor GPS."""
     q = request.args.get("q", "", type=str)
     country = request.args.get("country", "", type=str)
     state = request.args.get("state", "", type=str)
@@ -72,23 +85,27 @@ def api_discover_buildings():
     category = request.args.get("category", "", type=str)
     lat = request.args.get("lat", type=float)
     lon = request.args.get("lon", type=float)
-
     include_demo = request.args.get("include_demo", "0") == "1"
+
     buildings = list_buildings(
-        search=q, city=city, category=category, country=country, state=state,
-        include_archived=False, include_demo=include_demo,
+        search=q,
+        city=city,
+        category=category,
+        country=country,
+        state=state,
+        include_archived=False,
+        include_demo=include_demo,
     )
-    if lat is not None and lon is not None:
-        if -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
-            for b in buildings:
-                if b.get("latitude") is not None and b.get("longitude") is not None:
-                    d = haversine_meters(lat, lon, float(b["latitude"]), float(b["longitude"]))
-                    b["distance_m"] = d
-                    b["within_campus_radius"] = d <= float(b.get("outdoor_radius_m") or 150.0)
-                else:
-                    b["distance_m"] = None
-                    b["within_campus_radius"] = False
-            buildings.sort(key=lambda b: (b["distance_m"] is None, b["distance_m"] or 0.0, b["name"]))
+    if lat is not None and lon is not None and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
+        for b in buildings:
+            if b.get("latitude") is not None and b.get("longitude") is not None:
+                d = haversine_meters(lat, lon, float(b["latitude"]), float(b["longitude"]))
+                b["distance_m"] = d
+                b["within_campus_radius"] = d <= float(b.get("outdoor_radius_m") or 150.0)
+            else:
+                b["distance_m"] = None
+                b["within_campus_radius"] = False
+        buildings.sort(key=lambda b: (b["distance_m"] is None, b["distance_m"] or 0.0, b["name"]))
     return jsonify({"ok": True, "buildings": buildings, "facets": list_building_facets()})
 
 
@@ -129,14 +146,14 @@ def api_search_destinations():
     building_id = request.args.get("building_id", type=int)
     floor_id = request.args.get("floor_id", type=int)
     rooms = list_rooms(building_id=building_id, floor_id=floor_id, search=q)
-    # Exclude pure corridor/stairs/lift unless explicitly searched
     if not q:
         rooms = [r for r in rooms if r["room_type"] not in ("stairs", "lift")]
     landmarks = list_landmarks(building_id=building_id, floor_id=floor_id)
     if q:
         ql = q.lower()
         landmarks = [
-            lm for lm in landmarks
+            lm
+            for lm in landmarks
             if ql in (lm["name"] or "").lower()
             or ql in (lm["sign_text"] or "").lower()
             or ql in (lm["landmark_type"] or "").lower()
@@ -157,37 +174,44 @@ def api_toggle_favorite():
     room_id = data.get("room_id")
     if not isinstance(room_id, int):
         return jsonify({"ok": False, "error": "Valid room_id is required."}), 400
-    db = get_db()
-    exists = db.execute("SELECT id FROM rooms WHERE id = ?", (room_id,)).fetchone()
+    sb = get_supabase_admin()
+    exists = sb.table("rooms").select("id").eq("id", room_id).limit(1).execute().data
     if not exists:
         return jsonify({"ok": False, "error": "Room not found."}), 404
 
-    row = db.execute(
-        "SELECT id FROM user_favorites WHERE user_id = ? AND room_id = ?",
-        (session["user_id"], room_id),
-    ).fetchone()
-    if row:
-        db.execute("DELETE FROM user_favorites WHERE id = ?", (row["id"],))
-        db.commit()
-        return jsonify({"ok": True, "favorited": False, "room_id": room_id})
-    db.execute(
-        "INSERT INTO user_favorites (user_id, room_id) VALUES (?, ?)",
-        (session["user_id"], room_id),
+    uid = str(session["user_id"])
+    row = (
+        sb.table("user_favorites")
+        .select("id")
+        .eq("user_id", uid)
+        .eq("room_id", room_id)
+        .limit(1)
+        .execute()
+        .data
     )
-    db.commit()
+    if row:
+        sb.table("user_favorites").delete().eq("id", row[0]["id"]).execute()
+        return jsonify({"ok": True, "favorited": False, "room_id": room_id})
+    sb.table("user_favorites").insert({"user_id": uid, "room_id": room_id, "created_at": _utc_now()}).execute()
     return jsonify({"ok": True, "favorited": True, "room_id": room_id}), 201
 
 
 @buildings_bp.route("/buildings/by-code/<string:code>", methods=["GET"])
 def api_building_by_code(code: str):
-    db = get_db()
-    row = db.execute(
-        "SELECT * FROM buildings WHERE LOWER(code) = LOWER(?) AND status != 'archived'",
-        (code.strip(),),
-    ).fetchone()
-    if not row:
+    sb = get_supabase_admin()
+    rows = (
+        sb.table("buildings")
+        .select("*")
+        .ilike("code", code.strip())
+        .neq("status", "archived")
+        .limit(1)
+        .execute()
+        .data
+    )
+    if not rows:
         return jsonify({"ok": False, "error": f"No registered building matches code '{code}'."}), 404
-    return jsonify({"ok": True, "building": dict(row), "floors": list_floors(row["id"])})
+    b = dict(rows[0])
+    return jsonify({"ok": True, "building": b, "floors": list_floors(b["id"])})
 
 
 @buildings_bp.route("/buildings/requests", methods=["POST"])
@@ -210,35 +234,35 @@ def api_submit_building_request():
     except (TypeError, ValueError):
         floors_est = 1
 
-    db = get_db()
-    cur = db.execute(
-        """
-        INSERT INTO building_requests (
-            building_name, organization, category, city, state, country,
-            address, contact_name, contact_email, floors_estimate, notes,
-            status, requested_by_user_id
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?)
-        """,
-        (
-            bname,
-            (data.get("organization") or "").strip(),
-            (data.get("category") or "Other").strip(),
-            (data.get("city") or "").strip(),
-            (data.get("state") or "").strip(),
-            (data.get("country") or "India").strip(),
-            (data.get("address") or "").strip(),
-            contact_name,
-            contact_email,
-            floors_est,
-            (data.get("notes") or "").strip(),
-            session.get("user_id"),
-        ),
+    sb = get_supabase_admin()
+    res = (
+        sb.table("building_requests")
+        .insert(
+            {
+                "building_name": bname,
+                "organization": (data.get("organization") or "").strip(),
+                "category": (data.get("category") or "Other").strip(),
+                "city": (data.get("city") or "").strip(),
+                "district": (data.get("district") or "").strip(),
+                "state": (data.get("state") or "").strip(),
+                "country": (data.get("country") or "India").strip(),
+                "address": (data.get("address") or "").strip(),
+                "contact_name": contact_name,
+                "contact_email": contact_email,
+                "floors_estimate": floors_est,
+                "notes": (data.get("notes") or "").strip(),
+                "status": "pending",
+                "requested_by_user_id": str(session["user_id"]) if session.get("user_id") else None,
+                "created_at": _utc_now(),
+            }
+        )
+        .execute()
     )
-    db.commit()
+    new_id = res.data[0]["id"] if res.data else None
     return jsonify(
         {
             "ok": True,
-            "id": cur.lastrowid,
+            "id": new_id,
             "message": "Your building onboarding request has been saved. An administrator must upload accurate floor plans, landmarks, and navigation graph data before indoor navigation is enabled.",
         }
     ), 201

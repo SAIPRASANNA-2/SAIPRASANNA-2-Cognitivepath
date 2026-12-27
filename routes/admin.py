@@ -1,11 +1,13 @@
+"""Administrator studio CRUD API (Supabase SDK + server-side admin verification)."""
+
 import json
-import sqlite3
+import re as _re
+from datetime import datetime, timezone
 
 from flask import Blueprint, current_app, jsonify, request
 
-from database.database import ensure_location_and_category_registered, get_db
-from database.db_adapter import DB_INTEGRITY_ERRORS
 from models.building import (
+    ensure_location_and_category_registered,
     list_building_categories,
     list_buildings,
     list_cities,
@@ -20,28 +22,47 @@ from routes.helpers import admin_required, get_json_body, safe_save_upload
 from services.analytics_service import get_analytics_summary
 from services.landmark_service import get_cv_capabilities
 from services.route_service import validate_building_graph
+from services.supabase_client import get_supabase_admin
 
 admin_bp = Blueprint("admin", __name__, url_prefix="/api/admin")
+
+
+def _utc_now() -> str:
+    return datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
+
+
+def _is_unique_violation(exc: Exception) -> bool:
+    code = str(getattr(exc, "code", "") or "")
+    msg = str(exc or "").lower()
+    return code == "23505" or "duplicate key" in msg or "unique constraint" in msg
+
+
+def _count_rows(sb, table: str, filters: dict | None = None) -> int:
+    q = sb.table(table).select("*", count="exact").limit(1)
+    for k, v in (filters or {}).items():
+        q = q.eq(k, v)
+    res = q.execute()
+    return int(res.count or 0)
 
 
 @admin_bp.route("/overview", methods=["GET"])
 @admin_required
 def api_overview():
-    db = get_db()
+    sb = get_supabase_admin()
     counts = {
-        "buildings": db.execute("SELECT COUNT(*) FROM buildings").fetchone()[0],
-        "floors": db.execute("SELECT COUNT(*) FROM floors").fetchone()[0],
-        "rooms": db.execute("SELECT COUNT(*) FROM rooms").fetchone()[0],
-        "landmarks": db.execute("SELECT COUNT(*) FROM landmarks").fetchone()[0],
-        "nodes": db.execute("SELECT COUNT(*) FROM navigation_nodes").fetchone()[0],
-        "edges": db.execute("SELECT COUNT(*) FROM navigation_edges").fetchone()[0],
-        "blocked_edges": db.execute("SELECT COUNT(*) FROM navigation_edges WHERE is_blocked = 1").fetchone()[0],
-        "users": db.execute("SELECT COUNT(*) FROM users").fetchone()[0],
-        "sessions": db.execute("SELECT COUNT(*) FROM navigation_sessions").fetchone()[0],
+        "buildings": _count_rows(sb, "buildings"),
+        "floors": _count_rows(sb, "floors"),
+        "rooms": _count_rows(sb, "rooms"),
+        "landmarks": _count_rows(sb, "landmarks"),
+        "nodes": _count_rows(sb, "navigation_nodes"),
+        "edges": _count_rows(sb, "navigation_edges"),
+        "blocked_edges": _count_rows(sb, "navigation_edges", {"is_blocked": 1}),
+        "users": _count_rows(sb, "profiles"),
+        "sessions": _count_rows(sb, "navigation_sessions"),
     }
     buildings = list_buildings(include_archived=True)
     validations = {b["id"]: validate_building_graph(b["id"]) for b in buildings}
-    settings_rows = db.execute("SELECT * FROM admin_settings ORDER BY key ASC").fetchall()
+    settings_rows = sb.table("admin_settings").select("*").order("key").execute().data or []
     return jsonify(
         {
             "ok": True,
@@ -81,49 +102,50 @@ def api_create_building():
     if status not in ("active", "draft", "archived"):
         status = "active"
 
-    db = get_db()
+    sb = get_supabase_admin()
+    now = _utc_now()
     try:
-        cur = db.execute(
-            """
-            INSERT INTO buildings (
-                name, code, organization, address, city, state, country, postal_code,
-                category, description, accessibility_notes, latitude, longitude,
-                outdoor_radius_m, is_demo, status, updated_at
+        res = (
+            sb.table("buildings")
+            .insert(
+                {
+                    "name": name,
+                    "code": code,
+                    "organization": (data.get("organization") or "").strip(),
+                    "address": (data.get("address") or "").strip(),
+                    "city": (data.get("city") or "").strip(),
+                    "district": (data.get("district") or "").strip(),
+                    "state": (data.get("state") or "").strip(),
+                    "country": (data.get("country") or "India").strip(),
+                    "postal_code": (data.get("postal_code") or "").strip(),
+                    "category": (data.get("category") or "Other").strip(),
+                    "description": (data.get("description") or "").strip(),
+                    "accessibility_notes": (data.get("accessibility_notes") or "").strip(),
+                    "latitude": lat,
+                    "longitude": lon,
+                    "outdoor_radius_m": radius,
+                    "is_demo": is_demo,
+                    "status": status,
+                    "created_at": now,
+                    "updated_at": now,
+                }
             )
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, datetime('now'))
-            """,
-            (
-                name,
-                code,
-                (data.get("organization") or "").strip(),
-                (data.get("address") or "").strip(),
-                (data.get("city") or "").strip(),
-                (data.get("state") or "").strip(),
-                (data.get("country") or "India").strip(),
-                (data.get("postal_code") or "").strip(),
-                (data.get("category") or "Other").strip(),
-                (data.get("description") or "").strip(),
-                (data.get("accessibility_notes") or "").strip(),
-                lat,
-                lon,
-                radius,
-                is_demo,
-                status,
-            ),
+            .execute()
         )
-        new_id = cur.lastrowid
-        db.commit()
-        ensure_location_and_category_registered(
-            db,
-            country_name=(data.get("country") or "India").strip(),
-            state_name=(data.get("state") or "").strip(),
-            city_name=(data.get("city") or "").strip(),
-            category_name=(data.get("category") or "Other").strip(),
-            latitude=lat,
-            longitude=lon,
-        )
-    except DB_INTEGRITY_ERRORS:
-        return jsonify({"ok": False, "error": f"Building code '{code}' already exists."}), 409
+        new_id = res.data[0]["id"]
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            return jsonify({"ok": False, "error": f"Building code '{code}' already exists."}), 409
+        return jsonify({"ok": False, "error": "Unable to create building right now."}), 500
+
+    ensure_location_and_category_registered(
+        country_name=(data.get("country") or "India").strip(),
+        state_name=(data.get("state") or "").strip(),
+        city_name=(data.get("city") or "").strip(),
+        category_name=(data.get("category") or "Other").strip(),
+        latitude=lat,
+        longitude=lon,
+    )
     return jsonify({"ok": True, "id": new_id}), 201
 
 
@@ -131,10 +153,11 @@ def api_create_building():
 @admin_required
 def api_update_building(building_id: int):
     data = get_json_body()
-    db = get_db()
-    row = db.execute("SELECT * FROM buildings WHERE id = ?", (building_id,)).fetchone()
-    if not row:
+    sb = get_supabase_admin()
+    rows = sb.table("buildings").select("*").eq("id", building_id).limit(1).execute().data
+    if not rows:
         return jsonify({"ok": False, "error": "Building not found."}), 404
+    row = rows[0]
     lat = data.get("latitude", row["latitude"])
     lon = data.get("longitude", row["longitude"])
     try:
@@ -150,57 +173,50 @@ def api_update_building(building_id: int):
     status = (data.get("status") or row["status"] or "active").strip().lower()
     if status not in ("active", "draft", "archived"):
         return jsonify({"ok": False, "error": "Invalid building status."}), 400
+
     try:
-        db.execute(
-            """
-            UPDATE buildings
-            SET name = ?, code = ?, organization = ?, address = ?, city = ?, state = ?,
-                country = ?, postal_code = ?, category = ?, description = ?,
-                accessibility_notes = ?, latitude = ?, longitude = ?, outdoor_radius_m = ?,
-                is_demo = ?, status = ?, updated_at = datetime('now')
-            WHERE id = ?
-            """,
-            (
-                (data.get("name") or row["name"]).strip(),
-                (data.get("code") or row["code"]).strip().upper(),
-                (data.get("organization", row["organization"]) or "").strip(),
-                (data.get("address", row["address"]) or "").strip(),
-                (data.get("city", row["city"]) or "").strip(),
-                (data.get("state", row["state"]) or "").strip(),
-                (data.get("country", row["country"]) or "India").strip(),
-                (data.get("postal_code", row["postal_code"]) or "").strip(),
-                (data.get("category") or row["category"]).strip(),
-                (data.get("description", row["description"]) or "").strip(),
-                (data.get("accessibility_notes", row["accessibility_notes"]) or "").strip(),
-                lat,
-                lon,
-                radius,
-                1 if data.get("is_demo", row["is_demo"]) else 0,
-                status,
-                building_id,
-            ),
-        )
-        db.commit()
-        ensure_location_and_category_registered(
-            db,
-            country_name=(data.get("country", row["country"]) or "India").strip(),
-            state_name=(data.get("state", row["state"]) or "").strip(),
-            city_name=(data.get("city", row["city"]) or "").strip(),
-            category_name=(data.get("category") or row["category"] or "Other").strip(),
-            latitude=lat,
-            longitude=lon,
-        )
-    except DB_INTEGRITY_ERRORS:
-        return jsonify({"ok": False, "error": "Building code must be unique."}), 409
+        sb.table("buildings").update(
+            {
+                "name": (data.get("name") or row["name"]).strip(),
+                "code": (data.get("code") or row["code"]).strip().upper(),
+                "organization": (data.get("organization", row["organization"]) or "").strip(),
+                "address": (data.get("address", row["address"]) or "").strip(),
+                "city": (data.get("city", row["city"]) or "").strip(),
+                "district": (data.get("district", row.get("district", "")) or "").strip(),
+                "state": (data.get("state", row["state"]) or "").strip(),
+                "country": (data.get("country", row["country"]) or "India").strip(),
+                "postal_code": (data.get("postal_code", row["postal_code"]) or "").strip(),
+                "category": (data.get("category") or row["category"]).strip(),
+                "description": (data.get("description", row["description"]) or "").strip(),
+                "accessibility_notes": (data.get("accessibility_notes", row["accessibility_notes"]) or "").strip(),
+                "latitude": lat,
+                "longitude": lon,
+                "outdoor_radius_m": radius,
+                "is_demo": 1 if data.get("is_demo", row["is_demo"]) else 0,
+                "status": status,
+                "updated_at": _utc_now(),
+            }
+        ).eq("id", building_id).execute()
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            return jsonify({"ok": False, "error": "Building code must be unique."}), 409
+        return jsonify({"ok": False, "error": "Unable to update building right now."}), 500
+
+    ensure_location_and_category_registered(
+        country_name=(data.get("country", row["country"]) or "India").strip(),
+        state_name=(data.get("state", row["state"]) or "").strip(),
+        city_name=(data.get("city", row["city"]) or "").strip(),
+        category_name=(data.get("category") or row["category"] or "Other").strip(),
+        latitude=lat,
+        longitude=lon,
+    )
     return jsonify({"ok": True, "id": building_id})
 
 
 @admin_bp.route("/buildings/<int:building_id>", methods=["DELETE"])
 @admin_required
 def api_delete_building(building_id: int):
-    db = get_db()
-    db.execute("DELETE FROM buildings WHERE id = ?", (building_id,))
-    db.commit()
+    get_supabase_admin().table("buildings").delete().eq("id", building_id).execute()
     return jsonify({"ok": True, "deleted": building_id})
 
 
@@ -228,28 +244,39 @@ def api_create_floor():
     if scale <= 0 or map_width <= 0 or map_height <= 0:
         return jsonify({"ok": False, "error": "Dimensions and scale must be positive numbers."}), 400
 
-    db = get_db()
     try:
-        cur = db.execute(
-            """
-            INSERT INTO floors (building_id, floor_number, label, map_width, map_height, scale_meters_per_unit, calibration_json)
-            VALUES (?, ?, ?, ?, ?, ?, ?)
-            """,
-            (building_id, floor_number, label, map_width, map_height, scale, json.dumps({"calibrated": False})),
+        res = (
+            get_supabase_admin()
+            .table("floors")
+            .insert(
+                {
+                    "building_id": building_id,
+                    "floor_number": floor_number,
+                    "label": label,
+                    "map_width": map_width,
+                    "map_height": map_height,
+                    "scale_meters_per_unit": scale,
+                    "calibration_json": json.dumps({"calibrated": False}),
+                    "created_at": _utc_now(),
+                }
+            )
+            .execute()
         )
-        db.commit()
-    except DB_INTEGRITY_ERRORS:
-        return jsonify({"ok": False, "error": "That floor number already exists for this building."}), 409
-    return jsonify({"ok": True, "id": cur.lastrowid}), 201
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            return jsonify({"ok": False, "error": "That floor number already exists for this building."}), 409
+        return jsonify({"ok": False, "error": "Unable to create floor right now."}), 500
+    return jsonify({"ok": True, "id": res.data[0]["id"]}), 201
 
 
 @admin_bp.route("/floors/<int:floor_id>/upload-map", methods=["POST"])
 @admin_required
 def api_upload_floor_map(floor_id: int):
-    db = get_db()
-    floor = db.execute("SELECT * FROM floors WHERE id = ?", (floor_id,)).fetchone()
-    if not floor:
+    sb = get_supabase_admin()
+    rows = sb.table("floors").select("*").eq("id", floor_id).limit(1).execute().data
+    if not rows:
         return jsonify({"ok": False, "error": "Floor not found."}), 404
+    floor = rows[0]
 
     file_obj = request.files.get("map_file")
     rel_url, err = safe_save_upload(
@@ -270,15 +297,15 @@ def api_upload_floor_map(floor_id: int):
     new_h = float(map_height) if map_height else floor["map_height"]
 
     calib = json.dumps({"calibrated": True, "source_file": rel_url, "scale_meters_per_unit": new_scale})
-    db.execute(
-        """
-        UPDATE floors
-        SET map_image_path = ?, map_width = ?, map_height = ?, scale_meters_per_unit = ?, calibration_json = ?
-        WHERE id = ?
-        """,
-        (rel_url, new_w, new_h, new_scale, calib, floor_id),
-    )
-    db.commit()
+    sb.table("floors").update(
+        {
+            "map_image_path": rel_url,
+            "map_width": new_w,
+            "map_height": new_h,
+            "scale_meters_per_unit": new_scale,
+            "calibration_json": calib,
+        }
+    ).eq("id", floor_id).execute()
     return jsonify({"ok": True, "floor_id": floor_id, "map_image_path": rel_url})
 
 
@@ -286,23 +313,24 @@ def api_upload_floor_map(floor_id: int):
 @admin_required
 def api_update_floor(floor_id: int):
     data = get_json_body()
-    db = get_db()
-    floor = db.execute("SELECT * FROM floors WHERE id = ?", (floor_id,)).fetchone()
-    if not floor:
+    sb = get_supabase_admin()
+    rows = sb.table("floors").select("*").eq("id", floor_id).limit(1).execute().data
+    if not rows:
         return jsonify({"ok": False, "error": "Floor not found."}), 404
+    floor = rows[0]
     scale = float(data.get("scale_meters_per_unit", floor["scale_meters_per_unit"]) or 0.08)
     w = float(data.get("map_width", floor["map_width"]) or 1000)
     h = float(data.get("map_height", floor["map_height"]) or 620)
     if scale <= 0 or w <= 0 or h <= 0:
         return jsonify({"ok": False, "error": "Dimensions and scale must be positive."}), 400
-    db.execute(
-        """
-        UPDATE floors SET label = ?, map_width = ?, map_height = ?, scale_meters_per_unit = ?
-        WHERE id = ?
-        """,
-        ((data.get("label") or floor["label"]).strip(), w, h, scale, floor_id),
-    )
-    db.commit()
+    sb.table("floors").update(
+        {
+            "label": (data.get("label") or floor["label"]).strip(),
+            "map_width": w,
+            "map_height": h,
+            "scale_meters_per_unit": scale,
+        }
+    ).eq("id", floor_id).execute()
     return jsonify({"ok": True, "id": floor_id})
 
 
@@ -311,6 +339,21 @@ def api_update_floor(floor_id: int):
 @admin_required
 def api_admin_rooms():
     return jsonify({"ok": True, "rooms": list_rooms(request.args.get("building_id", type=int))})
+
+
+def _verify_node_in_building(sb, node_id: int, building_id: int) -> bool:
+    rows = (
+        sb.table("navigation_nodes")
+        .select("id, floors(building_id)")
+        .eq("id", node_id)
+        .limit(1)
+        .execute()
+        .data
+    )
+    if not rows:
+        return False
+    fl = rows[0].get("floors") or {}
+    return fl.get("building_id") == building_id
 
 
 @admin_bp.route("/rooms", methods=["POST"])
@@ -325,8 +368,7 @@ def api_create_room():
     name = (data.get("name") or "").strip()
     if not name:
         return jsonify({"ok": False, "error": "Room name is required."}), 400
-    node_id = data.get("node_id")
-    node_id = int(node_id) if node_id not in (None, "") else None
+    node_id = int(data["node_id"]) if data.get("node_id") not in (None, "") else None
     room_type = data.get("room_type") or "room"
     valid_types = {
         "department", "room", "facility", "entrance", "exit", "restroom",
@@ -335,51 +377,42 @@ def api_create_room():
     if room_type not in valid_types:
         return jsonify({"ok": False, "error": "Invalid room_type."}), 400
 
-    db = get_db()
-    # Cross-building integrity check: floor and node must belong to building_id
-    floor_row = db.execute("SELECT id, building_id FROM floors WHERE id = ?", (floor_id,)).fetchone()
-    if not floor_row or floor_row["building_id"] != building_id:
+    sb = get_supabase_admin()
+    f_rows = sb.table("floors").select("id, building_id").eq("id", floor_id).limit(1).execute().data
+    if not f_rows or f_rows[0]["building_id"] != building_id:
         return jsonify({"ok": False, "error": "Selected floor does not belong to the selected building."}), 400
-    if node_id is not None:
-        node_row = db.execute(
-            "SELECT f.building_id FROM navigation_nodes n JOIN floors f ON f.id = n.floor_id WHERE n.id = ?",
-            (node_id,),
-        ).fetchone()
-        if not node_row or node_row["building_id"] != building_id:
-            return jsonify({"ok": False, "error": "Selected navigation node does not belong to this building."}), 400
+    if node_id is not None and not _verify_node_in_building(sb, node_id, building_id):
+        return jsonify({"ok": False, "error": "Selected navigation node does not belong to this building."}), 400
 
-    cur = db.execute(
-        """
-        INSERT INTO rooms (building_id, floor_id, node_id, name, code, room_type, description,
-                           svg_x, svg_y, width, height, is_accessible, keywords)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            building_id,
-            floor_id,
-            node_id,
-            name,
-            (data.get("code") or "").strip(),
-            room_type,
-            (data.get("description") or "").strip(),
-            float(data.get("svg_x") or 100),
-            float(data.get("svg_y") or 100),
-            max(40.0, float(data.get("width") or 140)),
-            max(40.0, float(data.get("height") or 100)),
-            1 if data.get("is_accessible", True) else 0,
-            (data.get("keywords") or "").strip(),
-        ),
+    res = (
+        sb.table("rooms")
+        .insert(
+            {
+                "building_id": building_id,
+                "floor_id": floor_id,
+                "node_id": node_id,
+                "name": name,
+                "code": (data.get("code") or "").strip(),
+                "room_type": room_type,
+                "description": (data.get("description") or "").strip(),
+                "svg_x": float(data.get("svg_x") or 100),
+                "svg_y": float(data.get("svg_y") or 100),
+                "width": max(40.0, float(data.get("width") or 140)),
+                "height": max(40.0, float(data.get("height") or 100)),
+                "is_accessible": 1 if data.get("is_accessible", True) else 0,
+                "keywords": (data.get("keywords") or "").strip(),
+                "created_at": _utc_now(),
+            }
+        )
+        .execute()
     )
-    db.commit()
-    return jsonify({"ok": True, "id": cur.lastrowid}), 201
+    return jsonify({"ok": True, "id": res.data[0]["id"]}), 201
 
 
 @admin_bp.route("/rooms/<int:room_id>", methods=["DELETE"])
 @admin_required
 def api_delete_room(room_id: int):
-    db = get_db()
-    db.execute("DELETE FROM rooms WHERE id = ?", (room_id,))
-    db.commit()
+    get_supabase_admin().table("rooms").delete().eq("id", room_id).execute()
     return jsonify({"ok": True, "deleted": room_id})
 
 
@@ -419,83 +452,81 @@ def api_create_landmark():
         if err:
             return jsonify({"ok": False, "error": err}), 400
 
-    db = get_db()
-    # Cross-building integrity check: floor and node must belong to building_id
-    floor_row = db.execute(
-        "SELECT f.id, f.building_id, f.floor_number, b.code AS building_code FROM floors f JOIN buildings b ON b.id = f.building_id WHERE f.id = ?",
-        (floor_id,),
-    ).fetchone()
-    if not floor_row or floor_row["building_id"] != building_id:
+    sb = get_supabase_admin()
+    f_rows = sb.table("floors").select("id, building_id").eq("id", floor_id).limit(1).execute().data
+    if not f_rows or f_rows[0]["building_id"] != building_id:
         return jsonify({"ok": False, "error": "Selected floor does not belong to the selected building."}), 400
-    if node_id is not None:
-        node_row = db.execute(
-            "SELECT f.building_id FROM navigation_nodes n JOIN floors f ON f.id = n.floor_id WHERE n.id = ?",
-            (node_id,),
-        ).fetchone()
-        if not node_row or node_row["building_id"] != building_id:
-            return jsonify({"ok": False, "error": "Selected navigation node does not belong to this building."}), 400
+    if node_id is not None and not _verify_node_in_building(sb, node_id, building_id):
+        return jsonify({"ok": False, "error": "Selected navigation node does not belong to this building."}), 400
 
     qr_val = (data.get("qr_code_value") or "").strip() or None
     if qr_val:
-        dup = db.execute("SELECT id, name FROM landmarks WHERE qr_code_value = ?", (qr_val,)).fetchone()
+        dup = sb.table("landmarks").select("id, name").eq("qr_code_value", qr_val).limit(1).execute().data
         if dup:
             return jsonify(
                 {
                     "ok": False,
-                    "error": f"QR code '{qr_val}' is already registered to landmark '{dup['name']}'. Every QR marker must be globally unique.",
+                    "error": f"QR code '{qr_val}' is already registered to landmark '{dup[0]['name']}'. Every QR marker must be globally unique.",
                 }
             ), 409
 
     try:
-        cur = db.execute(
-            """
-            INSERT INTO landmarks (building_id, floor_id, node_id, name, sign_text, landmark_type,
-                                   qr_code_value, reference_image_path, svg_x, svg_y, description, confidence_threshold)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-            (
-                building_id,
-                floor_id,
-                node_id,
-                name,
-                (data.get("sign_text") or name).strip().upper(),
-                data.get("landmark_type") or "sign",
-                qr_val,
-                ref_img_url,
-                float(data.get("svg_x") or 200),
-                float(data.get("svg_y") or 200),
-                (data.get("description") or "").strip(),
-                thresh,
-            ),
+        res = (
+            sb.table("landmarks")
+            .insert(
+                {
+                    "building_id": building_id,
+                    "floor_id": floor_id,
+                    "node_id": node_id,
+                    "name": name,
+                    "sign_text": (data.get("sign_text") or name).strip().upper(),
+                    "landmark_type": data.get("landmark_type") or "sign",
+                    "qr_code_value": qr_val,
+                    "reference_image_path": ref_img_url,
+                    "svg_x": float(data.get("svg_x") or 200),
+                    "svg_y": float(data.get("svg_y") or 200),
+                    "description": (data.get("description") or "").strip(),
+                    "confidence_threshold": thresh,
+                    "created_at": _utc_now(),
+                }
+            )
+            .execute()
         )
-        db.commit()
-    except DB_INTEGRITY_ERRORS:
-        return jsonify({"ok": False, "error": "QR code value must be globally unique across all buildings."}), 409
-    return jsonify({"ok": True, "id": cur.lastrowid, "reference_image_path": ref_img_url, "qr_code_value": qr_val}), 201
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            return jsonify({"ok": False, "error": "QR code value must be globally unique across all buildings."}), 409
+        return jsonify({"ok": False, "error": "Unable to register landmark right now."}), 500
+    return jsonify({"ok": True, "id": res.data[0]["id"], "reference_image_path": ref_img_url, "qr_code_value": qr_val}), 201
 
 
 @admin_bp.route("/landmarks/suggest-qr", methods=["GET"])
 @admin_required
 def api_suggest_qr():
-    import re as _re
     building_id = request.args.get("building_id", type=int)
     floor_id = request.args.get("floor_id", type=int)
     name = (request.args.get("name") or "LANDMARK").strip()
     if not building_id or not floor_id:
         return jsonify({"ok": False, "error": "building_id and floor_id are required."}), 400
-    db = get_db()
-    row = db.execute(
-        "SELECT b.code AS bcode, f.floor_number AS fnum, f.label AS flabel FROM floors f JOIN buildings b ON b.id = f.building_id WHERE f.id = ? AND f.building_id = ?",
-        (floor_id, building_id),
-    ).fetchone()
-    if not row:
+    sb = get_supabase_admin()
+    rows = (
+        sb.table("floors")
+        .select("floor_number, label, building_id, buildings(code)")
+        .eq("id", floor_id)
+        .eq("building_id", building_id)
+        .limit(1)
+        .execute()
+        .data
+    )
+    if not rows:
         return jsonify({"ok": False, "error": "Floor does not belong to that building."}), 400
+    row = rows[0]
+    bcode_raw = (row.get("buildings") or {}).get("code") or "BLDG"
     slug = _re.sub(r"[^A-Z0-9]+", "_", name.upper()).strip("_") or "MARKER"
-    bcode = _re.sub(r"[^A-Z0-9]+", "_", row["bcode"].upper()).strip("_")
-    base = f"COGNITIVEPATH|{bcode}|F{row['fnum']}|{slug}"
+    bcode = _re.sub(r"[^A-Z0-9]+", "_", bcode_raw.upper()).strip("_")
+    base = f"COGNITIVEPATH|{bcode}|F{row['floor_number']}|{slug}"
     candidate = base
     suffix = 2
-    while db.execute("SELECT 1 FROM landmarks WHERE qr_code_value = ?", (candidate,)).fetchone():
+    while sb.table("landmarks").select("id").eq("qr_code_value", candidate).limit(1).execute().data:
         candidate = f"{base}_{suffix}"
         suffix += 1
     return jsonify({"ok": True, "qr_code_value": candidate})
@@ -504,9 +535,7 @@ def api_suggest_qr():
 @admin_bp.route("/landmarks/<int:landmark_id>", methods=["DELETE"])
 @admin_required
 def api_delete_landmark(landmark_id: int):
-    db = get_db()
-    db.execute("DELETE FROM landmarks WHERE id = ?", (landmark_id,))
-    db.commit()
+    get_supabase_admin().table("landmarks").delete().eq("id", landmark_id).execute()
     return jsonify({"ok": True, "deleted": landmark_id})
 
 
@@ -543,24 +572,29 @@ def api_create_node():
     if node_type not in valid_types:
         return jsonify({"ok": False, "error": "Invalid node_type."}), 400
 
-    db = get_db()
-    cur = db.execute(
-        """
-        INSERT INTO navigation_nodes (floor_id, label, node_type, svg_x, svg_y, accessible)
-        VALUES (?, ?, ?, ?, ?, ?)
-        """,
-        (floor_id, label, node_type, svg_x, svg_y, 1 if data.get("accessible", True) else 0),
+    res = (
+        get_supabase_admin()
+        .table("navigation_nodes")
+        .insert(
+            {
+                "floor_id": floor_id,
+                "label": label,
+                "node_type": node_type,
+                "svg_x": svg_x,
+                "svg_y": svg_y,
+                "accessible": 1 if data.get("accessible", True) else 0,
+                "created_at": _utc_now(),
+            }
+        )
+        .execute()
     )
-    db.commit()
-    return jsonify({"ok": True, "id": cur.lastrowid}), 201
+    return jsonify({"ok": True, "id": res.data[0]["id"]}), 201
 
 
 @admin_bp.route("/nodes/<int:node_id>", methods=["DELETE"])
 @admin_required
 def api_delete_node(node_id: int):
-    db = get_db()
-    db.execute("DELETE FROM navigation_nodes WHERE id = ?", (node_id,))
-    db.commit()
+    get_supabase_admin().table("navigation_nodes").delete().eq("id", node_id).execute()
     return jsonify({"ok": True, "deleted": node_id})
 
 
@@ -581,77 +615,69 @@ def api_create_edge():
     edge_type = data.get("edge_type") or "corridor"
     if edge_type not in ("corridor", "stairs", "lift", "entrance", "ramp"):
         return jsonify({"ok": False, "error": "Invalid edge_type."}), 400
-    # Stairs are automatically non-accessible unless explicitly overridden
     default_acc = False if edge_type == "stairs" else True
     is_acc = 1 if data.get("is_accessible", default_acc) else 0
 
-    db = get_db()
-    # Prevent accidental cross-building graph edges
-    n_from = db.execute(
-        "SELECT f.building_id FROM navigation_nodes n JOIN floors f ON f.id = n.floor_id WHERE n.id = ?",
-        (from_node_id,),
-    ).fetchone()
-    n_to = db.execute(
-        "SELECT f.building_id FROM navigation_nodes n JOIN floors f ON f.id = n.floor_id WHERE n.id = ?",
-        (to_node_id,),
-    ).fetchone()
+    sb = get_supabase_admin()
+    n_from = sb.table("navigation_nodes").select("floors(building_id)").eq("id", from_node_id).limit(1).execute().data
+    n_to = sb.table("navigation_nodes").select("floors(building_id)").eq("id", to_node_id).limit(1).execute().data
     if not n_from or not n_to:
         return jsonify({"ok": False, "error": "One or both navigation nodes do not exist."}), 404
-    if n_from["building_id"] != n_to["building_id"]:
+    b_from = (n_from[0].get("floors") or {}).get("building_id")
+    b_to = (n_to[0].get("floors") or {}).get("building_id")
+    if b_from != b_to:
         return jsonify({"ok": False, "error": "Cannot connect navigation nodes belonging to different buildings."}), 400
 
-    cur = db.execute(
-        """
-        INSERT INTO navigation_edges (from_node_id, to_node_id, distance_m, edge_type, is_accessible, is_blocked, block_reason, bidirectional)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-        """,
-        (
-            from_node_id,
-            to_node_id,
-            round(distance_m, 2),
-            edge_type,
-            is_acc,
-            1 if data.get("is_blocked") else 0,
-            (data.get("block_reason") or "").strip(),
-            1 if data.get("bidirectional", True) else 0,
-        ),
+    res = (
+        sb.table("navigation_edges")
+        .insert(
+            {
+                "from_node_id": from_node_id,
+                "to_node_id": to_node_id,
+                "distance_m": round(distance_m, 2),
+                "edge_type": edge_type,
+                "is_accessible": is_acc,
+                "is_blocked": 1 if data.get("is_blocked") else 0,
+                "block_reason": (data.get("block_reason") or "").strip(),
+                "bidirectional": 1 if data.get("bidirectional", True) else 0,
+                "created_at": _utc_now(),
+            }
+        )
+        .execute()
     )
-    db.commit()
-    return jsonify({"ok": True, "id": cur.lastrowid}), 201
+    return jsonify({"ok": True, "id": res.data[0]["id"]}), 201
 
 
 @admin_bp.route("/edges/<int:edge_id>", methods=["PATCH"])
 @admin_required
 def api_update_edge(edge_id: int):
     data = get_json_body()
-    db = get_db()
-    edge = db.execute("SELECT * FROM navigation_edges WHERE id = ?", (edge_id,)).fetchone()
-    if not edge:
+    sb = get_supabase_admin()
+    rows = sb.table("navigation_edges").select("*").eq("id", edge_id).limit(1).execute().data
+    if not rows:
         return jsonify({"ok": False, "error": "Edge not found."}), 404
+    edge = rows[0]
     is_blocked = 1 if data.get("is_blocked", edge["is_blocked"]) else 0
     reason = (data.get("block_reason", edge["block_reason"]) or "").strip() if is_blocked else ""
     is_acc = 1 if data.get("is_accessible", edge["is_accessible"]) else 0
     dist = float(data.get("distance_m", edge["distance_m"]))
     if dist <= 0:
         return jsonify({"ok": False, "error": "Distance must be positive."}), 400
-    db.execute(
-        """
-        UPDATE navigation_edges
-        SET is_blocked = ?, block_reason = ?, is_accessible = ?, distance_m = ?
-        WHERE id = ?
-        """,
-        (is_blocked, reason, is_acc, dist, edge_id),
-    )
-    db.commit()
+    sb.table("navigation_edges").update(
+        {
+            "is_blocked": is_blocked,
+            "block_reason": reason,
+            "is_accessible": is_acc,
+            "distance_m": dist,
+        }
+    ).eq("id", edge_id).execute()
     return jsonify({"ok": True, "id": edge_id, "is_blocked": bool(is_blocked)})
 
 
 @admin_bp.route("/edges/<int:edge_id>", methods=["DELETE"])
 @admin_required
 def api_delete_edge(edge_id: int):
-    db = get_db()
-    db.execute("DELETE FROM navigation_edges WHERE id = ?", (edge_id,))
-    db.commit()
+    get_supabase_admin().table("navigation_edges").delete().eq("id", edge_id).execute()
     return jsonify({"ok": True, "deleted": edge_id})
 
 
@@ -660,40 +686,53 @@ def api_delete_edge(edge_id: int):
 @admin_required
 def api_update_settings():
     data = get_json_body()
-    db = get_db()
+    sb = get_supabase_admin()
+    now = _utc_now()
     for key, val in data.items():
         if key == "csrf_token":
             continue
-        db.execute(
-            "UPDATE admin_settings SET value = ?, updated_at = datetime('now') WHERE key = ?",
-            (str(val).strip(), str(key)),
-        )
-    db.commit()
+        sb.table("admin_settings").update({"value": str(val).strip(), "updated_at": now}).eq("key", str(key)).execute()
     return jsonify({"ok": True})
 
 
 @admin_bp.route("/sessions", methods=["GET"])
 @admin_required
 def api_admin_sessions():
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT s.*, b.name AS building_name, u.full_name AS user_name, u.email AS user_email
-        FROM navigation_sessions s
-        JOIN buildings b ON b.id = s.building_id
-        JOIN users u ON u.id = s.user_id
-        ORDER BY s.started_at DESC, s.id DESC
-        LIMIT 100
-        """
-    ).fetchall()
-    return jsonify({"ok": True, "sessions": [dict(r) for r in rows]})
+    sb = get_supabase_admin()
+    res = (
+        sb.table("navigation_sessions")
+        .select("*, buildings(name), profiles(full_name, email)")
+        .order("started_at", desc=True)
+        .order("id", desc=True)
+        .limit(100)
+        .execute()
+    )
+    out = []
+    for raw in res.data or []:
+        d = dict(raw)
+        b = d.pop("buildings", None) or {}
+        p = d.pop("profiles", None) or {}
+        d["building_name"] = b.get("name") or "" if isinstance(b, dict) else ""
+        d["user_name"] = p.get("full_name") or "" if isinstance(p, dict) else ""
+        d["user_email"] = p.get("email") or "" if isinstance(p, dict) else ""
+        out.append(d)
+    return jsonify({"ok": True, "sessions": out})
 
 
 @admin_bp.route("/building-requests", methods=["GET"])
 @admin_required
 def api_list_building_requests():
-    db = get_db()
-    rows = db.execute("SELECT * FROM building_requests ORDER BY created_at DESC, id DESC LIMIT 100").fetchall()
+    rows = (
+        get_supabase_admin()
+        .table("building_requests")
+        .select("*")
+        .order("created_at", desc=True)
+        .order("id", desc=True)
+        .limit(100)
+        .execute()
+        .data
+        or []
+    )
     return jsonify({"ok": True, "requests": [dict(r) for r in rows]})
 
 
@@ -704,12 +743,10 @@ def api_update_building_request(req_id: int):
     status = (data.get("status") or "").strip().lower()
     if status not in ("pending", "reviewed", "approved", "declined"):
         return jsonify({"ok": False, "error": "Invalid request status."}), 400
-    db = get_db()
-    row = db.execute("SELECT id FROM building_requests WHERE id = ?", (req_id,)).fetchone()
-    if not row:
+    sb = get_supabase_admin()
+    if not sb.table("building_requests").select("id").eq("id", req_id).limit(1).execute().data:
         return jsonify({"ok": False, "error": "Building request not found."}), 404
-    db.execute("UPDATE building_requests SET status = ? WHERE id = ?", (status, req_id))
-    db.commit()
+    sb.table("building_requests").update({"status": status}).eq("id", req_id).execute()
     return jsonify({"ok": True, "id": req_id, "status": status})
 
 
@@ -736,13 +773,13 @@ def api_create_country():
     if len(name) < 2:
         return jsonify({"ok": False, "error": "Country name is required."}), 400
     iso = (data.get("iso_code") or "").strip().upper()[:4]
-    db = get_db()
     try:
-        cur = db.execute("INSERT INTO countries (name, iso_code) VALUES (?, ?)", (name, iso))
-        db.commit()
-    except DB_INTEGRITY_ERRORS:
-        return jsonify({"ok": False, "error": f"Country '{name}' already exists."}), 409
-    return jsonify({"ok": True, "id": cur.lastrowid, "name": name}), 201
+        res = get_supabase_admin().table("countries").insert({"name": name, "iso_code": iso, "created_at": _utc_now()}).execute()
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            return jsonify({"ok": False, "error": f"Country '{name}' already exists."}), 409
+        return jsonify({"ok": False, "error": "Unable to add country right now."}), 500
+    return jsonify({"ok": True, "id": res.data[0]["id"], "name": name}), 201
 
 
 @admin_bp.route("/states", methods=["POST"])
@@ -754,18 +791,20 @@ def api_create_state():
     rtype = (data.get("region_type") or "State").strip()
     if not country_name or len(name) < 2:
         return jsonify({"ok": False, "error": "Country and state/region name are required."}), 400
-    db = get_db()
-    db.execute("INSERT OR IGNORE INTO countries (name) VALUES (?)", (country_name,))
-    crow = db.execute("SELECT id FROM countries WHERE LOWER(name) = LOWER(?)", (country_name,)).fetchone()
+    sb = get_supabase_admin()
+    ensure_location_and_category_registered(country_name=country_name)
+    crow = sb.table("countries").select("id").ilike("name", country_name).limit(1).execute().data
     try:
-        cur = db.execute(
-            "INSERT INTO states (country_id, name, region_type) VALUES (?, ?, ?)",
-            (crow["id"], name, rtype),
+        res = (
+            sb.table("states")
+            .insert({"country_id": crow[0]["id"], "name": name, "region_type": rtype, "created_at": _utc_now()})
+            .execute()
         )
-        db.commit()
-    except DB_INTEGRITY_ERRORS:
-        return jsonify({"ok": False, "error": f"Region '{name}' already exists in {country_name}."}), 409
-    return jsonify({"ok": True, "id": cur.lastrowid, "name": name}), 201
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            return jsonify({"ok": False, "error": f"Region '{name}' already exists in {country_name}."}), 409
+        return jsonify({"ok": False, "error": "Unable to add region right now."}), 500
+    return jsonify({"ok": True, "id": res.data[0]["id"], "name": name}), 201
 
 
 @admin_bp.route("/cities", methods=["POST"])
@@ -779,23 +818,30 @@ def api_create_city():
         return jsonify({"ok": False, "error": "Country and city/town name are required."}), 400
     lat = float(data["latitude"]) if data.get("latitude") not in (None, "") else None
     lon = float(data["longitude"]) if data.get("longitude") not in (None, "") else None
-    db = get_db()
     ensure_location_and_category_registered(
-        db, country_name=country_name, state_name=state_name, city_name=city_name, latitude=lat, longitude=lon
+        country_name=country_name, state_name=state_name, city_name=city_name, latitude=lat, longitude=lon
     )
-    row = db.execute(
-        "SELECT ct.id FROM cities ct JOIN countries c ON c.id = ct.country_id WHERE LOWER(c.name) = LOWER(?) AND LOWER(ct.name) = LOWER(?) ORDER BY ct.id DESC LIMIT 1",
-        (country_name, city_name),
-    ).fetchone()
-    return jsonify({"ok": True, "id": row["id"] if row else None, "name": city_name}), 201
+    sb = get_supabase_admin()
+    rows = (
+        sb.table("cities")
+        .select("id, countries(name)")
+        .ilike("name", city_name)
+        .order("id", desc=True)
+        .execute()
+        .data
+        or []
+    )
+    new_id = next(
+        (r["id"] for r in rows if ((r.get("countries") or {}).get("name") or "").lower() == country_name.lower()),
+        None,
+    )
+    return jsonify({"ok": True, "id": new_id, "name": city_name}), 201
 
 
 @admin_bp.route("/cities/<int:city_id>", methods=["DELETE"])
 @admin_required
 def api_delete_city(city_id: int):
-    db = get_db()
-    db.execute("DELETE FROM cities WHERE id = ?", (city_id,))
-    db.commit()
+    get_supabase_admin().table("cities").delete().eq("id", city_id).execute()
     return jsonify({"ok": True, "deleted": city_id})
 
 
@@ -807,22 +853,22 @@ def api_create_category():
     desc = (data.get("description") or "").strip()
     if len(name) < 2:
         return jsonify({"ok": False, "error": "Category name is required."}), 400
-    db = get_db()
     try:
-        cur = db.execute(
-            "INSERT INTO building_categories (name, is_custom, description) VALUES (?, 1, ?)",
-            (name, desc),
+        res = (
+            get_supabase_admin()
+            .table("building_categories")
+            .insert({"name": name, "is_custom": 1, "description": desc, "created_at": _utc_now()})
+            .execute()
         )
-        db.commit()
-    except DB_INTEGRITY_ERRORS:
-        return jsonify({"ok": False, "error": f"Category '{name}' already exists."}), 409
-    return jsonify({"ok": True, "id": cur.lastrowid, "name": name}), 201
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            return jsonify({"ok": False, "error": f"Category '{name}' already exists."}), 409
+        return jsonify({"ok": False, "error": "Unable to add category right now."}), 500
+    return jsonify({"ok": True, "id": res.data[0]["id"], "name": name}), 201
 
 
 @admin_bp.route("/categories/<int:category_id>", methods=["DELETE"])
 @admin_required
 def api_delete_category(category_id: int):
-    db = get_db()
-    db.execute("DELETE FROM building_categories WHERE id = ? AND is_custom = 1", (category_id,))
-    db.commit()
+    get_supabase_admin().table("building_categories").delete().eq("id", category_id).eq("is_custom", 1).execute()
     return jsonify({"ok": True, "deleted": category_id})

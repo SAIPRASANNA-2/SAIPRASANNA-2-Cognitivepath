@@ -1,4 +1,14 @@
-from database.database import get_db
+"""Supabase buildings, floors, rooms, global locations, categories, and favorites layer."""
+
+from collections import Counter
+
+from services.supabase_client import get_supabase_admin
+
+
+def _counts_by_key(table: str, key_col: str) -> Counter:
+    sb = get_supabase_admin()
+    res = sb.table(table).select(key_col).execute()
+    return Counter(r[key_col] for r in (res.data or []) if r.get(key_col) is not None)
 
 
 def list_buildings(
@@ -10,237 +20,352 @@ def list_buildings(
     include_archived: bool = False,
     include_demo: bool = True,
 ):
-    db = get_db()
-    clauses = []
-    params = []
-
+    sb = get_supabase_admin()
+    q = sb.table("buildings").select("*")
     if not include_archived:
-        clauses.append("b.status != 'archived'")
+        q = q.neq("status", "archived")
     if not include_demo:
-        clauses.append("b.is_demo = 0")
-    if search.strip():
-        like = f"%{search.strip()}%"
-        clauses.append(
-            "(b.name LIKE ? OR b.code LIKE ? OR b.organization LIKE ? OR b.address LIKE ? "
-            "OR b.city LIKE ? OR b.state LIKE ? OR b.country LIKE ? OR b.postal_code LIKE ? OR b.category LIKE ?)"
-        )
-        params.extend([like] * 9)
+        q = q.eq("is_demo", 0)
     if country.strip():
-        clauses.append("LOWER(b.country) = LOWER(?)")
-        params.append(country.strip())
+        q = q.ilike("country", country.strip())
     if state.strip():
-        clauses.append("LOWER(b.state) = LOWER(?)")
-        params.append(state.strip())
+        q = q.ilike("state", state.strip())
     if city.strip():
-        clauses.append("LOWER(b.city) LIKE LOWER(?)")
-        params.append(f"%{city.strip()}%")
+        q = q.ilike("city", f"%{city.strip()}%")
     if category.strip():
-        clauses.append("LOWER(b.category) = LOWER(?)")
-        params.append(category.strip())
+        q = q.ilike("category", category.strip())
 
-    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    rows = db.execute(
-        f"""
-        SELECT b.*,
-               (SELECT COUNT(*) FROM floors f WHERE f.building_id = b.id) AS floor_count,
-               (SELECT COUNT(*) FROM rooms r WHERE r.building_id = b.id) AS room_count,
-               (SELECT COUNT(*) FROM landmarks l WHERE l.building_id = b.id) AS landmark_count,
-               (SELECT COUNT(*) FROM navigation_nodes n JOIN floors f ON f.id = n.floor_id WHERE f.building_id = b.id) AS node_count
-        FROM buildings b
-        {where_sql}
-        ORDER BY b.is_demo ASC, b.name ASC
-        """,
-        params,
-    ).fetchall()
-    return [dict(r) for r in rows]
+    rows = [dict(r) for r in (q.execute().data or [])]
+    if search.strip():
+        needle = search.strip().lower()
+        fields = (
+            "name",
+            "code",
+            "organization",
+            "address",
+            "city",
+            "state",
+            "country",
+            "postal_code",
+            "category",
+        )
+        rows = [r for r in rows if any(needle in str(r.get(f) or "").lower() for f in fields)]
+
+    floor_counts = _counts_by_key("floors", "building_id")
+    room_counts = _counts_by_key("rooms", "building_id")
+    lm_counts = _counts_by_key("landmarks", "building_id")
+
+    # Map floor_id -> building_id for node_count
+    floors_data = sb.table("floors").select("id, building_id").execute().data or []
+    floor_to_bldg = {f["id"]: f["building_id"] for f in floors_data}
+    node_rows = sb.table("navigation_nodes").select("floor_id").execute().data or []
+    node_counts = Counter(floor_to_bldg.get(n["floor_id"]) for n in node_rows if n.get("floor_id") in floor_to_bldg)
+
+    for r in rows:
+        bid = r["id"]
+        r["floor_count"] = floor_counts.get(bid, 0)
+        r["room_count"] = room_counts.get(bid, 0)
+        r["landmark_count"] = lm_counts.get(bid, 0)
+        r["node_count"] = node_counts.get(bid, 0)
+
+    rows.sort(key=lambda r: (int(bool(r.get("is_demo"))), (r.get("name") or "").lower()))
+    return rows
 
 
 def list_countries():
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT c.id, c.name, c.iso_code,
-               (SELECT COUNT(*) FROM states s WHERE s.country_id = c.id) AS state_count,
-               (SELECT COUNT(*) FROM cities ct WHERE ct.country_id = c.id) AS city_count
-        FROM countries c
-        ORDER BY CASE WHEN c.name = 'India' THEN 0 ELSE 1 END, c.name ASC
-        """
-    ).fetchall()
-    return [dict(r) for r in rows]
+    sb = get_supabase_admin()
+    countries = [dict(r) for r in (sb.table("countries").select("id, name, iso_code").execute().data or [])]
+    state_counts = _counts_by_key("states", "country_id")
+    city_counts = _counts_by_key("cities", "country_id")
+    for c in countries:
+        c["state_count"] = state_counts.get(c["id"], 0)
+        c["city_count"] = city_counts.get(c["id"], 0)
+    countries.sort(key=lambda c: (0 if c["name"] == "India" else 1, c["name"].lower()))
+    return countries
 
 
 def list_states(country: str = "", country_id: int | None = None):
-    db = get_db()
-    clauses = []
-    params = []
+    sb = get_supabase_admin()
+    q = sb.table("states").select("id, country_id, name, region_type, countries(name)")
     if country_id:
-        clauses.append("s.country_id = ?")
-        params.append(country_id)
-    elif country.strip():
-        clauses.append("LOWER(c.name) = LOWER(?)")
-        params.append(country.strip())
-    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    rows = db.execute(
-        f"""
-        SELECT s.id, s.country_id, c.name AS country_name, s.name, s.region_type
-        FROM states s
-        JOIN countries c ON c.id = s.country_id
-        {where_sql}
-        ORDER BY s.name ASC
-        """,
-        params,
-    ).fetchall()
-    return [dict(r) for r in rows]
+        q = q.eq("country_id", int(country_id))
+    rows = []
+    for raw in q.execute().data or []:
+        c_info = raw.get("countries") or {}
+        cname = c_info.get("name") or ""
+        if country.strip() and cname.lower() != country.strip().lower():
+            continue
+        rows.append(
+            {
+                "id": raw["id"],
+                "country_id": raw["country_id"],
+                "country_name": cname,
+                "name": raw["name"],
+                "region_type": raw.get("region_type") or "State",
+            }
+        )
+    rows.sort(key=lambda s: s["name"].lower())
+    return rows
 
 
 def list_cities(country: str = "", state: str = "", search: str = "", limit: int = 200):
-    db = get_db()
-    clauses = []
-    params = []
-    if country.strip():
-        clauses.append("LOWER(c.name) = LOWER(?)")
-        params.append(country.strip())
-    if state.strip():
-        clauses.append("LOWER(COALESCE(s.name, '')) = LOWER(?)")
-        params.append(state.strip())
-    if search.strip():
-        clauses.append("(ct.name LIKE ? OR COALESCE(s.name, '') LIKE ? OR c.name LIKE ?)")
-        like = f"%{search.strip()}%"
-        params.extend([like, like, like])
-    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    rows = db.execute(
-        f"""
-        SELECT ct.id, ct.name, ct.latitude, ct.longitude,
-               c.id AS country_id, c.name AS country_name,
-               s.id AS state_id, COALESCE(s.name, '') AS state_name,
-               (SELECT COUNT(*) FROM buildings b WHERE LOWER(b.city) = LOWER(ct.name) AND b.status != 'archived') AS building_count
-        FROM cities ct
-        JOIN countries c ON c.id = ct.country_id
-        LEFT JOIN states s ON s.id = ct.state_id
-        {where_sql}
-        ORDER BY building_count DESC, ct.name ASC
-        LIMIT ?
-        """,
-        params + [max(1, min(limit, 500))],
-    ).fetchall()
-    return [dict(r) for r in rows]
+    sb = get_supabase_admin()
+    raw_cities = (
+        sb.table("cities")
+        .select("id, name, latitude, longitude, country_id, state_id, district, location_type, countries(name), states(name)")
+        .execute()
+        .data
+        or []
+    )
+    bldg_rows = sb.table("buildings").select("city, status").neq("status", "archived").execute().data or []
+    city_bldg_counts = Counter((b.get("city") or "").strip().lower() for b in bldg_rows if b.get("city"))
+
+    c_filter = country.strip().lower()
+    s_filter = state.strip().lower()
+    q_filter = search.strip().lower()
+    out = []
+    for ct in raw_cities:
+        cname = (ct.get("countries") or {}).get("name") or ""
+        sname = (ct.get("states") or {}).get("name") or ""
+        if c_filter and cname.lower() != c_filter:
+            continue
+        if s_filter and sname.lower() != s_filter:
+            continue
+        if q_filter and not (
+            q_filter in (ct.get("name") or "").lower()
+            or q_filter in sname.lower()
+            or q_filter in cname.lower()
+        ):
+            continue
+        out.append(
+            {
+                "id": ct["id"],
+                "name": ct["name"],
+                "district": ct.get("district") or "",
+                "location_type": ct.get("location_type") or "City",
+                "latitude": ct.get("latitude"),
+                "longitude": ct.get("longitude"),
+                "country_id": ct["country_id"],
+                "country_name": cname,
+                "state_id": ct.get("state_id"),
+                "state_name": sname,
+                "building_count": city_bldg_counts.get((ct.get("name") or "").strip().lower(), 0),
+            }
+        )
+    out.sort(key=lambda r: (-r["building_count"], r["name"].lower()))
+    return out[: max(1, min(int(limit or 200), 500))]
 
 
 def list_building_categories():
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT bc.id, bc.name, bc.is_custom, bc.description,
-               (SELECT COUNT(*) FROM buildings b WHERE LOWER(b.category) = LOWER(bc.name) AND b.status != 'archived') AS building_count
-        FROM building_categories bc
-        ORDER BY CASE WHEN bc.name = 'Other' THEN 1 ELSE 0 END, bc.name ASC
-        """
-    ).fetchall()
-    return [dict(r) for r in rows]
+    sb = get_supabase_admin()
+    cats = (
+        sb.table("building_categories")
+        .select("id, name, is_custom, description")
+        .execute()
+        .data
+        or []
+    )
+    bldg_rows = sb.table("buildings").select("category, status").neq("status", "archived").execute().data or []
+    counts = Counter((b.get("category") or "").strip().lower() for b in bldg_rows if b.get("category"))
+    out = []
+    for bc in cats:
+        d = dict(bc)
+        d["building_count"] = counts.get((bc.get("name") or "").strip().lower(), 0)
+        out.append(d)
+    out.sort(key=lambda r: (1 if r["name"] == "Other" else 0, r["name"].lower()))
+    return out
 
 
 def list_building_facets():
-    countries = [c["name"] for c in list_countries()]
-    states = [s["name"] for s in list_states()]
-    cities = [ct["name"] for ct in list_cities(limit=500)]
-    categories = [bc["name"] for bc in list_building_categories()]
     return {
-        "countries": countries,
-        "states": states,
-        "cities": cities,
-        "categories": categories,
+        "countries": [c["name"] for c in list_countries()],
+        "states": [s["name"] for s in list_states()],
+        "cities": [ct["name"] for ct in list_cities(limit=500)],
+        "categories": [bc["name"] for bc in list_building_categories()],
     }
 
 
 def get_building(building_id: int):
-    db = get_db()
-    row = db.execute("SELECT * FROM buildings WHERE id = ?", (building_id,)).fetchone()
-    return dict(row) if row else None
+    sb = get_supabase_admin()
+    res = sb.table("buildings").select("*").eq("id", int(building_id)).limit(1).execute()
+    return dict(res.data[0]) if res.data else None
 
 
 def list_floors(building_id: int | None = None):
-    db = get_db()
+    sb = get_supabase_admin()
+    q = sb.table("floors").select("*, buildings(name)")
     if building_id is not None:
-        rows = db.execute(
-            """
-            SELECT f.*, b.name AS building_name,
-                   (SELECT COUNT(*) FROM rooms r WHERE r.floor_id = f.id) AS room_count,
-                   (SELECT COUNT(*) FROM navigation_nodes n WHERE n.floor_id = f.id) AS node_count
-            FROM floors f
-            JOIN buildings b ON b.id = f.building_id
-            WHERE f.building_id = ?
-            ORDER BY f.floor_number ASC
-            """,
-            (building_id,),
-        ).fetchall()
-    else:
-        rows = db.execute(
-            """
-            SELECT f.*, b.name AS building_name
-            FROM floors f
-            JOIN buildings b ON b.id = f.building_id
-            ORDER BY b.name ASC, f.floor_number ASC
-            """
-        ).fetchall()
-    return [dict(r) for r in rows]
+        q = q.eq("building_id", int(building_id))
+    rows = q.execute().data or []
+
+    room_counts = _counts_by_key("rooms", "floor_id") if building_id is not None else Counter()
+    node_counts = _counts_by_key("navigation_nodes", "floor_id") if building_id is not None else Counter()
+
+    out = []
+    for raw in rows:
+        d = dict(raw)
+        d["building_name"] = (d.pop("buildings", None) or {}).get("name") or ""
+        if building_id is not None:
+            d["room_count"] = room_counts.get(d["id"], 0)
+            d["node_count"] = node_counts.get(d["id"], 0)
+        out.append(d)
+    out.sort(key=lambda r: ((r.get("building_name") or "").lower(), r.get("floor_number") or 0))
+    return out
 
 
 def get_floor(floor_id: int):
-    db = get_db()
-    row = db.execute(
-        """
-        SELECT f.*, b.name AS building_name, b.is_demo AS building_is_demo
-        FROM floors f
-        JOIN buildings b ON b.id = f.building_id
-        WHERE f.id = ?
-        """,
-        (floor_id,),
-    ).fetchone()
-    return dict(row) if row else None
+    sb = get_supabase_admin()
+    res = (
+        sb.table("floors")
+        .select("*, buildings(name, is_demo)")
+        .eq("id", int(floor_id))
+        .limit(1)
+        .execute()
+    )
+    if not res.data:
+        return None
+    d = dict(res.data[0])
+    b = d.pop("buildings", None) or {}
+    d["building_name"] = b.get("name") or ""
+    d["building_is_demo"] = b.get("is_demo", 0)
+    return d
 
 
 def list_rooms(building_id: int | None = None, floor_id: int | None = None, search: str = ""):
-    db = get_db()
-    clauses = []
-    params = []
+    sb = get_supabase_admin()
+    q = sb.table("rooms").select("*, floors(floor_number, label), buildings(name, is_demo)")
     if building_id is not None:
-        clauses.append("r.building_id = ?")
-        params.append(building_id)
+        q = q.eq("building_id", int(building_id))
     if floor_id is not None:
-        clauses.append("r.floor_id = ?")
-        params.append(floor_id)
-    if search.strip():
-        like = f"%{search.strip()}%"
-        clauses.append("(r.name LIKE ? OR r.code LIKE ? OR r.room_type LIKE ? OR r.keywords LIKE ? OR r.description LIKE ?)")
-        params.extend([like, like, like, like, like])
+        q = q.eq("floor_id", int(floor_id))
 
-    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    rows = db.execute(
-        f"""
-        SELECT r.*, f.floor_number, f.label AS floor_label, b.name AS building_name, b.is_demo AS building_is_demo
-        FROM rooms r
-        JOIN floors f ON f.id = r.floor_id
-        JOIN buildings b ON b.id = r.building_id
-        {where_sql}
-        ORDER BY b.name ASC, f.floor_number ASC, r.name ASC
-        """,
-        params,
-    ).fetchall()
-    return [dict(r) for r in rows]
+    out = []
+    needle = search.strip().lower()
+    for raw in q.execute().data or []:
+        d = dict(raw)
+        f = d.pop("floors", None) or {}
+        b = d.pop("buildings", None) or {}
+        d["floor_number"] = f.get("floor_number")
+        d["floor_label"] = f.get("label") or ""
+        d["building_name"] = b.get("name") or ""
+        d["building_is_demo"] = b.get("is_demo", 0)
+        if needle and not any(
+            needle in str(d.get(k) or "").lower()
+            for k in ("name", "code", "room_type", "keywords", "description")
+        ):
+            continue
+        out.append(d)
+    out.sort(
+        key=lambda r: (
+            (r.get("building_name") or "").lower(),
+            r.get("floor_number") if r.get("floor_number") is not None else 0,
+            (r.get("name") or "").lower(),
+        )
+    )
+    return out
 
 
-def get_user_favorites(user_id: int):
-    db = get_db()
-    rows = db.execute(
-        """
-        SELECT r.*, f.floor_number, f.label AS floor_label, b.name AS building_name, uf.created_at AS favorited_at
-        FROM user_favorites uf
-        JOIN rooms r ON r.id = uf.room_id
-        JOIN floors f ON f.id = r.floor_id
-        JOIN buildings b ON b.id = r.building_id
-        WHERE uf.user_id = ?
-        ORDER BY uf.created_at DESC
-        """,
-        (user_id,),
-    ).fetchall()
-    return [dict(r) for r in rows]
+def get_user_favorites(user_id: str):
+    sb = get_supabase_admin()
+    res = (
+        sb.table("user_favorites")
+        .select("created_at, rooms(*, floors(floor_number, label), buildings(name))")
+        .eq("user_id", str(user_id))
+        .order("created_at", desc=True)
+        .execute()
+    )
+    out = []
+    for raw in res.data or []:
+        room = dict(raw.get("rooms") or {})
+        if not room:
+            continue
+        f = room.pop("floors", None) or {}
+        b = room.pop("buildings", None) or {}
+        room["floor_number"] = f.get("floor_number")
+        room["floor_label"] = f.get("label") or ""
+        room["building_name"] = b.get("name") or ""
+        room["favorited_at"] = raw.get("created_at") or ""
+        out.append(room)
+    return out
+
+
+def ensure_location_and_category_registered(
+    country_name: str = "",
+    state_name: str = "",
+    city_name: str = "",
+    category_name: str = "",
+    latitude: float | None = None,
+    longitude: float | None = None,
+) -> None:
+    """Safely upsert newly referenced country/state/city/category rows via Supabase."""
+    sb = get_supabase_admin()
+    country_name = (country_name or "").strip()
+    state_name = (state_name or "").strip()
+    city_name = (city_name or "").strip()
+    category_name = (category_name or "").strip()
+
+    country_id = None
+    if country_name:
+        existing = (
+            sb.table("countries").select("id").ilike("name", country_name).limit(1).execute().data
+        )
+        if existing:
+            country_id = existing[0]["id"]
+        else:
+            ins = sb.table("countries").insert({"name": country_name}).execute().data
+            country_id = ins[0]["id"] if ins else None
+
+    state_id = None
+    if country_id and state_name:
+        existing = (
+            sb.table("states")
+            .select("id")
+            .eq("country_id", country_id)
+            .ilike("name", state_name)
+            .limit(1)
+            .execute()
+            .data
+        )
+        if existing:
+            state_id = existing[0]["id"]
+        else:
+            ins = (
+                sb.table("states")
+                .insert({"country_id": country_id, "name": state_name, "region_type": "Region"})
+                .execute()
+                .data
+            )
+            state_id = ins[0]["id"] if ins else None
+
+    if country_id and city_name:
+        q = sb.table("cities").select("id").eq("country_id", country_id).ilike("name", city_name)
+        q = q.eq("state_id", state_id) if state_id else q.is_("state_id", "null")
+        if not q.limit(1).execute().data:
+            try:
+                sb.table("cities").insert(
+                    {
+                        "country_id": country_id,
+                        "state_id": state_id,
+                        "name": city_name,
+                        "latitude": latitude,
+                        "longitude": longitude,
+                    }
+                ).execute()
+            except Exception:
+                pass
+
+    if category_name:
+        if not (
+            sb.table("building_categories")
+            .select("id")
+            .ilike("name", category_name)
+            .limit(1)
+            .execute()
+            .data
+        ):
+            try:
+                sb.table("building_categories").insert(
+                    {"name": category_name, "is_custom": 1, "description": "Custom category"}
+                ).execute()
+            except Exception:
+                pass

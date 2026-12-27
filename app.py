@@ -5,8 +5,6 @@ from flask import Blueprint, Flask, jsonify, redirect, render_template, request,
 from werkzeug.middleware.proxy_fix import ProxyFix
 
 from config import Config
-from database.database import close_db, init_db
-from database.db_adapter import is_postgres_url
 from models.building import list_buildings
 from models.navigation import get_setting
 from models.user import find_user_by_id
@@ -20,13 +18,18 @@ from routes.locations import locations_bp
 from routes.navigation import navigation_bp
 from services.google_maps_service import get_provider_status
 from services.landmark_service import get_cv_capabilities
+from services.supabase_client import get_supabase_admin, get_supabase_public_status, is_supabase_configured
 
 pages_bp = Blueprint("pages", __name__)
 
 
 @pages_bp.route("/")
 def index_page():
-    return render_template("index.html", buildings=list_buildings(include_demo=False))
+    try:
+        venues = list_buildings(include_demo=False)
+    except Exception:
+        venues = []
+    return render_template("index.html", buildings=venues)
 
 
 @pages_bp.route("/buildings")
@@ -42,19 +45,23 @@ def onboard_page():
 @pages_bp.route("/b/<string:building_code>")
 def building_share_link(building_code: str):
     """Unique shareable URL per registered building — works with or without optional QR codes."""
-    from database.database import get_db
-    db = get_db()
-    row = db.execute(
-        "SELECT id, code FROM buildings WHERE LOWER(code) = LOWER(?) AND status != 'archived'",
-        (building_code.strip(),),
-    ).fetchone()
-    if not row:
+    sb = get_supabase_admin()
+    rows = (
+        sb.table("buildings")
+        .select("id, code")
+        .ilike("code", building_code.strip())
+        .neq("status", "archived")
+        .limit(1)
+        .execute()
+        .data
+    )
+    if not rows:
         return render_template(
             "onboard.html",
             prefill_name=building_code,
             missing_code=building_code,
         ), 404
-    target = url_for("pages.navigation_page", building_id=row["id"])
+    target = url_for("pages.navigation_page", building_id=rows[0]["id"])
     if "user_id" not in session:
         return redirect(url_for("pages.login_page", next=target))
     return redirect(target)
@@ -62,12 +69,20 @@ def building_share_link(building_code: str):
 
 @pages_bp.route("/manifest.json")
 def pwa_manifest():
-    return send_from_directory(os.path.join(os.path.dirname(__file__), "static"), "manifest.json", mimetype="application/manifest+json")
+    return send_from_directory(
+        os.path.join(os.path.dirname(__file__), "static"),
+        "manifest.json",
+        mimetype="application/manifest+json",
+    )
 
 
 @pages_bp.route("/sw.js")
 def pwa_service_worker():
-    resp = send_from_directory(os.path.join(os.path.dirname(__file__), "static"), "sw.js", mimetype="application/javascript")
+    resp = send_from_directory(
+        os.path.join(os.path.dirname(__file__), "static"),
+        "sw.js",
+        mimetype="application/javascript",
+    )
     resp.headers["Service-Worker-Allowed"] = "/"
     return resp
 
@@ -131,24 +146,7 @@ def create_app(test_config: dict | None = None) -> Flask:
     if not app.config.get("TESTING"):
         app.wsgi_app = ProxyFix(app.wsgi_app, x_for=1, x_proto=1, x_host=1)
 
-    # Ensure writable local directories exist only in local non-serverless mode
-    explicit_sqlite_test = bool(test_config and "DATABASE_PATH" in test_config and not test_config.get("DATABASE_URL"))
-    effective_db_url = "" if explicit_sqlite_test else (app.config.get("DATABASE_URL") or "").strip()
-    using_postgres = is_postgres_url(effective_db_url)
-    app.config["ACTIVE_DB_URL"] = effective_db_url
     on_vercel = bool(os.environ.get("VERCEL") or os.environ.get("VERCEL_ENV"))
-
-    if not on_vercel:
-        for folder in (app.config["UPLOAD_FOLDER_MAPS"], app.config["UPLOAD_FOLDER_LANDMARKS"]):
-            try:
-                Path(folder).mkdir(parents=True, exist_ok=True)
-            except OSError:
-                pass
-    if not using_postgres and not on_vercel:
-        try:
-            Path(app.config["DATABASE_PATH"]).parent.mkdir(parents=True, exist_ok=True)
-        except OSError:
-            pass
 
     if not app.config.get("TESTING") and not app.config.get("HAS_ENV_SECRET_KEY"):
         if on_vercel:
@@ -163,26 +161,18 @@ def create_app(test_config: dict | None = None) -> Flask:
                 "Set COGNITIVEPATH_SECRET_KEY in production so sessions persist across restarts and workers."
             )
 
-    if on_vercel and not using_postgres:
-        if not os.environ.get("COGNITIVEPATH_DB_PATH") and not explicit_sqlite_test:
-            import tempfile
-            app.config["DATABASE_PATH"] = os.path.join(tempfile.gettempdir(), "cognitivepath_preview.db")
-        if not app.config.get("TESTING"):
-            app.logger.warning(
-                "Running on Vercel without DATABASE_URL: using ephemeral SQLite at %s. "
-                "Writes are NOT persistent across cold starts or serverless instances.",
-                app.config["DATABASE_PATH"],
-            )
-
-    # Initialize schema & optional seed data (set COGNITIVEPATH_SEED_DEMO=0 in production)
-    with app.app_context():
-        init_db(
-            app.config["DATABASE_PATH"],
-            seed_demo=bool(app.config.get("SEED_DEMO", True)),
-            database_url=effective_db_url or None,
+    if not app.config.get("TESTING") and not is_supabase_configured():
+        app.logger.error(
+            "CRITICAL: Supabase is not configured. Set SUPABASE_URL, SUPABASE_KEY, and SUPABASE_SERVICE_ROLE_KEY."
         )
 
-    app.teardown_appcontext(close_db)
+    # Only ensure local fallback upload folders outside Vercel
+    if not on_vercel and not app.config.get("TESTING"):
+        for folder in (app.config["UPLOAD_FOLDER_MAPS"], app.config["UPLOAD_FOLDER_LANDMARKS"]):
+            try:
+                Path(folder).mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
 
     # Register blueprints
     app.register_blueprint(pages_bp)
@@ -216,11 +206,13 @@ def create_app(test_config: dict | None = None) -> Flask:
                 )
                 get_csrf_token()
                 if is_api_request():
-                    return jsonify({
-                        "ok": False,
-                        "error": "Invalid or missing CSRF token. Refresh the page and retry.",
-                        "reason": reason,
-                    }), 403
+                    return jsonify(
+                        {
+                            "ok": False,
+                            "error": "Invalid or missing CSRF token. Refresh the page and retry.",
+                            "reason": reason,
+                        }
+                    ), 403
                 return render_template("error.html", code=403, message="Invalid or missing CSRF token."), 403
         # Ensure every visitor on GET/HEAD/OPTIONS receives a valid CSRF token in session
         get_csrf_token()
@@ -231,8 +223,15 @@ def create_app(test_config: dict | None = None) -> Flask:
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
         response.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()")
-        # Prevent caching of auth/form HTML pages holding per-session CSRF tokens
-        if request.path in ("/login", "/register", "/dashboard", "/navigation", "/caregiver", "/history", "/admin") or request.path.startswith("/api/"):
+        if request.path in (
+            "/login",
+            "/register",
+            "/dashboard",
+            "/navigation",
+            "/caregiver",
+            "/history",
+            "/admin",
+        ) or request.path.startswith("/api/"):
             response.headers["Cache-Control"] = "no-store, private"
         if app.config.get("SESSION_COOKIE_SECURE"):
             response.headers.setdefault(
@@ -244,12 +243,15 @@ def create_app(test_config: dict | None = None) -> Flask:
     def _inject_globals():
         current_user = None
         if "user_id" in session:
-            current_user = find_user_by_id(session["user_id"])
-        demo_banner = True
+            try:
+                current_user = find_user_by_id(session["user_id"])
+            except Exception:
+                current_user = None
+        demo_banner = False
         try:
-            demo_banner = get_setting("demo_mode_banner", "1") == "1"
+            demo_banner = get_setting("demo_mode_banner", "0") == "1"
         except Exception:
-            demo_banner = True
+            demo_banner = False
         g_status = get_provider_status()
         return {
             "app_name": app.config["APP_NAME"],
@@ -260,6 +262,7 @@ def create_app(test_config: dict | None = None) -> Flask:
             "google_maps_js_key": app.config.get("GOOGLE_MAPS_API_KEY", ""),
             "google_maps_configured": g_status["google_maps_js_configured"],
             "google_places_configured": g_status["google_places_configured"],
+            "supabase_status": get_supabase_public_status(),
         }
 
     @app.errorhandler(404)

@@ -1,44 +1,50 @@
-from database.database import get_db
+"""Supabase `landmarks` data access layer."""
+
+from services.supabase_client import get_supabase_admin
+
+
+def _flatten_landmark(row: dict) -> dict:
+    d = dict(row)
+    floor = d.pop("floors", None) or {}
+    bldg = d.pop("buildings", None) or {}
+    node = d.pop("navigation_nodes", None) or {}
+    d["floor_number"] = floor.get("floor_number")
+    d["floor_label"] = floor.get("label") or ""
+    d["building_name"] = bldg.get("name") or ""
+    d["node_label"] = node.get("label") or "" if isinstance(node, dict) else ""
+    return d
 
 
 def list_landmarks(building_id: int | None = None, floor_id: int | None = None):
-    db = get_db()
-    clauses = []
-    params = []
+    sb = get_supabase_admin()
+    q = sb.table("landmarks").select(
+        "*, floors(floor_number, label), buildings(name), navigation_nodes(label)"
+    )
     if building_id is not None:
-        clauses.append("l.building_id = ?")
-        params.append(building_id)
+        q = q.eq("building_id", int(building_id))
     if floor_id is not None:
-        clauses.append("l.floor_id = ?")
-        params.append(floor_id)
-
-    where_sql = ("WHERE " + " AND ".join(clauses)) if clauses else ""
-    rows = db.execute(
-        f"""
-        SELECT l.*, f.floor_number, f.label AS floor_label, b.name AS building_name,
-               n.label AS node_label
-        FROM landmarks l
-        JOIN floors f ON f.id = l.floor_id
-        JOIN buildings b ON b.id = l.building_id
-        LEFT JOIN navigation_nodes n ON n.id = l.node_id
-        {where_sql}
-        ORDER BY b.name ASC, f.floor_number ASC, l.name ASC
-        """,
-        params,
-    ).fetchall()
-    return [dict(r) for r in rows]
+        q = q.eq("floor_id", int(floor_id))
+    res = q.execute()
+    rows = [_flatten_landmark(r) for r in (res.data or [])]
+    rows.sort(
+        key=lambda r: (
+            (r.get("building_name") or "").lower(),
+            r.get("floor_number") if r.get("floor_number") is not None else 0,
+            (r.get("name") or "").lower(),
+        )
+    )
+    return rows
 
 
 def get_landmark(landmark_id: int):
-    db = get_db()
-    row = db.execute(
-        """
-        SELECT l.*, f.floor_number, f.label AS floor_label, b.name AS building_name
-        FROM landmarks l
-        JOIN floors f ON f.id = l.floor_id
-        JOIN buildings b ON b.id = l.building_id
-        WHERE l.id = ?
-        """,
-        (landmark_id,),
-    ).fetchone()
-    return dict(row) if row else None
+    sb = get_supabase_admin()
+    res = (
+        sb.table("landmarks")
+        .select("*, floors(floor_number, label), buildings(name), navigation_nodes(label)")
+        .eq("id", int(landmark_id))
+        .limit(1)
+        .execute()
+    )
+    if not res.data:
+        return None
+    return _flatten_landmark(res.data[0])

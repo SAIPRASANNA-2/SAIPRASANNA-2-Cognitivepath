@@ -53,6 +53,15 @@ class Config:
     APP_NAME = "CognitivePath"
     APP_TAGLINE = "Navigate Indoors. Independently. Confidently."
 
+    # Supabase platform (official supabase-py SDK: Database + Auth + Storage)
+    SUPABASE_URL = os.environ.get("SUPABASE_URL", "").strip().rstrip("/")
+    SUPABASE_KEY = os.environ.get("SUPABASE_KEY", "").strip()
+    SUPABASE_SERVICE_ROLE_KEY = os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
+    SUPABASE_STORAGE_BUCKET = (
+        os.environ.get("SUPABASE_STORAGE_BUCKET", "cognitivepath-uploads").strip()
+        or "cognitivepath-uploads"
+    )
+
     # Google Maps Platform (leave empty to use OpenStreetMap / Leaflet fallback automatically)
     # GOOGLE_MAPS_API_KEY: browser-restricted HTTP referrer key (Maps JavaScript API only)
     # GOOGLE_PLACES_API_KEY: server-side IP-restricted key (Places API New, Geocoding API, Routes API)

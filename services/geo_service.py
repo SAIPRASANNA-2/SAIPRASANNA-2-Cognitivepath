@@ -29,7 +29,7 @@ from datetime import datetime, timedelta, timezone
 
 import requests
 
-from database.database import get_db
+from services.supabase_client import get_supabase_admin
 from services import google_maps_service
 
 logger = logging.getLogger("cognitivepath.geo")
@@ -194,15 +194,20 @@ def _cache_key(prefix: str, payload: dict) -> str:
 
 
 def _get_cached(key: str):
-    db = get_db()
     now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
-    row = db.execute(
-        "SELECT response_json, source FROM geo_cache WHERE cache_key = ? AND expires_at > ?",
-        (key, now_iso),
-    ).fetchone()
-    if not row:
-        return None, None
     try:
+        sb = get_supabase_admin()
+        res = (
+            sb.table("geo_cache")
+            .select("response_json, source")
+            .eq("cache_key", key)
+            .gt("expires_at", now_iso)
+            .limit(1)
+            .execute()
+        )
+        if not res.data:
+            return None, None
+        row = res.data[0]
         return json.loads(row["response_json"]), row["source"]
     except Exception:
         return None, None
@@ -210,35 +215,41 @@ def _get_cached(key: str):
 
 def _get_cached_stale(key: str):
     """Return last saved cache payload even if expired — used only when all live providers fail."""
-    db = get_db()
-    row = db.execute(
-        "SELECT response_json, source FROM geo_cache WHERE cache_key = ?",
-        (key,),
-    ).fetchone()
-    if not row:
-        return None, None
     try:
+        sb = get_supabase_admin()
+        res = (
+            sb.table("geo_cache")
+            .select("response_json, source")
+            .eq("cache_key", key)
+            .limit(1)
+            .execute()
+        )
+        if not res.data:
+            return None, None
+        row = res.data[0]
         return json.loads(row["response_json"]), row["source"]
     except Exception:
         return None, None
 
 
 def _set_cached(key: str, query_type: str, data, source: str, ttl_hours: int) -> None:
-    db = get_db()
+    now_iso = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M:%S")
     expires = (datetime.now(timezone.utc) + timedelta(hours=ttl_hours)).strftime("%Y-%m-%d %H:%M:%S")
-    db.execute(
-        """
-        INSERT INTO geo_cache (cache_key, query_type, response_json, source, expires_at)
-        VALUES (?, ?, ?, ?, ?)
-        ON CONFLICT(cache_key) DO UPDATE SET
-            response_json = excluded.response_json,
-            source = excluded.source,
-            created_at = datetime('now'),
-            expires_at = excluded.expires_at
-        """,
-        (key, query_type, json.dumps(data, ensure_ascii=False), source, expires),
-    )
-    db.commit()
+    try:
+        sb = get_supabase_admin()
+        sb.table("geo_cache").upsert(
+            {
+                "cache_key": key,
+                "query_type": query_type,
+                "response_json": json.dumps(data, ensure_ascii=False),
+                "source": source,
+                "created_at": now_iso,
+                "expires_at": expires,
+            },
+            on_conflict="cache_key",
+        ).execute()
+    except Exception:
+        pass
 
 
 def _polite_wait() -> None:
@@ -257,27 +268,36 @@ def _external_enabled() -> bool:
 def _country_iso(country_name: str) -> str:
     if not country_name:
         return ""
-    db = get_db()
-    row = db.execute(
-        "SELECT iso_code FROM countries WHERE LOWER(name) = LOWER(?)",
-        (country_name.strip(),),
-    ).fetchone()
-    return (row["iso_code"] or "").lower() if row else ""
+    try:
+        sb = get_supabase_admin()
+        rows = (
+            sb.table("countries")
+            .select("iso_code")
+            .ilike("name", country_name.strip())
+            .limit(1)
+            .execute()
+            .data
+        )
+        return (rows[0].get("iso_code") or "").lower() if rows else ""
+    except Exception:
+        return ""
 
 
 def _local_location_matches(q: str, country: str = "", state: str = "", location_type: str = "") -> list[dict]:
-    """Query local SQLite countries, states, and cities/towns/villages/districts."""
-    db = get_db()
+    """Query Supabase countries, states, and cities/towns/villages/districts."""
     ql = q.strip().lower()
-    like = f"%{ql}%"
     results = []
+    try:
+        sb = get_supabase_admin()
+    except Exception:
+        return results
 
     if not location_type or location_type.lower() == "country":
         if not country and not state:
-            rows = db.execute(
-                "SELECT name, iso_code FROM countries WHERE LOWER(name) LIKE ? ORDER BY name ASC LIMIT 10",
-                (like,),
-            ).fetchall()
+            try:
+                rows = sb.table("countries").select("name, iso_code").ilike("name", f"%{ql}%").order("name").limit(10).execute().data or []
+            except Exception:
+                rows = []
             for r in rows:
                 results.append(
                     {
@@ -287,96 +307,96 @@ def _local_location_matches(q: str, country: str = "", state: str = "", location
                         "district": "",
                         "state": "",
                         "country": r["name"],
-                        "country_code": (r["iso_code"] or "").lower(),
+                        "country_code": (r.get("iso_code") or "").lower(),
                         "display_name": r["name"],
                         "lat": None,
                         "lon": None,
                         "status_label": "Location available",
                         "indoor_navigation_available": False,
-                        "source": "Local Database",
+                        "source": "Supabase Database",
                     }
                 )
 
     if not location_type or location_type.lower() in ("state", "union territory", "province", "region"):
-        st_clauses = ["LOWER(s.name) LIKE ?"]
-        st_params = [like]
-        if country:
-            st_clauses.append("LOWER(c.name) = LOWER(?)")
-            st_params.append(country)
-        rows = db.execute(
-            f"""
-            SELECT s.name, s.region_type, c.name AS country_name, c.iso_code
-            FROM states s
-            JOIN countries c ON c.id = s.country_id
-            WHERE {' AND '.join(st_clauses)}
-            ORDER BY s.name ASC
-            LIMIT 15
-            """,
-            st_params,
-        ).fetchall()
-        for r in rows:
+        try:
+            raw_states = sb.table("states").select("name, region_type, countries(name, iso_code)").ilike("name", f"%{ql}%").order("name").limit(30).execute().data or []
+        except Exception:
+            raw_states = []
+        for r in raw_states:
+            cinfo = r.get("countries") or {}
+            cname = cinfo.get("name") or ""
+            if country and cname.lower() != country.lower():
+                continue
             results.append(
                 {
-                    "id": f"local:state:{r['country_name']}:{r['name']}",
+                    "id": f"local:state:{cname}:{r['name']}",
                     "name": r["name"],
-                    "location_type": r["region_type"] or "State",
+                    "location_type": r.get("region_type") or "State",
                     "district": "",
                     "state": r["name"],
-                    "country": r["country_name"],
-                    "country_code": (r["iso_code"] or "").lower(),
-                    "display_name": f"{r['name']}, {r['country_name']}",
+                    "country": cname,
+                    "country_code": (cinfo.get("iso_code") or "").lower(),
+                    "display_name": f"{r['name']}, {cname}",
                     "lat": None,
                     "lon": None,
                     "status_label": "Location available",
                     "indoor_navigation_available": False,
-                    "source": "Local Database",
+                    "source": "Supabase Database",
                 }
             )
+            if len([x for x in results if x["id"].startswith("local:state:")]) >= 15:
+                break
 
-    ct_clauses = ["(LOWER(ct.name) LIKE ? OR LOWER(ct.district) LIKE ?)"]
-    ct_params = [like, like]
-    if country:
-        ct_clauses.append("LOWER(c.name) = LOWER(?)")
-        ct_params.append(country)
-    if state:
-        ct_clauses.append("LOWER(COALESCE(s.name, '')) = LOWER(?)")
-        ct_params.append(state)
-    if location_type and location_type.lower() not in ("country", "state", "union territory", "province", "region"):
-        ct_clauses.append("LOWER(ct.location_type) = LOWER(?)")
-        ct_params.append(location_type)
-
-    rows = db.execute(
-        f"""
-        SELECT ct.name, ct.district, ct.location_type, ct.latitude, ct.longitude,
-               COALESCE(s.name, '') AS state_name, c.name AS country_name, c.iso_code
-        FROM cities ct
-        JOIN countries c ON c.id = ct.country_id
-        LEFT JOIN states s ON s.id = ct.state_id
-        WHERE {' AND '.join(ct_clauses)}
-        ORDER BY ct.name ASC
-        LIMIT 25
-        """,
-        ct_params,
-    ).fetchall()
-    for r in rows:
-        parent = ", ".join(p for p in (r["district"], r["state_name"], r["country_name"]) if p and p.lower() != r["name"].lower())
+    try:
+        raw_cities = (
+            sb.table("cities")
+            .select("name, district, location_type, latitude, longitude, states(name), countries(name, iso_code)")
+            .order("name")
+            .limit(500)
+            .execute()
+            .data
+            or []
+        )
+    except Exception:
+        raw_cities = []
+    matched_cities = 0
+    for r in raw_cities:
+        cname_raw = r.get("name") or ""
+        dist_raw = r.get("district") or ""
+        if ql not in cname_raw.lower() and ql not in dist_raw.lower():
+            continue
+        cinfo = r.get("countries") or {}
+        sinfo = r.get("states") or {}
+        country_name = cinfo.get("name") or ""
+        state_name = sinfo.get("name") or "" if isinstance(sinfo, dict) else ""
+        if country and country_name.lower() != country.lower():
+            continue
+        if state and state_name.lower() != state.lower():
+            continue
+        if location_type and location_type.lower() not in ("country", "state", "union territory", "province", "region"):
+            if (r.get("location_type") or "").lower() != location_type.lower():
+                continue
+        parent = ", ".join(p for p in (dist_raw, state_name, country_name) if p and p.lower() != cname_raw.lower())
         results.append(
             {
-                "id": f"local:city:{r['country_name']}:{r['state_name']}:{r['name']}",
-                "name": r["name"],
-                "location_type": r["location_type"] or "City",
-                "district": r["district"] or "",
-                "state": r["state_name"],
-                "country": r["country_name"],
-                "country_code": (r["iso_code"] or "").lower(),
-                "display_name": f"{r['name']}, {parent}" if parent else r["name"],
-                "lat": r["latitude"],
-                "lon": r["longitude"],
+                "id": f"local:city:{country_name}:{state_name}:{cname_raw}",
+                "name": cname_raw,
+                "location_type": r.get("location_type") or "City",
+                "district": dist_raw,
+                "state": state_name,
+                "country": country_name,
+                "country_code": (cinfo.get("iso_code") or "").lower(),
+                "display_name": f"{cname_raw}, {parent}" if parent else cname_raw,
+                "lat": r.get("latitude"),
+                "lon": r.get("longitude"),
                 "status_label": "Location available",
                 "indoor_navigation_available": False,
-                "source": "Local Database",
+                "source": "Supabase Database",
             }
         )
+        matched_cities += 1
+        if matched_cities >= 25:
+            break
     return results
 
 
@@ -446,18 +466,25 @@ def _dedupe_locations(items: list[dict]) -> list[dict]:
 
 
 def _resolve_bias_coords(country: str = "", state: str = "", district: str = ""):
-    """Resolve approximate bias coordinates: district (local -> cached Nominatim) BEFORE falling back to state average."""
-    db = get_db()
-    # 1. Exact district match in local SQLite (instant, zero network!)
-    if district:
-        row = db.execute(
-            "SELECT latitude, longitude FROM cities WHERE (LOWER(name) = LOWER(?) OR LOWER(district) = LOWER(?)) AND latitude IS NOT NULL LIMIT 1",
-            (district, district),
-        ).fetchone()
-        if row:
-            return float(row["latitude"]), float(row["longitude"])
+    """Resolve approximate bias coordinates: district (Supabase -> cached Nominatim) BEFORE state average."""
+    try:
+        sb = get_supabase_admin()
+    except Exception:
+        sb = None
 
-        # 2. Geocode the SPECIFIC district (never jump to state center when user picked a district!)
+    # 1. Exact district match in Supabase
+    if district and sb is not None:
+        try:
+            dl = district.strip().lower()
+            rows = sb.table("cities").select("name, district, latitude, longitude").not_.is_("latitude", "null").execute().data or []
+            for r in rows:
+                if (r.get("name") or "").lower() == dl or (r.get("district") or "").lower() == dl:
+                    return float(r["latitude"]), float(r["longitude"])
+        except Exception:
+            pass
+
+    # 2. Geocode the SPECIFIC district
+    if district:
         scope = ", ".join(p for p in (district, state, country) if p)
         ckey = _cache_key("bias_coords", {"s": scope.lower()})
         cached, _ = _get_cached(ckey)
@@ -481,18 +508,19 @@ def _resolve_bias_coords(country: str = "", state: str = "", district: str = "")
                 pass
 
     # 3. Only when no district coordinates were resolved, fall back to state average
-    if state:
-        row = db.execute(
-            """
-            SELECT AVG(ct.latitude) AS lat, AVG(ct.longitude) AS lon
-            FROM cities ct
-            JOIN states s ON s.id = ct.state_id
-            WHERE LOWER(s.name) = LOWER(?) AND ct.latitude IS NOT NULL
-            """,
-            (state,),
-        ).fetchone()
-        if row and row["lat"] is not None and row["lon"] is not None:
-            return float(row["lat"]), float(row["lon"])
+    if state and sb is not None:
+        try:
+            sl = state.strip().lower()
+            rows = sb.table("cities").select("latitude, longitude, states(name)").not_.is_("latitude", "null").execute().data or []
+            pts = [
+                (float(r["latitude"]), float(r["longitude"]))
+                for r in rows
+                if isinstance(r.get("states"), dict) and (r["states"].get("name") or "").lower() == sl and r.get("longitude") is not None
+            ]
+            if pts:
+                return sum(p[0] for p in pts) / len(pts), sum(p[1] for p in pts) / len(pts)
+        except Exception:
+            pass
 
     return None, None
 
@@ -2288,16 +2316,24 @@ def search_nearby_places(
     radius_km = radius_m / 1000.0
     q = (q or "").strip()
 
-    # 1. Registered CognitivePath buildings within radius (SQLite)
-    db = get_db()
+    # 1. Registered CognitivePath buildings within radius (Supabase)
     registered = []
-    for row in db.execute(
-        """
-        SELECT id, name, code, category, address, city, state, country, latitude, longitude, is_demo
-        FROM buildings
-        WHERE status != 'archived' AND is_demo = 0 AND latitude IS NOT NULL AND longitude IS NOT NULL
-        """
-    ).fetchall():
+    try:
+        sb_rows = (
+            get_supabase_admin()
+            .table("buildings")
+            .select("id, name, code, category, address, city, state, country, latitude, longitude, is_demo")
+            .neq("status", "archived")
+            .eq("is_demo", 0)
+            .not_.is_("latitude", "null")
+            .not_.is_("longitude", "null")
+            .execute()
+            .data
+            or []
+        )
+    except Exception:
+        sb_rows = []
+    for row in sb_rows:
         b = dict(row)
         dkm = _haversine_km(lat, lon, float(b["latitude"]), float(b["longitude"]))
         if dkm > radius_km:
@@ -2631,18 +2667,26 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
     results = []
     seen = set()
 
-    # 1. Registered CognitivePath buildings (SQLite)
-    db = get_db()
-    like = f"%{q}%"
-    reg_rows = db.execute(
-        """
-        SELECT id, name, code, category, address, city, state, country, latitude, longitude, is_demo
-        FROM buildings
-        WHERE status != 'archived' AND is_demo = 0 AND (name LIKE ? OR code LIKE ? OR address LIKE ? OR city LIKE ? OR category LIKE ?)
-        LIMIT 5
-        """,
-        (like, like, like, like, like),
-    ).fetchall()
+    # 1. Registered CognitivePath buildings (Supabase)
+    ql_dest = q.strip().lower()
+    try:
+        raw_b = (
+            get_supabase_admin()
+            .table("buildings")
+            .select("id, name, code, category, address, city, state, country, latitude, longitude, is_demo")
+            .neq("status", "archived")
+            .eq("is_demo", 0)
+            .execute()
+            .data
+            or []
+        )
+        reg_rows = [
+            b
+            for b in raw_b
+            if any(ql_dest in str(b.get(k) or "").lower() for k in ("name", "code", "address", "city", "category"))
+        ][:5]
+    except Exception:
+        reg_rows = []
     for b in reg_rows:
         blat, blon = b["latitude"], b["longitude"]
         dkm = _haversine_km(lat, lon, float(blat), float(blon)) if (lat is not None and lon is not None and blat is not None and blon is not None) else None

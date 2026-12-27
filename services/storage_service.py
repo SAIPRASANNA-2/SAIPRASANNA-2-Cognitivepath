@@ -1,9 +1,9 @@
-"""Cloud Object Storage adapter for uploaded floor maps & landmark images.
+"""Supabase Storage adapter for uploaded floor maps & landmark reference photos.
 
-Priority:
-  1. Vercel Blob (when BLOB_READ_WRITE_TOKEN is configured)
-  2. Supabase Storage (when SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, SUPABASE_STORAGE_BUCKET are set)
-  3. Local disk fallback (local development / unit tests ONLY — disabled on Vercel read-only fs)
+Uses the official `supabase-py` SDK (`supabase.storage`) server-side with the
+`service_role` key so uploads remain restricted to authorized administrator routes.
+In automated tests or local dev when Supabase credentials are absent, falls back to
+local disk storage (disabled on Vercel's read-only filesystem).
 """
 
 import os
@@ -11,8 +11,13 @@ import re
 import uuid
 from pathlib import Path
 
-import requests
 from werkzeug.utils import secure_filename
+
+from services.supabase_client import (
+    get_supabase_admin,
+    get_supabase_config,
+    is_supabase_admin_configured,
+)
 
 
 def is_vercel_runtime() -> bool:
@@ -20,17 +25,21 @@ def is_vercel_runtime() -> bool:
 
 
 def get_storage_backend() -> str:
-    if os.environ.get("BLOB_READ_WRITE_TOKEN", "").strip():
-        return "vercel_blob"
-    if (
-        os.environ.get("SUPABASE_URL", "").strip()
-        and os.environ.get("SUPABASE_SERVICE_ROLE_KEY", "").strip()
-        and os.environ.get("SUPABASE_STORAGE_BUCKET", "").strip()
-    ):
-        return "supabase"
+    if is_supabase_admin_configured():
+        return "supabase_sdk"
     if is_vercel_runtime():
         return "unconfigured_serverless"
     return "local"
+
+
+def _guess_mime(ext: str) -> str:
+    return {
+        "png": "image/png",
+        "jpg": "image/jpeg",
+        "jpeg": "image/jpeg",
+        "webp": "image/webp",
+        "svg": "image/svg+xml",
+    }.get(ext, "application/octet-stream")
 
 
 def _validate_upload(file_storage, allowed_extensions: set[str]):
@@ -46,6 +55,9 @@ def _validate_upload(file_storage, allowed_extensions: set[str]):
     content = file_storage.read()
     file_storage.seek(0)
 
+    if not content:
+        return None, None, None, "Uploaded file is empty."
+
     # Guard SVG uploads against active script content
     if ext == "svg":
         text = content.decode("utf-8", errors="ignore").lower()
@@ -56,67 +68,27 @@ def _validate_upload(file_storage, allowed_extensions: set[str]):
     return filename, content, content_type, None
 
 
-def _guess_mime(ext: str) -> str:
-    return {
-        "png": "image/png",
-        "jpg": "image/jpeg",
-        "jpeg": "image/jpeg",
-        "webp": "image/webp",
-        "svg": "image/svg+xml",
-    }.get(ext, "application/octet-stream")
-
-
-def _upload_vercel_blob(unique_name: str, folder: str, content: bytes, content_type: str):
-    token = os.environ["BLOB_READ_WRITE_TOKEN"].strip()
-    pathname = f"cognitivepath/{folder.strip('/')}/{unique_name}"
-    url = f"https://blob.vercel-storage.com/{pathname}"
-    try:
-        resp = requests.put(
-            url,
-            headers={
-                "Authorization": f"Bearer {token}",
-                "Content-Type": content_type,
-                "x-add-random-suffix": "false",
-                "x-content-type": content_type,
-            },
-            data=content,
-            timeout=20,
-        )
-    except requests.RequestException:
-        return None, "Cloud storage upload failed due to a network error. Please retry."
-    if resp.status_code not in (200, 201):
-        return None, f"Cloud storage rejected the upload (HTTP {resp.status_code})."
-    data = resp.json() if resp.content else {}
-    public_url = data.get("url")
-    if not public_url:
-        return None, "Cloud storage did not return a file URL."
-    return public_url, None
-
-
-def _upload_supabase(unique_name: str, folder: str, content: bytes, content_type: str):
-    base_url = os.environ["SUPABASE_URL"].strip().rstrip("/")
-    service_key = os.environ["SUPABASE_SERVICE_ROLE_KEY"].strip()
-    bucket = os.environ["SUPABASE_STORAGE_BUCKET"].strip()
+def _upload_supabase_sdk(unique_name: str, folder: str, content: bytes, content_type: str):
+    cfg = get_supabase_config()
+    bucket = cfg["storage_bucket"]
     object_path = f"{folder.strip('/')}/{unique_name}"
-    endpoint = f"{base_url}/storage/v1/object/{bucket}/{object_path}"
     try:
-        resp = requests.post(
-            endpoint,
-            headers={
-                "Authorization": f"Bearer {service_key}",
-                "apikey": service_key,
-                "Content-Type": content_type,
-                "x-upsert": "true",
-            },
-            data=content,
-            timeout=20,
+        sb = get_supabase_admin()
+        storage_bucket = sb.storage.from_(bucket)
+        storage_bucket.upload(
+            path=object_path,
+            file=content,
+            file_options={"content-type": content_type, "upsert": "true"},
         )
-    except requests.RequestException:
-        return None, "Supabase storage upload failed due to a network error. Please retry."
-    if resp.status_code not in (200, 201):
-        return None, f"Supabase storage rejected the upload (HTTP {resp.status_code})."
-    public_url = f"{base_url}/storage/v1/object/public/{bucket}/{object_path}"
-    return public_url, None
+        public_url = storage_bucket.get_public_url(object_path)
+    except Exception:
+        return None, "Supabase Storage upload failed. Please check bucket configuration and retry."
+
+    if isinstance(public_url, dict):
+        public_url = public_url.get("publicUrl") or public_url.get("public_url") or ""
+    if not public_url:
+        return None, "Supabase Storage did not return a public file URL."
+    return str(public_url), None
 
 
 def store_uploaded_file(
@@ -126,7 +98,7 @@ def store_uploaded_file(
     url_prefix: str,
     cloud_folder: str = "uploads",
 ):
-    """Store an uploaded floor map or landmark photo safely in cloud storage or local disk."""
+    """Store an uploaded floor map or landmark photo safely in Supabase Storage."""
     filename, content, content_type, err = _validate_upload(file_storage, allowed_extensions)
     if err:
         return None, err
@@ -134,17 +106,15 @@ def store_uploaded_file(
     unique_name = f"{uuid.uuid4().hex[:12]}_{filename}"
     backend = get_storage_backend()
 
-    if backend == "vercel_blob":
-        return _upload_vercel_blob(unique_name, cloud_folder, content, content_type)
-    if backend == "supabase":
-        return _upload_supabase(unique_name, cloud_folder, content, content_type)
+    if backend == "supabase_sdk":
+        return _upload_supabase_sdk(unique_name, cloud_folder, content, content_type)
     if backend == "unconfigured_serverless":
         return None, (
-            "File uploads require cloud object storage in serverless deployment. "
-            "Configure BLOB_READ_WRITE_TOKEN (Vercel Blob) or Supabase Storage environment variables."
+            "File uploads require Supabase Storage on serverless deployment. "
+            "Configure SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY, and SUPABASE_STORAGE_BUCKET."
         )
 
-    # Local dev / automated test disk storage
+    # Local fallback only when running outside Vercel without Supabase admin key
     Path(target_dir).mkdir(parents=True, exist_ok=True)
     dest = os.path.join(target_dir, unique_name)
     with open(dest, "wb") as f:
