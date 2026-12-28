@@ -1214,10 +1214,16 @@
         : (it.distance_km !== null && it.distance_km !== undefined ? `${it.distance_km} km` : "");
       const ob = new URLSearchParams({
         name: it.name || "",
+        address: it.address || "",
+        district: it.district || "",
         city: it.city || "",
         state: it.state || "",
         country: it.country || "",
         category: it.category || "",
+        lat: it.lat !== null && it.lat !== undefined ? String(it.lat) : "",
+        lon: it.lon !== null && it.lon !== undefined ? String(it.lon) : "",
+        external_id: it.id || it.external_id || "",
+        source: it.source || "",
       });
       const outParams = new URLSearchParams({
         mode: "outdoor",

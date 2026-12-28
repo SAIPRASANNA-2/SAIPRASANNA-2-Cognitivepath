@@ -1347,6 +1347,97 @@ def api_update_building_request(req_id: int):
     return jsonify({"ok": True, "id": req_id, "status": status})
 
 
+@admin_bp.route("/building-requests/<int:req_id>/import-and-setup", methods=["POST"])
+@admin_required
+def api_import_building_from_request(req_id: int):
+    """One-click approve + auto-import a requested building as Draft so admin jumps straight to floor setup."""
+    sb = get_supabase_admin()
+    rows = sb.table("building_requests").select("*").eq("id", req_id).limit(1).execute().data
+    if not rows:
+        return jsonify({"ok": False, "error": "Building request not found."}), 404
+    rq = rows[0]
+
+    notes = str(rq.get("notes") or "")
+    lat = lon = None
+    m_coords = _re.search(r"\[coords:\s*(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)\s*\]", notes)
+    if m_coords:
+        lat, lon = float(m_coords.group(1)), float(m_coords.group(2))
+    m_ext = _re.search(r"\[ext_ref:([^\]]+)\]", notes)
+    ext_id = m_ext.group(1).strip() if m_ext else ""
+    m_src = _re.search(r"\[source:([^\]]+)\]", notes)
+    source = m_src.group(1).strip() if m_src else "Onboarding Request"
+
+    # Best-effort geocode if coordinates weren't attached
+    if lat is None or lon is None:
+        try:
+            from services.geo_service import search_destinations_near
+            query = ", ".join(p for p in (rq.get("building_name"), rq.get("city"), rq.get("state"), rq.get("country")) if p)
+            hits = (search_destinations_near(q=query, limit=3).get("results") or [])
+            if hits and hits[0].get("lat") is not None and hits[0].get("lon") is not None:
+                lat, lon = float(hits[0]["lat"]), float(hits[0]["lon"])
+                ext_id = ext_id or str(hits[0].get("id") or "")
+        except Exception:
+            pass
+
+    existing = list_buildings(include_archived=True, include_demo=True)
+    dup = _find_duplicate_building(existing, rq.get("building_name", ""), lat, lon, ext_id)
+    if dup:
+        sb.table("building_requests").update({"status": "approved"}).eq("id", req_id).execute()
+        return jsonify({
+            "ok": True,
+            "building_id": dup["id"],
+            "already_existed": True,
+            "message": f"'{dup['name']}' is already imported — opening guided setup.",
+        })
+
+    name = (rq.get("building_name") or "").strip()
+    category = (rq.get("category") or "Other").strip()
+    large_venue = any(k in category.lower() for k in ("university", "college", "hospital", "mall", "airport", "stadium", "convention"))
+    code = _generate_unique_building_code(sb, name)
+    now = _utc_now()
+    desc = f"Imported from {source} (request #{req_id}). Complete floor plans and connections before publishing."
+    if ext_id:
+        desc += f" [ext_ref:{ext_id.lower()}]"
+
+    ins = sb.table("buildings").insert({
+        "name": name,
+        "code": code,
+        "organization": (rq.get("organization") or name).strip(),
+        "address": (rq.get("address") or "").strip(),
+        "city": (rq.get("city") or "").strip(),
+        "district": (rq.get("district") or "").strip(),
+        "state": (rq.get("state") or "").strip(),
+        "country": (rq.get("country") or "India").strip(),
+        "postal_code": "",
+        "category": category,
+        "description": desc,
+        "accessibility_notes": "",
+        "latitude": round(lat, 6) if lat is not None else None,
+        "longitude": round(lon, 6) if lon is not None else None,
+        "outdoor_radius_m": 250.0 if large_venue else 150.0,
+        "is_demo": 0,
+        "status": "draft",
+        "created_at": now,
+        "updated_at": now,
+    }).execute()
+    new_id = ins.data[0]["id"]
+    sb.table("building_requests").update({"status": "approved"}).eq("id", req_id).execute()
+    ensure_location_and_category_registered(
+        country_name=(rq.get("country") or "India").strip(),
+        state_name=(rq.get("state") or "").strip(),
+        city_name=(rq.get("city") or "").strip(),
+        category_name=category,
+        latitude=lat,
+        longitude=lon,
+    )
+    return jsonify({
+        "ok": True,
+        "building_id": new_id,
+        "already_existed": False,
+        "message": f"Imported '{name}' as Draft — add floors & upload floor plans next.",
+    }), 201
+
+
 # ---------------- Dynamic Reference Data (Countries / States / Cities / Categories) ----------------
 @admin_bp.route("/reference", methods=["GET"])
 @admin_required

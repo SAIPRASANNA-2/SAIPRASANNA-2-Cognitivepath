@@ -6,10 +6,23 @@
   <div class="page-header">
     <div>
       <div class="page-eyebrow">Building Onboarding</div>
-      <h1 class="page-title">Request Indoor Navigation for a Building</h1>
-      <p class="page-desc">Request indoor map setup for any hospital, campus, office, or public building. Floor plans and landmark details help our team prepare accurate guidance.</p>
+      <h1 class="page-title">Guided Indoor Setup Request</h1>
+      <p class="page-desc">All discovered building details are pre-filled below. Submit once and an administrator can import the building and launch the visual floor-plan wizard in one click.</p>
     </div>
-    <a href="{{ url_for('pages.buildings_page') }}" class="btn btn-outline btn-sm">← Back to Registered Buildings</a>
+    <a href="{{ url_for('pages.navigation_page') }}" class="btn btn-outline btn-sm">← Back to Navigation</a>
+  </div>
+
+  <div id="ob-prefill-banner" class="card card-compact mb-3" style="display:none;background:var(--bg-surface);border-color:var(--border-strong);">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <div class="text-xs" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;color:var(--pink-hover);">Discovered Building Ready for Setup</div>
+        <strong id="ob-pf-title" style="font-size:1.1rem;"></strong>
+        <div id="ob-pf-meta" class="text-xs text-muted mt-1"></div>
+      </div>
+      {% if current_user and current_user.role == 'admin' %}
+        <button id="btn-ob-admin-import" class="btn btn-primary" type="button">Import &amp; Start Guided Setup →</button>
+      {% endif %}
+    </div>
   </div>
 
   {% if missing_code %}
@@ -73,6 +86,11 @@
           <label class="form-label" for="ob-addr">Street Address</label>
           <input id="ob-addr" name="address" class="form-control" placeholder="Full building street address" />
         </div>
+        <input id="ob-district" name="district" type="hidden" />
+        <input id="ob-lat" name="lat" type="hidden" />
+        <input id="ob-lon" name="lon" type="hidden" />
+        <input id="ob-ext-id" name="external_id" type="hidden" />
+        <input id="ob-source" name="source" type="hidden" />
 
         <div class="form-row">
           <div class="form-group">
@@ -95,19 +113,20 @@
     </section>
 
     <aside class="card" style="background:linear-gradient(135deg,#24132F 0%,#4C1D61 100%);color:#fff;border-color:rgba(213,43,117,0.38);">
-      <div class="page-eyebrow" style="color:var(--amber);">Why Manual Onboarding Matters</div>
-      <h2 style="margin:6px 0 12px;font-size:1.35rem;color:#fff;">Honest, accurate indoor maps — never guesses</h2>
+      <div class="page-eyebrow" style="color:var(--amber);">5-Step Guided Setup Workflow</div>
+      <h2 style="margin:6px 0 12px;font-size:1.35rem;color:#fff;">From discovery to live indoor navigation</h2>
       <p class="text-sm" style="color:rgba(255,255,255,0.82);margin-bottom:16px;">
-        CognitivePath works worldwide across every building category, while keeping navigation truthful:
+        No manual coordinate typing or starting from scratch:
       </p>
-      <ul class="text-sm" style="color:rgba(255,255,255,0.86);padding-left:18px;display:flex;flex-direction:column;gap:10px;margin-bottom:20px;">
-        <li><strong>Calibrated Floor Plans:</strong> Accurate PNG, JPG, or SVG maps for every level.</li>
-        <li><strong>Rooms &amp; Facilities:</strong> Named areas, entrances, restrooms, lifts, and stairs.</li>
-        <li><strong>Navigation Graph:</strong> Verified walking edges, distances, and step-free routes.</li>
-        <li><strong>Optional Landmarks &amp; QR:</strong> Sign photos or optional QR markers for fast verification.</li>
-      </ul>
+      <ol class="text-sm" style="color:rgba(255,255,255,0.9);padding-left:18px;display:flex;flex-direction:column;gap:10px;margin-bottom:20px;">
+        <li><strong>Auto-Import Details:</strong> Name, address, category, and GPS coordinates import in one click.</li>
+        <li><strong>Add Floors &amp; Upload Plans:</strong> Upload real PNG, JPG, WEBP, or SVG floor plans for each floor.</li>
+        <li><strong>Visual Editor:</strong> Click the floor plan to mark rooms, departments, corridors, elevators, and stairs.</li>
+        <li><strong>Connect &amp; Validate:</strong> Auto-connect corridors/lifts and validate reachability across every floor.</li>
+        <li><strong>Publish Live:</strong> Once validated, users select the building, detect position, and navigate seamlessly.</li>
+      </ol>
       <div class="text-xs" style="color:var(--amber);">
-        Facility administrators can add buildings and floor plans directly from the Admin workspace.
+        Your request keeps all discovered coordinates attached so an admin can import and start setup immediately.
       </div>
     </aside>
   </div>
@@ -127,6 +146,62 @@
   if (qs.get("country")) countryEl.value = qs.get("country");
   if (qs.get("state")) stateEl.value = qs.get("state");
   if (qs.get("city")) cityEl.value = qs.get("city");
+  if (qs.get("address")) document.getElementById("ob-addr").value = qs.get("address");
+  if (qs.get("district")) document.getElementById("ob-district").value = qs.get("district");
+  if (qs.get("lat")) document.getElementById("ob-lat").value = qs.get("lat");
+  if (qs.get("lon")) document.getElementById("ob-lon").value = qs.get("lon");
+  if (qs.get("external_id")) document.getElementById("ob-ext-id").value = qs.get("external_id");
+  if (qs.get("source")) document.getElementById("ob-source").value = qs.get("source");
+
+  // Show auto-filled discovery summary banner & 1-click Admin Import button
+  const pfName = qs.get("name") || "";
+  if (pfName) {
+    const banner = document.getElementById("ob-prefill-banner");
+    if (banner) {
+      banner.style.display = "block";
+      document.getElementById("ob-pf-title").textContent = pfName;
+      const metaParts = [
+        qs.get("category"),
+        [qs.get("address"), qs.get("city"), qs.get("district"), qs.get("state")].filter(Boolean).join(", "),
+        (qs.get("lat") && qs.get("lon")) ? `GPS: ${qs.get("lat")}, ${qs.get("lon")}` : "",
+      ].filter(Boolean);
+      document.getElementById("ob-pf-meta").textContent = metaParts.join(" · ");
+    }
+    const adminImportBtn = document.getElementById("btn-ob-admin-import");
+    if (adminImportBtn) {
+      adminImportBtn.addEventListener("click", async () => {
+        adminImportBtn.disabled = true;
+        adminImportBtn.textContent = "Importing…";
+        const ir = await CP.apiFetch("/api/admin/buildings/import", {
+          method: "POST",
+          body: {
+            external_id: qs.get("external_id") || "",
+            name: document.getElementById("ob-name").value.trim() || pfName,
+            category: document.getElementById("ob-cat").value || qs.get("category") || "Other",
+            address: document.getElementById("ob-addr").value.trim() || qs.get("address") || "",
+            district: qs.get("district") || "",
+            city: cityEl.value.trim() || qs.get("city") || "",
+            state: stateEl.value.trim() || qs.get("state") || "",
+            country: countryEl.value.trim() || qs.get("country") || "India",
+            lat: qs.get("lat") || "",
+            lon: qs.get("lon") || "",
+            source: qs.get("source") || "External Map",
+          },
+        });
+        if (ir.ok) {
+          CP.toast("Building imported! Opening guided setup wizard…");
+          window.location.href = `/admin?setup_building_id=${encodeURIComponent(ir.data.id)}&step=buildings`;
+        } else if (ir.status === 409 && ir.data && ir.data.existing_building_id) {
+          CP.toast("Already imported — opening setup wizard…");
+          window.location.href = `/admin?setup_building_id=${encodeURIComponent(ir.data.existing_building_id)}&step=buildings`;
+        } else {
+          CP.toast((ir.data && ir.data.error) || "Import failed.", "error");
+          adminImportBtn.disabled = false;
+          adminImportBtn.textContent = "Import & Start Guided Setup →";
+        }
+      });
+    }
+  }
 
   async function refreshStates() {
     const c = countryEl.value.trim();
@@ -182,6 +257,14 @@
     const body = Object.fromEntries(fd.entries());
     const customCat = document.getElementById("ob-custom-cat").value.trim();
     if (body.category === "Other" && customCat) body.category = customCat;
+    // Preserve discovered GPS coordinates & external map reference inside notes so Admin 1-click import keeps them!
+    const metaTags = [];
+    if (body.lat && body.lon) metaTags.push(`[coords:${body.lat},${body.lon}]`);
+    if (body.external_id) metaTags.push(`[ext_ref:${body.external_id}]`);
+    if (body.source) metaTags.push(`[source:${body.source}]`);
+    if (metaTags.length) {
+      body.notes = ((body.notes || "").trim() + " " + metaTags.join(" ")).trim();
+    }
 
     const res = await CP.apiFetch("/api/buildings/requests", { method: "POST", body });
     btn.disabled = false;

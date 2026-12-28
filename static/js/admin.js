@@ -330,13 +330,36 @@
             <td><span class="badge ${cls}">${CP.escapeHtml(rq.status)}</span></td>
             <td>
               <div class="flex gap-2">
-                <button type="button" class="btn btn-primary btn-sm" data-req-status="approved" data-req-id="${rq.id}">Approve</button>
+                <button type="button" class="btn btn-primary btn-sm" data-req-setup="${rq.id}">Approve &amp; Setup</button>
                 <button type="button" class="btn btn-outline btn-sm" data-req-status="declined" data-req-id="${rq.id}">Decline</button>
               </div>
             </td>
           </tr>
         `;
       }).join("") || `<tr><td colspan="8" class="text-muted">No onboarding requests submitted yet.</td></tr>`;
+      reqBody.querySelectorAll("[data-req-setup]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+          btn.disabled = true;
+          btn.textContent = "Importing…";
+          const sr = await CP.apiFetch(`/api/admin/building-requests/${btn.dataset.reqSetup}/import-and-setup`, {
+            method: "POST",
+            body: {},
+          });
+          if (sr.ok) {
+            CP.toast(sr.data.message || "Building imported — opening setup wizard!");
+            state.buildingId = sr.data.building_id;
+            await loadReferenceData();
+            await loadOverview();
+            document.getElementById("admin-building-filter").value = String(sr.data.building_id);
+            const bTab = document.querySelector('.tab-btn[data-tab="buildings"]');
+            if (bTab) bTab.click();
+          } else {
+            CP.toast(sr.data.error || "Could not import request.", "error");
+            btn.disabled = false;
+            btn.textContent = "Approve & Setup";
+          }
+        });
+      });
       reqBody.querySelectorAll("[data-req-id]").forEach((btn) => {
         btn.addEventListener("click", async () => {
           const ur = await CP.apiFetch(`/api/admin/building-requests/${btn.dataset.reqId}`, {
@@ -854,7 +877,22 @@
       state.buildingId = Number(e.target.value);
       loadOverview();
     });
+    const qp = new URLSearchParams(window.location.search);
+    const setupBid = qp.get("setup_building_id");
+    const setupStep = qp.get("step");
     loadReferenceData();
-    loadOverview();
+    loadOverview().then(() => {
+      if (setupBid) {
+        state.buildingId = Number(setupBid);
+        const sel = document.getElementById("admin-building-filter");
+        if (sel) sel.value = String(setupBid);
+        loadBuildingDetails();
+        if (setupStep) {
+          const tBtn = document.querySelector(`.tab-btn[data-tab="${setupStep}"]`);
+          if (tBtn) tBtn.click();
+        }
+        CP.toast("Building selected in guided setup wizard — add floors & upload floor plans next!");
+      }
+    });
   });
 })();
