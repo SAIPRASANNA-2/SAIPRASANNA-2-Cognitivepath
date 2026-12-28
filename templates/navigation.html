@@ -456,7 +456,6 @@
           <div id="journey-overview-strip" class="journey-overview-strip" style="display:none;" aria-label="Multi-floor route overview"></div>
           <div class="map-toolbar">
             <div class="flex flex-wrap items-center gap-2">
-              <button id="btn-back-to-discovery" class="btn btn-outline btn-sm" type="button" style="display:none;">← Nearby Buildings</button>
               <div id="floor-tabs" class="floor-tabs" role="tablist" aria-label="Floor switcher"></div>
             </div>
             <div class="map-zoom-controls">
@@ -530,37 +529,6 @@
 
           <div id="reroute-banner" class="alert alert-warn mt-3" style="display:none;margin-bottom:0;"></div>
         </section>
-
-        <!-- Secondary collapsible Nearby Real Buildings Discovery (does NOT hijack Indoor mode!) -->
-        <details id="indoor-nearby-card" class="map-card mt-3" aria-label="Nearby real buildings discovery">
-          <summary style="cursor:pointer;font-size:1rem;font-weight:700;color:var(--text-primary);display:flex;align-items:center;justify-content:space-between;gap:8px;">
-            <span>Find Outdoor Buildings Near You (Optional)</span>
-            <span id="indoor-ext-count" class="badge badge-grey">Optional</span>
-          </summary>
-          <div style="margin-top:12px;">
-            <p class="card-subtitle" style="margin:0 0 10px;">For outdoor directions or to request indoor setup for a real building. Only loads when you click Find Nearby Buildings.</p>
-
-            <div class="flex flex-wrap gap-2 mb-3">
-              <input id="indoor-ext-search" type="search" class="form-control" style="flex:2;min-width:200px;" placeholder="Search any hospital, college, school, mall, or address…" autocomplete="off" aria-label="Search real buildings" />
-              <select id="indoor-ext-cat" class="form-control" style="flex:1;min-width:165px;" aria-label="Nearby building category">
-                <option value="All" selected>All Buildings</option>
-                <option value="Hospitals and Clinics">Hospitals and Clinics</option>
-                <option value="Colleges and Universities">Colleges and Universities</option>
-                <option value="Schools">Schools</option>
-                <option value="Shopping Malls">Shopping Malls</option>
-                <option value="Airports">Airports</option>
-                <option value="Railway Stations">Railway Stations</option>
-                <option value="Government Offices">Government Offices</option>
-                <option value="Libraries">Libraries</option>
-              </select>
-              <button id="btn-indoor-find-nearby" class="btn btn-primary" type="button">Find Nearby Buildings</button>
-            </div>
-
-            <div id="indoor-discovery-map" class="outdoor-map-box" style="height:280px;min-height:240px;margin-bottom:12px;" aria-label="Map showing your GPS location and nearby real buildings"></div>
-            <div id="indoor-ext-status" class="text-xs text-muted mb-2">Click Find Nearby Buildings or search any hospital, college, school, or mall above.</div>
-            <div id="indoor-ext-list" class="features-grid" style="max-height:360px;overflow-y:auto;padding-right:4px;"></div>
-          </div>
-        </details>
       </div>
     </div>
   </section>
@@ -625,7 +593,7 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228e"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228r"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228s"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},

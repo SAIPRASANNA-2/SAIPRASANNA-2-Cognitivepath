@@ -86,8 +86,7 @@
       "indoor-loc-headline", "indoor-loc-method", "cur-bldg-label", "cur-floor-label", "cur-room-label",
       "btn-start-opt-qr", "btn-start-opt-manual", "btn-start-opt-detect",
       "indoor-detect-status", "indoor-dest-search", "indoor-geo-dest-results", "indoor-dest-floor-filters", "indoor-dest-filters", "indoor-dest-list",
-      "indoor-ext-search", "indoor-ext-cat", "indoor-ext-count", "indoor-ext-status", "indoor-ext-list", "btn-indoor-find-nearby",
-      "indoor-nearby-card", "indoor-floor-map-card", "indoor-discovery-map", "btn-back-to-discovery",
+      "indoor-floor-map-card",
       "btn-need-help-top", "ctrl-need-help", "help-sos-modal", "help-share-location", "help-contact-box",
       "help-alert-result", "btn-help-scan-qr", "btn-help-send-alert", "btn-help-repeat-step", "btn-help-guide-back", "btn-help-close",
       "btn-voice-dest-search", "indoor-voice-search-note", "indoor-fav-wrap", "indoor-fav-list",
@@ -638,7 +637,9 @@
       }
     }
     if (els["indoor-loc-method"]) {
-      els["indoor-loc-method"].textContent = state.startSource === "Indoor Location Unavailable" ? "Waiting" : state.startSource;
+      els["indoor-loc-method"].textContent = state.startSource === "Indoor Location Unavailable"
+        ? (state.lastGpsCoords ? "GPS Ready" : "Waiting")
+        : state.startSource;
     }
     if (els["indoor-loc-headline"]) {
       if (headlineOverride) {
@@ -921,6 +922,24 @@
     }
     box.style.display = "block";
     box.innerHTML = `<div class="search-item" style="cursor:default;"><span class="text-xs text-muted">Searching real destinations for "${CP.escapeHtml(q)}"…</span></div>`;
+    if (!state.lastGpsCoords && navigator.geolocation) {
+      const freshCoords = await new Promise((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({
+            latitude: pos.coords.latitude,
+            longitude: pos.coords.longitude,
+            accuracy: pos.coords.accuracy,
+          }),
+          () => resolve(null),
+          { enableHighAccuracy: true, timeout: 4000, maximumAge: 15000 }
+        );
+      });
+      if (freshCoords) {
+        state.lastGpsCoords = freshCoords;
+        renderGpsReadout("", freshCoords.accuracy, null);
+        updateCurrentIndoorSummary();
+      }
+    }
     const params = new URLSearchParams({ q, limit: "10" });
     if (state.lastGpsCoords) {
       params.set("lat", String(state.lastGpsCoords.latitude));
@@ -933,7 +952,8 @@
     }
     const results = (res.data && res.data.results) || [];
     if (!results.length) {
-      box.innerHTML = `<div class="search-item" style="cursor:default;"><span class="text-xs text-muted">No matching places found for "${CP.escapeHtml(q)}".</span></div>`;
+      const emptyMsg = (res.data && res.data.message) || `No matching places found for "${q}".`;
+      box.innerHTML = `<div class="search-item" style="cursor:default;"><span class="text-xs text-muted">${CP.escapeHtml(emptyMsg)}</span></div>`;
       return;
     }
     box.innerHTML = results.map((d, idx) => {
@@ -1051,6 +1071,9 @@
           state.destSearchQuery = spoken.trim();
           renderDestinationPicker();
           if (note) note.textContent = `Heard: "${spoken.trim()}"`;
+          if (!els["nav-building"].value || !state.rooms.length) {
+            searchRealWorldDestination(spoken.trim());
+          }
         }
       };
       rec.onerror = () => {
@@ -1655,232 +1678,6 @@
     pushIndoorPositionUpdate(ev.detail);
   }
 
-  let discoveryMap = null;
-  let discoveryMapPromise = null;
-
-  async function ensureDiscoveryMap() {
-    const el = els["indoor-discovery-map"];
-    if (!el || !window.CP_MAP) return null;
-    if (discoveryMap) {
-      discoveryMap.invalidateSize();
-      return discoveryMap;
-    }
-    if (!discoveryMapPromise) {
-      discoveryMapPromise = window.CP_MAP.create("indoor-discovery-map", {
-        center: [20.5937, 78.9629],
-        zoom: 5,
-      });
-    }
-    discoveryMap = await discoveryMapPromise;
-    if (discoveryMap) discoveryMap.invalidateSize();
-    return discoveryMap;
-  }
-
-  async function discoverNearbyExternalBuildings(opts = {}) {
-    const q = (els["indoor-ext-search"]?.value || "").trim();
-    const cat = els["indoor-ext-cat"]?.value || "All";
-    const statusEl = els["indoor-ext-status"];
-    const countEl = els["indoor-ext-count"];
-    const listEl = els["indoor-ext-list"];
-    const btn = els["btn-indoor-find-nearby"];
-    if (!statusEl || !listEl) return;
-
-    if (btn) { btn.disabled = true; btn.textContent = "Searching…"; }
-    statusEl.style.display = "block";
-    statusEl.textContent = q
-      ? `Searching real buildings matching "${q}"…`
-      : "Finding real nearby buildings around your GPS location…";
-    listEl.innerHTML = "";
-
-    let coords = opts.coords || state.lastGpsCoords || null;
-    if (!coords && navigator.geolocation) {
-      coords = await new Promise((resolve) => {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude, accuracy: pos.coords.accuracy }),
-          () => resolve(null),
-          { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
-        );
-      });
-      if (coords) state.lastGpsCoords = coords;
-    }
-
-    let res;
-    if (q) {
-      const p = new URLSearchParams({ q, limit: "15" });
-      if (coords) { p.set("lat", String(coords.latitude)); p.set("lon", String(coords.longitude)); }
-      res = await CP.apiFetch(`/api/geo/destination-search?${p.toString()}`);
-    } else if (coords) {
-      const p = new URLSearchParams({
-        lat: String(coords.latitude),
-        lon: String(coords.longitude),
-        category: cat,
-        radius_m: "5000",
-        limit: "20",
-      });
-      res = await CP.apiFetch(`/api/geo/nearby?${p.toString()}`);
-    } else {
-      if (btn) { btn.disabled = false; btn.textContent = "Find Nearby Buildings"; }
-      statusEl.textContent = "Allow browser location access or search any building name/area above.";
-      if (countEl) { countEl.className = "badge badge-grey"; countEl.textContent = "GPS needed"; }
-      return;
-    }
-
-    if (btn) { btn.disabled = false; btn.textContent = "Find Nearby Buildings"; }
-    if (!res.ok) {
-      statusEl.textContent = (res.data && res.data.error) || "Could not search nearby buildings right now.";
-      if (countEl) { countEl.className = "badge badge-danger"; countEl.textContent = "Error"; }
-      return;
-    }
-
-    const items = q
-      ? (res.data.results || [])
-      : ([...(res.data.registered_buildings || []), ...(res.data.nearby_places || [])]);
-    if (countEl) {
-      countEl.className = `badge ${items.length ? "badge-teal" : "badge-grey"}`;
-      countEl.textContent = `${items.length} real building${items.length === 1 ? "" : "s"}`;
-    }
-    if (!items.length) {
-      statusEl.textContent = (res.data && res.data.message) || "No real buildings found in this area. Try another category or search term.";
-      return;
-    }
-    statusEl.textContent = `Showing ${items.length} real building(s) — buildings with indoor maps and outdoor-only buildings are clearly separated.`;
-    const isAdmin = Boolean(init.is_admin);
-
-    // Plot real GPS marker + discovered nearby buildings on interactive discovery map!
-    const dmap = await ensureDiscoveryMap();
-    if (dmap) {
-      dmap.clearPrefix("ind:");
-      const bounds = [];
-      if (coords) {
-        bounds.push([coords.latitude, coords.longitude]);
-        dmap.setMarker("ind:me", {
-          lat: coords.latitude,
-          lon: coords.longitude,
-          radius: 9,
-          color: "#2563EB",
-          strokeColor: "#FFFFFF",
-          strokeWeight: 3,
-          fillOpacity: 1,
-          title: "Your Current GPS Location",
-          popupHtml: "<strong>Your Location</strong><br/>Live browser GPS",
-        });
-      }
-      items.forEach((it, idx) => {
-        if (it.lat === null || it.lat === undefined || it.lon === null || it.lon === undefined) return;
-        const isReg = Boolean(it.is_registered && it.building_id);
-        bounds.push([it.lat, it.lon]);
-        dmap.setMarker(`ind:${idx}`, {
-          lat: it.lat,
-          lon: it.lon,
-          radius: 7.5,
-          color: isReg ? "#0F766E" : "#D97706",
-          strokeColor: "#FFFFFF",
-          strokeColor: "#FFFFFF",
-          strokeWeight: 2,
-          fillOpacity: 0.95,
-          title: it.name,
-          popupHtml: `<strong>${CP.escapeHtml(it.name)}</strong><br/><span>${CP.escapeHtml(it.category || "Building")}</span><br/><small>${isReg ? "Indoor map available" : "No indoor map yet — outdoor directions available"}</small>`,
-        });
-      });
-      if (bounds.length >= 2) dmap.fitBounds(bounds, 35);
-      else if (bounds.length === 1) dmap.setView(bounds[0], 15);
-    }
-
-    listEl.innerHTML = items.map((it, idx) => {
-      const isReg = Boolean(it.is_registered && it.building_id);
-      const distTxt = it.distance_m !== null && it.distance_m !== undefined
-        ? (it.distance_m >= 1000 ? `${(it.distance_m / 1000).toFixed(2)} km` : `${Math.round(it.distance_m)} m`)
-        : (it.distance_km !== null && it.distance_km !== undefined ? `${it.distance_km} km` : "");
-      const ob = new URLSearchParams({
-        name: it.name || "",
-        address: it.address || "",
-        district: it.district || "",
-        city: it.city || "",
-        state: it.state || "",
-        country: it.country || "",
-        category: it.category || "",
-        lat: it.lat !== null && it.lat !== undefined ? String(it.lat) : "",
-        lon: it.lon !== null && it.lon !== undefined ? String(it.lon) : "",
-        external_id: it.id || it.external_id || "",
-        source: it.source || "",
-      });
-      const outParams = new URLSearchParams({
-        mode: "outdoor",
-        dest_name: it.name || "",
-        dest_lat: it.lat !== null && it.lat !== undefined ? String(it.lat) : "",
-        dest_lon: it.lon !== null && it.lon !== undefined ? String(it.lon) : "",
-        dest_category: it.category || "",
-        dest_address: it.address || "",
-      });
-      const actionBtn = isReg
-        ? `<button type="button" class="btn btn-primary btn-sm" data-ext-open-reg="${it.building_id}">Open Indoor Map</button>`
-        : (isAdmin
-          ? `<button type="button" class="btn btn-primary btn-sm" data-ext-import="${idx}">Import Building</button>`
-          : `<a class="btn btn-outline btn-sm" href="/onboard?${ob.toString()}">Request Indoor Setup</a>`);
-      const outBtn = (it.lat !== null && it.lat !== undefined && it.lon !== null && it.lon !== undefined)
-        ? `<a class="btn btn-outline btn-sm" href="/navigation?${outParams.toString()}">Outdoor Route →</a>`
-        : "";
-      return `
-        <article class="feature-card" style="padding:13px;display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
-          <div>
-            <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
-              <span class="badge ${isReg ? "badge-teal" : "badge-amber"}" style="font-size:0.62rem;padding:2px 6px;">${isReg ? "Indoor Map Ready" : "No Indoor Map Yet"}</span>
-              ${distTxt ? `<span class="badge badge-grey" style="font-size:0.62rem;padding:2px 6px;">${CP.escapeHtml(distTxt)}</span>` : ""}
-            </div>
-            <strong style="font-size:0.9rem;color:var(--text-primary);display:block;">${CP.escapeHtml(it.name)}</strong>
-            <div class="text-xs text-muted">${CP.escapeHtml(it.category || "Building")}${it.address ? " · " + CP.escapeHtml(it.address) : ""}</div>
-          </div>
-          <div class="flex flex-wrap gap-2">${actionBtn}${outBtn}</div>
-        </article>
-      `;
-    }).join("");
-
-    listEl.querySelectorAll("[data-ext-open-reg]").forEach((obBtn) => {
-      obBtn.addEventListener("click", async () => {
-        els["nav-building"].value = obBtn.dataset.extOpenReg;
-        if (els["indoor-nearby-card"]) els["indoor-nearby-card"].open = false;
-        await onBuildingChange();
-        if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].scrollIntoView({ behavior: "smooth", block: "start" });
-      });
-    });
-    listEl.querySelectorAll("[data-ext-import]").forEach((impBtn) => {
-      impBtn.addEventListener("click", async () => {
-        const picked = items[Number(impBtn.dataset.extImport)];
-        impBtn.disabled = true;
-        impBtn.textContent = "Importing…";
-        const ir = await CP.apiFetch("/api/admin/buildings/import", {
-          method: "POST",
-          body: {
-            external_id: picked.id || picked.external_id || "",
-            name: picked.name,
-            category: picked.category,
-            address: picked.address,
-            city: picked.city || "",
-            district: picked.district || "",
-            state: picked.state || "",
-            country: picked.country || "India",
-            lat: picked.lat,
-            lon: picked.lon,
-            source: picked.source || "External Map",
-          },
-        });
-        if (ir.ok) {
-          CP.toast(`Imported '${picked.name}'! Open Admin Studio for one-time floor plan setup.`);
-          await loadBuildings();
-          els["nav-building"].value = String(ir.data.id);
-          await onBuildingChange();
-          impBtn.textContent = "Imported · Open Admin";
-          impBtn.onclick = () => { window.location.href = "/admin"; };
-          impBtn.disabled = false;
-        } else {
-          CP.toast(ir.data.error || "Import failed.", "error");
-          impBtn.disabled = false;
-          impBtn.textContent = "Import Building";
-        }
-      });
-    });
-  }
-
   async function checkIndoorPositioningAvailability(opts = {}) {
     const silent = Boolean(opts.silent);
     const statusBox = els["indoor-detect-status"];
@@ -2148,10 +1945,6 @@
     if (!startingInOutdoor) {
       checkIndoorPositioningAvailability({ silent: true });
     }
-    if (els["indoor-ext-count"] && els["indoor-ext-count"].textContent.trim() === "Checking GPS…") {
-      els["indoor-ext-count"].className = "badge badge-grey";
-      els["indoor-ext-count"].textContent = "Optional";
-    }
   }
 
   function updateBuildingMeta(bid) {
@@ -2334,7 +2127,12 @@
     const accessibleOnly = els["nav-accessible"].checked;
 
     if (!bid || !sId || !eId) {
-      els["route-error"].textContent = !bid ? "Select a building first." : (!sId ? "Scan a QR code or select your current location." : "Select a destination.");
+      const typedDest = els["indoor-dest-search"] ? els["indoor-dest-search"].value.trim() : "";
+      if (!bid && typedDest.length >= 2) {
+        await searchRealWorldDestination(typedDest);
+        return;
+      }
+      els["route-error"].textContent = !bid ? "Search and select a destination first." : (!sId ? "Scan a QR code or select your current location." : "Select a destination.");
       els["route-error"].style.display = "flex";
       return;
     }
@@ -3344,33 +3142,6 @@
     setSourceBadge(state.startSource);
     initVoiceEngine();
 
-    if (els["btn-back-to-discovery"]) {
-      els["btn-back-to-discovery"].addEventListener("click", () => {
-        if (els["indoor-nearby-card"]) {
-          els["indoor-nearby-card"].open = true;
-          els["indoor-nearby-card"].scrollIntoView({ behavior: "smooth", block: "start" });
-        }
-        if (discoveryMap) discoveryMap.invalidateSize();
-      });
-    }
-    if (els["btn-indoor-find-nearby"]) {
-      els["btn-indoor-find-nearby"].addEventListener("click", () => discoverNearbyExternalBuildings());
-    }
-    if (els["indoor-ext-cat"]) {
-      els["indoor-ext-cat"].addEventListener("change", () => {
-        if (state.lastGpsCoords || (els["indoor-ext-search"] && els["indoor-ext-search"].value.trim())) {
-          discoverNearbyExternalBuildings();
-        }
-      });
-    }
-    if (els["indoor-ext-search"]) {
-      els["indoor-ext-search"].addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          discoverNearbyExternalBuildings();
-        }
-      });
-    }
     if (els["indoor-building-search"]) {
       els["indoor-building-search"].addEventListener("input", (e) => {
         state.buildingSearchQuery = e.target.value;
@@ -3395,6 +3166,10 @@
     window.addEventListener("pagehide", stopContinuousIndoorTracking);
     if (els["indoor-dest-search"]) {
       els["indoor-dest-search"].addEventListener("input", (e) => {
+        if (els["indoor-voice-search-note"]) {
+          els["indoor-voice-search-note"].style.display = "none";
+          els["indoor-voice-search-note"].textContent = "";
+        }
         state.destSearchQuery = e.target.value;
         renderDestinationPicker();
         clearTimeout(geoDestTimer);
@@ -3402,6 +3177,15 @@
           geoDestTimer = setTimeout(() => searchRealWorldDestination(e.target.value), 320);
         } else if (els["indoor-geo-dest-results"]) {
           els["indoor-geo-dest-results"].style.display = "none";
+        }
+      });
+      els["indoor-dest-search"].addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          clearTimeout(geoDestTimer);
+          if (!els["nav-building"].value || !state.rooms.length) {
+            searchRealWorldDestination(e.target.value);
+          }
         }
       });
     }

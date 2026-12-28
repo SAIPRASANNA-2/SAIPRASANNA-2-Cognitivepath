@@ -1979,8 +1979,14 @@ _GENERIC_POI_TERMS = {
     "hospitals": "Hospitals and Clinics",
     "clinic": "Hospitals and Clinics",
     "clinics": "Hospitals and Clinics",
+    "doctor": "Hospitals and Clinics",
     "pharmacy": "Pharmacies",
     "pharmacies": "Pharmacies",
+    "medical shop": "Pharmacies",
+    "medical store": "Pharmacies",
+    "chemist": "Pharmacies",
+    "drugstore": "Pharmacies",
+    "medicine": "Pharmacies",
     "medical": "Hospitals and Clinics",
     "college": "Colleges and Universities",
     "colleges": "Colleges and Universities",
@@ -1992,6 +1998,8 @@ _GENERIC_POI_TERMS = {
     "station": "Railway Stations",
     "bus station": "Bus Stations",
     "bus stand": "Bus Stations",
+    "bus stop": "Bus Stations",
+    "bus terminal": "Bus Stations",
     "airport": "Airports",
     "bank": "Banks",
     "banks": "Banks",
@@ -2000,11 +2008,96 @@ _GENERIC_POI_TERMS = {
     "bank and atm": "Banks and ATMs",
     "banks and atms": "Banks and ATMs",
     "mall": "Shopping Malls",
+    "malls": "Shopping Malls",
     "shopping mall": "Shopping Malls",
+    "shopping malls": "Shopping Malls",
+    "shopping centre": "Shopping Malls",
+    "shopping center": "Shopping Malls",
     "hotel": "Hotels",
+    "hotels": "Hotels",
+    "restaurant": "Restaurants",
+    "restaurants": "Restaurants",
+    "cafe": "Restaurants",
+    "cafes": "Restaurants",
+    "bakery": "Restaurants",
+    "food": "Restaurants",
     "library": "Libraries",
+    "libraries": "Libraries",
+    "museum": "Museums",
+    "museums": "Museums",
     "government office": "Government Offices",
+    "govt office": "Government Offices",
+    "police": "Public Buildings",
+    "police station": "Public Buildings",
+    "post office": "Public Buildings",
+    "temple": "Religious Buildings",
+    "temples": "Religious Buildings",
+    "kovil": "Religious Buildings",
+    "koil": "Religious Buildings",
+    "church": "Religious Buildings",
+    "churches": "Religious Buildings",
+    "mosque": "Religious Buildings",
+    "mosques": "Religious Buildings",
+    "masjid": "Religious Buildings",
+    "gurudwara": "Religious Buildings",
+    "shrine": "Religious Buildings",
+    "place of worship": "Religious Buildings",
+    "religious building": "Religious Buildings",
+    "religious": "Religious Buildings",
 }
+
+_NEARBY_PREFIX_RE = re.compile(
+    r"^(?:find\s+|show\s+|search\s+)?(?:near\s*by|nearest|closest|around\s+here|local|any)\s+",
+    re.IGNORECASE,
+)
+_NEARBY_SUFFIX_RE = re.compile(
+    r"\s+(?:near\s+me|near\s*by|around\s+me|around\s+here|close\s+to\s+me|in\s+my\s+area|here)$",
+    re.IGNORECASE,
+)
+
+
+def _parse_nearby_intent(raw_q: str) -> tuple[bool, str, str | None]:
+    """Detect natural-language nearby queries like 'nearby temple', 'hospital near me', 'nearest atm'."""
+    text = re.sub(r"\s+", " ", (raw_q or "").strip())
+    low = text.lower()
+    is_nearby = False
+    cleaned = text
+    m1 = _NEARBY_PREFIX_RE.sub("", cleaned)
+    if m1 != cleaned:
+        is_nearby = True
+        cleaned = m1.strip()
+    m2 = _NEARBY_SUFFIX_RE.sub("", cleaned)
+    if m2 != cleaned:
+        is_nearby = True
+        cleaned = m2.strip()
+    # Also strip trailing 'me' if someone typed 'temple near'
+    cleaned_low = cleaned.lower().strip()
+    if cleaned_low.startswith("me "):
+        cleaned_low = cleaned_low[3:].strip()
+        cleaned = cleaned[3:].strip()
+    # Match exact generic POI term OR singular form without trailing 's'
+    cat = _GENERIC_POI_TERMS.get(cleaned_low)
+    if not cat and cleaned_low.endswith("s"):
+        cat = _GENERIC_POI_TERMS.get(cleaned_low[:-1])
+    if cat:
+        is_nearby = True
+    # Also catch phrases containing a strong POI keyword with nearby wording (e.g. "nearby shiva temple" stays custom nearby)
+    if not cat and is_nearby:
+        for kw, kw_cat in (
+            ("temple", "Religious Buildings"), ("kovil", "Religious Buildings"), ("koil", "Religious Buildings"),
+            ("church", "Religious Buildings"), ("mosque", "Religious Buildings"), ("masjid", "Religious Buildings"),
+            ("hospital", "Hospitals and Clinics"), ("clinic", "Hospitals and Clinics"),
+            ("pharmacy", "Pharmacies"), ("medical shop", "Pharmacies"),
+            ("atm", "ATMs"), ("bank", "Banks"),
+            ("college", "Colleges and Universities"), ("university", "Colleges and Universities"),
+            ("school", "Schools"), ("restaurant", "Restaurants"), ("hotel", "Hotels"),
+            ("bus stand", "Bus Stations"), ("bus station", "Bus Stations"), ("railway station", "Railway Stations"),
+            ("library", "Libraries"), ("mall", "Shopping Malls"),
+        ):
+            if cleaned_low == kw:
+                cat = kw_cat
+                break
+    return is_nearby, (cleaned or text), cat
 
 NEARBY_CATEGORY_ALLOWED = {
     "Hospitals and Clinics": ({"amenity", "healthcare"}, {"hospital", "clinic", "doctors", "health_centre", "healthcare"}),
@@ -2741,11 +2834,22 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
                     "message": "",
                 }
 
-        # Priority 2: Bounded OSM nearby search for generic category keywords ("hospital", "bank", "atm", etc.)
-        generic_cat = _GENERIC_POI_TERMS.get(q.lower())
+        # Priority 2: Detect natural-language nearby queries ("nearby temple", "hospital near me", "nearest atm", "bank", etc.)
+        is_nearby_intent, cleaned_q, generic_cat = _parse_nearby_intent(q)
         if generic_cat and lat is not None and lon is not None:
-            nb = search_nearby_places(lat, lon, category=generic_cat, q=q, radius_m=10000, limit=limit)
-            for p in nb.get("nearby_places") or []:
+            # Query clean category tags strictly around user's real GPS (5 km first, expand to 10 km only if empty).
+            # NEVER pass literal "nearby temple" as a name filter!
+            nb = search_nearby_places(lat, lon, category=generic_cat, q="", radius_m=5000, limit=limit)
+            places = list(nb.get("nearby_places") or [])
+            used_radius_km = 5
+            if not places:
+                nb = search_nearby_places(lat, lon, category=generic_cat, q="", radius_m=10000, limit=limit)
+                places = list(nb.get("nearby_places") or [])
+                used_radius_km = 10
+            for p in places:
+                dist_km = p.get("distance_km")
+                if dist_km is not None and float(dist_km) > 15.0:
+                    continue
                 k = (p["name"].lower(), round(p["lat"] or 0, 3), round(p["lon"] or 0, 3))
                 if k in seen:
                     continue
@@ -2764,22 +2868,32 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
                         "distance_km": p["distance_km"],
                         "is_registered": False,
                         "indoor_navigation_available": False,
-                        "badge_status": "Building discovered",
+                        "badge_status": "Nearby place",
                         "source": p["source"],
                     }
                 )
             results.sort(key=lambda r: (0 if r.get("is_registered") else 1, r.get("distance_km") if r.get("distance_km") is not None else 9999.0))
+            msg = nb.get("message", "")
+            if not results and not msg:
+                msg = f"No nearby {cleaned_q} found within {used_radius_km} km of your current location."
             return {
                 "ok": True,
                 "query": q,
                 "results": results[: max(1, min(limit, 20))],
                 "external_status": nb.get("external_status"),
-                "message": nb.get("message", ""),
+                "message": msg,
             }
 
+        # Effective search text strips "nearby" / "near me" so free-text search never fuzzy-matches "Nealey Road"!
+        effective_q = cleaned_q if is_nearby_intent else q
         ckey = _cache_key(
-            "dest_search_v2",
-            {"q": q.lower(), "lat": round(lat, 2) if lat is not None else None, "lon": round(lon, 2) if lon is not None else None},
+            "dest_search_v3",
+            {
+                "q": effective_q.lower(),
+                "nearby": is_nearby_intent,
+                "lat": round(lat, 2) if lat is not None else None,
+                "lon": round(lon, 2) if lon is not None else None,
+            },
         )
         cached, cached_src = _get_cached(ckey)
         ext_items = []
@@ -2788,74 +2902,135 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
             for raw_it in cached:
                 it_copy = dict(raw_it)
                 if lat is not None and lon is not None and it_copy.get("lat") is not None and it_copy.get("lon") is not None:
-                    it_copy["distance_km"] = round(_haversine_km(lat, lon, float(it_copy["lat"]), float(it_copy["lon"])), 2)
+                    dkm_c = round(_haversine_km(lat, lon, float(it_copy["lat"]), float(it_copy["lon"])), 2)
+                    if is_nearby_intent and dkm_c > 25.0:
+                        continue
+                    it_copy["distance_km"] = dkm_c
                 ext_items.append(it_copy)
             external_status = "cached"
         else:
-            # 2. Photon global search (handles prefixes, buildings, colleges, hospitals, stations, villages, cities!)
-            try:
-                params = {"q": q, "limit": 12, "lang": "en"}
-                if lat is not None and lon is not None:
-                    params["lat"] = lat
-                    params["lon"] = lon
-                    params["location_bias_scale"] = 0.6
-                resp = requests.get(
-                    PHOTON_SEARCH_URL,
-                    params=params,
-                    headers={"User-Agent": USER_AGENT},
-                    timeout=REQUEST_TIMEOUT_S,
-                )
-                if resp.ok and isinstance(resp.json(), dict):
-                    for f in resp.json().get("features") or []:
-                        props = f.get("properties") or {}
-                        coords = (f.get("geometry") or {}).get("coordinates") or [None, None]
-                        pname = (props.get("name") or "").strip()
-                        if not pname or len(coords) < 2:
-                            continue
-                        plon, plat = float(coords[0]), float(coords[1])
-                        dkm = _haversine_km(lat, lon, plat, plon) if (lat is not None and lon is not None) else None
-                        raw_cat = (props.get("osm_value") or props.get("type") or "Place").replace("_", " ").title()
-                        cat = _infer_category(f"{pname} {raw_cat}", fallback=raw_cat)
-                        addr_parts = [
-                            props.get("street", ""),
-                            props.get("city", "") or props.get("county", ""),
-                            props.get("state", ""),
-                            props.get("country", ""),
-                        ]
-                        ext_items.append(
-                            {
-                                "id": f"photon:{props.get('osm_type','')}:{props.get('osm_id','')}",
-                                "name": pname,
-                                "category": cat,
-                                "address": ", ".join(p for p in addr_parts if p and p.lower() != pname.lower()) or pname,
-                                "city": props.get("city") or props.get("county") or "",
-                                "state": props.get("state") or "",
-                                "country": props.get("country") or "",
-                                "lat": round(plat, 6),
-                                "lon": round(plon, 6),
-                                "distance_km": round(dkm, 2) if dkm is not None else None,
-                                "is_registered": False,
-                                "indoor_navigation_available": False,
-                                "badge_status": "Destination found (Outdoor)",
-                                "source": "OpenStreetMap Photon",
-                            }
-                        )
-                    external_status = "ok"
-                elif resp.status_code == 429:
-                    external_status = "rate_limited"
-                    external_msg = "Place search is temporarily busy. Please try again shortly."
-                else:
-                    external_status = "unavailable"
-            except requests.RequestException:
-                external_status = "unavailable"
-                external_msg = "Place search is temporarily unavailable."
-
-            # 2b. OpenStreetMap Nominatim fallback when Photon returns few/no results or is unreachable
-            if len(ext_items) < 4:
+            # 2. If user asked "nearby <custom>" with GPS, search Nominatim STRICTLY bounded within 20 km FIRST!
+            if is_nearby_intent and lat is not None and lon is not None:
                 try:
                     _polite_wait()
                     nom_params = {
-                        "q": q,
+                        "q": effective_q,
+                        "format": "jsonv2",
+                        "addressdetails": 1,
+                        "limit": max(10, min(limit, 20)),
+                        "accept-language": "en",
+                        "viewbox": _nominatim_viewbox(lat, lon, 20000),
+                        "bounded": 1,
+                    }
+                    nom_resp = requests.get(
+                        NOMINATIM_SEARCH_URL,
+                        params=nom_params,
+                        headers={"User-Agent": USER_AGENT},
+                        timeout=REQUEST_TIMEOUT_S,
+                    )
+                    if nom_resp.ok and isinstance(nom_resp.json(), list):
+                        for item in nom_resp.json():
+                            pname = (item.get("name") or (item.get("display_name") or "").split(",")[0]).strip()
+                            if not pname or item.get("lat") is None or item.get("lon") is None:
+                                continue
+                            plat, plon = float(item["lat"]), float(item["lon"])
+                            dkm = _haversine_km(lat, lon, plat, plon)
+                            if dkm > 25.0:
+                                continue
+                            addr_obj = item.get("address") or {}
+                            raw_cat = (item.get("type") or item.get("category") or "Place").replace("_", " ").title()
+                            cat = _infer_category(f"{pname} {raw_cat}", fallback=raw_cat)
+                            ext_items.append(
+                                {
+                                    "id": f"nominatim:{item.get('osm_type','')}:{item.get('osm_id','')}",
+                                    "name": pname,
+                                    "category": cat,
+                                    "address": item.get("display_name") or pname,
+                                    "city": addr_obj.get("city") or addr_obj.get("town") or addr_obj.get("village") or addr_obj.get("county") or "",
+                                    "state": addr_obj.get("state") or "",
+                                    "country": addr_obj.get("country") or "",
+                                    "lat": round(plat, 6),
+                                    "lon": round(plon, 6),
+                                    "distance_km": round(dkm, 2),
+                                    "is_registered": False,
+                                    "indoor_navigation_available": False,
+                                    "badge_status": "Nearby place",
+                                    "source": "OpenStreetMap Nominatim",
+                                }
+                            )
+                        external_status = "ok"
+                except requests.RequestException:
+                    external_status = "unavailable"
+                    external_msg = "Place search is temporarily unavailable."
+
+            # 2b. Photon global search (handles prefixes, buildings, colleges, hospitals, stations, villages, cities!)
+            if not is_nearby_intent or not ext_items:
+                try:
+                    params = {"q": effective_q, "limit": 12, "lang": "en"}
+                    if lat is not None and lon is not None:
+                        params["lat"] = lat
+                        params["lon"] = lon
+                        params["location_bias_scale"] = 0.2 if is_nearby_intent else 0.6
+                    resp = requests.get(
+                        PHOTON_SEARCH_URL,
+                        params=params,
+                        headers={"User-Agent": USER_AGENT},
+                        timeout=REQUEST_TIMEOUT_S,
+                    )
+                    if resp.ok and isinstance(resp.json(), dict):
+                        for f in resp.json().get("features") or []:
+                            props = f.get("properties") or {}
+                            coords = (f.get("geometry") or {}).get("coordinates") or [None, None]
+                            pname = (props.get("name") or "").strip()
+                            if not pname or len(coords) < 2:
+                                continue
+                            plon, plat = float(coords[0]), float(coords[1])
+                            dkm = _haversine_km(lat, lon, plat, plon) if (lat is not None and lon is not None) else None
+                            # Never return random results from another country when user asked for nearby places!
+                            if is_nearby_intent and dkm is not None and dkm > 25.0:
+                                continue
+                            raw_cat = (props.get("osm_value") or props.get("type") or "Place").replace("_", " ").title()
+                            cat = _infer_category(f"{pname} {raw_cat}", fallback=raw_cat)
+                            addr_parts = [
+                                props.get("street", ""),
+                                props.get("city", "") or props.get("county", ""),
+                                props.get("state", ""),
+                                props.get("country", ""),
+                            ]
+                            ext_items.append(
+                                {
+                                    "id": f"photon:{props.get('osm_type','')}:{props.get('osm_id','')}",
+                                    "name": pname,
+                                    "category": cat,
+                                    "address": ", ".join(p for p in addr_parts if p and p.lower() != pname.lower()) or pname,
+                                    "city": props.get("city") or props.get("county") or "",
+                                    "state": props.get("state") or "",
+                                    "country": props.get("country") or "",
+                                    "lat": round(plat, 6),
+                                    "lon": round(plon, 6),
+                                    "distance_km": round(dkm, 2) if dkm is not None else None,
+                                    "is_registered": False,
+                                    "indoor_navigation_available": False,
+                                    "badge_status": "Destination found (Outdoor)",
+                                    "source": "OpenStreetMap Photon",
+                                }
+                            )
+                        external_status = "ok"
+                    elif resp.status_code == 429:
+                        external_status = "rate_limited"
+                        external_msg = "Place search is temporarily busy. Please try again shortly."
+                    else:
+                        external_status = "unavailable"
+                except requests.RequestException:
+                    external_status = "unavailable"
+                    external_msg = "Place search is temporarily unavailable."
+
+            # 2c. OpenStreetMap Nominatim fallback when Photon returns few/no results or is unreachable
+            if len(ext_items) < 4 and not is_nearby_intent:
+                try:
+                    _polite_wait()
+                    nom_params = {
+                        "q": effective_q,
                         "format": "jsonv2",
                         "addressdetails": 1,
                         "limit": 10,
@@ -2905,8 +3080,8 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
                 except requests.RequestException:
                     pass
 
-            # 3. Also query Wikidata when query looks like an institution/landmark name & Photon has few close hits
-            if len(q) >= 4:
+            # 3. Also query Wikidata when query looks like a specific named institution/landmark (never for generic "nearby ..." searches)
+            if not is_nearby_intent and len(effective_q) >= 4:
                 wd_hits, wd_st, _ = _search_wikidata_buildings(
                     q, "", "", "", "", "", lat, lon
                 )
@@ -2945,12 +3120,14 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
             results.append(it)
 
     # Sort registered CognitivePath indoor venues first, then exact/substring match, then distance
-    ql = q.lower()
+    ql = (effective_q if is_nearby_intent else q).lower()
     results.sort(key=lambda r: (
         0 if (r.get("is_registered") and ql in (r["name"] or "").lower()) else 1,
         0 if (r["name"] or "").lower() == ql else (1 if ql in (r["name"] or "").lower() else 2),
         r.get("distance_km") if r.get("distance_km") is not None else 9999.0,
     ))
+    if not results and is_nearby_intent and not external_msg:
+        external_msg = f"No nearby {effective_q} found within 25 km of your current location."
     return {
         "ok": True,
         "query": q,
