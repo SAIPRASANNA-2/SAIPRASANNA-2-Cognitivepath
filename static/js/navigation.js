@@ -73,9 +73,11 @@
     state.destSearchQuery = "";
     state.destCategoryFilter = "all";
     state.destFloorFilter = "all";
+    state.demoModeActive = false;
 
     [
       "nav-building", "nav-building-meta", "nav-start", "nav-end", "nav-accessible",
+      "btn-launch-demo-indoor", "demo-mode-banner", "btn-demo-multifloor", "btn-demo-wrong-turn", "btn-exit-demo-indoor",
       "indoor-building-search", "indoor-building-list", "indoor-bldg-count",
       "indoor-start-card", "indoor-manual-fallback", "start-verified-badge",
       "position-confidence-pill", "btn-toggle-live-tracking",
@@ -582,12 +584,13 @@
     els["nav-source-badge"].className = `badge ${CP.sourceBadgeClass(source)}`;
     els["nav-source-badge"].innerHTML = `<span class="badge-dot"></span>${CP.escapeHtml(source)}`;
     if (els["start-verified-badge"]) {
+      const isDemo = source === "Simulated Demo Position";
       const ok = source === "Camera Landmark Identified" || source === "BLE Beacon Detected" || source === "Wi-Fi Position Detected" || source === "Wi-Fi RTT Detected";
       const manual = source === "Manually Selected";
-      els["start-verified-badge"].className = `badge ${ok ? "badge-teal" : (manual ? "badge-amber" : "badge-grey")}`;
-      els["start-verified-badge"].textContent = ok
-        ? (source === "Camera Landmark Identified" ? "QR Verified" : "Auto Verified")
-        : (manual ? "Manual Start" : "Not Verified");
+      els["start-verified-badge"].className = `badge ${isDemo ? "badge-amber" : (ok ? "badge-teal" : (manual ? "badge-amber" : "badge-grey"))}`;
+      els["start-verified-badge"].textContent = isDemo
+        ? "DEMO · Simulated"
+        : (ok ? (source === "Camera Landmark Identified" ? "QR Verified" : "Auto Verified") : (manual ? "Manual Start" : "Not Verified"));
     }
     updateCurrentIndoorSummary();
     updateFlowStrip();
@@ -708,6 +711,146 @@
       reception: "Reception",
     };
     return mapLabels[String(roomType || "").toLowerCase()] || (roomType || "Room");
+  }
+
+  /* ---------------- Clearly Labelled DEMO MODE (Real Supabase Sample Graph) ---------------- */
+  async function launchDemoIndoorNavigation() {
+    state.demoModeActive = true;
+    if (els["demo-mode-banner"]) els["demo-mode-banner"].style.display = "flex";
+    if (els["btn-launch-demo-indoor"]) {
+      els["btn-launch-demo-indoor"].textContent = "Demo Active";
+      els["btn-launch-demo-indoor"].className = "btn btn-amber";
+    }
+    if (els["indoor-detect-status"]) els["indoor-detect-status"].style.display = "none";
+
+    // Fetch real existing sample building & navigation graph from Supabase (explicit include_demo=1 ONLY in Demo Mode)
+    const res = await CP.apiFetch("/api/buildings?include_demo=1");
+    if (!res.ok) {
+      CP.toast("Could not load demo building right now.", "error");
+      return;
+    }
+    const demoBuildings = (res.data.buildings || []).filter((b) => Boolean(b.is_demo));
+    if (!demoBuildings.length) {
+      CP.toast("No demo building found in database.", "warn");
+      return;
+    }
+    // Load Academic Block A (Demo) first if available (3 floors: Ground/1st/2nd, Library, Labs, Lift, Stairs)
+    const preferred = demoBuildings.find((b) => String(b.code || "").toUpperCase() === "ACAD-DEMO") || demoBuildings[0];
+    state.buildings = demoBuildings;
+    els["nav-building"].innerHTML =
+      `<option value="">Select a demo building</option>` +
+      demoBuildings.map((b) => `<option value="${b.id}">${CP.escapeHtml(b.name)} [DEMO]</option>`).join("");
+    els["nav-building"].value = String(preferred.id);
+
+    await onBuildingChange();
+
+    // Pick a sensible simulated starting point (Main Entrance / Reception on Ground Floor)
+    const groundFloor = state.floors.find((f) => Number(f.floor_number) === 0) || state.floors[0];
+    const startRoom = state.rooms.find(
+      (r) => groundFloor && r.floor_id === groundFloor.id && ["entrance", "reception"].includes(String(r.room_type || "").toLowerCase())
+    ) || state.rooms.find((r) => groundFloor && r.floor_id === groundFloor.id) || state.rooms[0];
+
+    if (startRoom && startRoom.node_id) {
+      els["nav-start"].value = String(startRoom.node_id);
+      state.currentNodeId = Number(startRoom.node_id);
+      setSourceBadge("Simulated Demo Position");
+      setPositionConfidence("approximate", null);
+      if (els["position-confidence-pill"]) {
+        els["position-confidence-pill"].className = "badge badge-amber";
+        els["position-confidence-pill"].textContent = "DEMO DATA · Simulated Start";
+      }
+      if (els["indoor-nearby-card"]) els["indoor-nearby-card"].style.display = "none";
+      if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].style.display = "block";
+      await loadFloorMap(startRoom.floor_id);
+      if (map && map.focusOnNode) map.focusOnNode(startRoom.node_id, 1.15);
+      renderDestinationPicker();
+      updateCurrentIndoorSummary(`DEMO: ${startRoom.name} · ${startRoom.floor_label}`);
+      updateFlowStrip();
+
+      // Auto-select Library or a multi-floor destination? Let's pre-calculate an immediate working multi-floor route via lift!
+      const libOrUpper = state.rooms.find(
+        (r) => r.node_id && r.node_id !== startRoom.node_id && r.floor_id !== startRoom.floor_id && !["stairs", "lift"].includes(String(r.room_type || "").toLowerCase())
+      ) || state.rooms.find((r) => r.node_id && r.node_id !== startRoom.node_id);
+
+      if (libOrUpper) {
+        if (els["nav-accessible"]) els["nav-accessible"].checked = true;
+        els["nav-end"].value = String(libOrUpper.node_id);
+        renderDestinationPicker();
+        await calculateRoute();
+      }
+      const floorCard = els["indoor-floor-map-card"];
+      if (floorCard) floorCard.scrollIntoView({ behavior: "smooth", block: "start" });
+      CP.toast(`DEMO MODE loaded: ${preferred.name}. Simulated start at ${startRoom.name}.`);
+    }
+  }
+
+  async function demoRunMultiFloorViaLift() {
+    if (!state.demoModeActive) {
+      await launchDemoIndoorNavigation();
+      return;
+    }
+    const groundFloor = state.floors.find((f) => Number(f.floor_number) === 0) || state.floors[0];
+    const startRoom = state.rooms.find(
+      (r) => groundFloor && r.floor_id === groundFloor.id && ["entrance", "reception"].includes(String(r.room_type || "").toLowerCase())
+    ) || state.rooms[0];
+    const upperRoom = state.rooms.find(
+      (r) => groundFloor && r.floor_id !== groundFloor.id && !["stairs", "lift"].includes(String(r.room_type || "").toLowerCase())
+    );
+    if (!startRoom || !upperRoom) {
+      CP.toast("No multi-floor room pair found in demo building.", "warn");
+      return;
+    }
+    els["nav-start"].value = String(startRoom.node_id);
+    els["nav-end"].value = String(upperRoom.node_id);
+    if (els["nav-accessible"]) els["nav-accessible"].checked = true;
+    state.currentNodeId = Number(startRoom.node_id);
+    setSourceBadge("Simulated Demo Position");
+    await calculateRoute();
+    CP.toast(`DEMO multi-floor route via elevator: ${startRoom.name} → ${upperRoom.name} (${upperRoom.floor_label}).`);
+    if (state.activeRoute) {
+      speak(`Demo route ready via lift from ${startRoom.name} to ${upperRoom.name} on ${upperRoom.floor_label}.`, { force: true });
+    }
+  }
+
+  async function demoSimulateWrongTurn() {
+    if (!state.demoModeActive || !state.activeRoute) {
+      CP.toast("Launch Demo Indoor Navigation and calculate a route first.", "warn");
+      return;
+    }
+    const routeSet = new Set(state.activeRoute.node_ids || []);
+    const offRouteRoom = state.rooms.find(
+      (r) => r.node_id && !routeSet.has(r.node_id) && r.node_id !== Number(els["nav-end"].value)
+    ) || state.rooms.find((r) => r.node_id && r.node_id !== state.currentNodeId && r.node_id !== Number(els["nav-end"].value));
+    if (!offRouteRoom) {
+      CP.toast("No alternate room available to simulate a wrong turn.", "warn");
+      return;
+    }
+    const fakeLm = {
+      name: `${offRouteRoom.name} (Simulated)`,
+      building_id: Number(els["nav-building"].value),
+      building_name: state.buildings.find((b) => b.id === Number(els["nav-building"].value))?.name || "Demo Building",
+      floor_id: offRouteRoom.floor_id,
+      floor_label: offRouteRoom.floor_label,
+      node_id: offRouteRoom.node_id,
+    };
+    await applyConfirmedLandmark(fakeLm, "Camera Landmark Identified");
+    setSourceBadge("Simulated Demo Position");
+    if (els["position-confidence-pill"]) {
+      els["position-confidence-pill"].className = "badge badge-amber";
+      els["position-confidence-pill"].textContent = "DEMO DATA · Wrong-Turn Test";
+    }
+  }
+
+  async function exitDemoIndoorNavigation() {
+    state.demoModeActive = false;
+    if (els["demo-mode-banner"]) els["demo-mode-banner"].style.display = "none";
+    if (els["btn-launch-demo-indoor"]) {
+      els["btn-launch-demo-indoor"].textContent = "▶ Try Demo Indoor Navigation";
+      els["btn-launch-demo-indoor"].className = "btn btn-primary";
+    }
+    cancelSpeech();
+    await loadBuildings();
+    CP.toast("Exited Demo Mode — back to Real Indoor Navigation.");
   }
 
   /* ---------------- Cognitive Accessibility: Favourites, Voice Search & Calm Help/SOS ---------------- */
@@ -1477,6 +1620,12 @@
       if (coords) state.lastGpsCoords = coords;
     }
 
+    // Don't leave #indoor-detect-status stuck forever if GPS prompt hangs
+    if (!silent && !coords && statusBox) {
+      statusBox.className = "alert alert-warn text-xs mt-3";
+      statusBox.style.display = "flex";
+    }
+    if (state.demoModeActive) return;
     // Step 2: Only trigger interactive BLE scan when user clicked Auto-Detect directly
     const bleSightings = (!silent) ? await tryWebBluetoothScan() : [];
 
@@ -1678,6 +1827,20 @@
     els["nav-building"].value = "";
     showEmptyIndoorState();
     checkIndoorPositioningAvailability({ silent: true });
+    // Safety watchdog: never let badges remain stuck on "Checking..." if browser ignores GPS prompt
+    setTimeout(() => {
+      if (state.demoModeActive) return;
+      const b = els["start-verified-badge"];
+      if (b && b.textContent.trim() === "Checking…") {
+        b.className = "badge badge-grey";
+        b.textContent = "Not Verified";
+      }
+      const c = els["indoor-ext-count"];
+      if (c && c.textContent.trim() === "Checking GPS…") {
+        c.className = "badge badge-grey";
+        c.textContent = "Ready";
+      }
+    }, 6500);
   }
 
   function updateBuildingMeta(bid) {
@@ -2951,6 +3114,11 @@
 
     window.CP_VOICE_SPEAK = speak;
     window.CP_VOICE_CANCEL = cancelSpeech;
+    if (els["btn-launch-demo-indoor"]) els["btn-launch-demo-indoor"].addEventListener("click", launchDemoIndoorNavigation);
+    if (els["btn-demo-multifloor"]) els["btn-demo-multifloor"].addEventListener("click", demoRunMultiFloorViaLift);
+    if (els["btn-demo-wrong-turn"]) els["btn-demo-wrong-turn"].addEventListener("click", demoSimulateWrongTurn);
+    if (els["btn-exit-demo-indoor"]) els["btn-exit-demo-indoor"].addEventListener("click", exitDemoIndoorNavigation);
+
     if (els["btn-need-help-top"]) els["btn-need-help-top"].addEventListener("click", openHelpModal);
     if (els["ctrl-need-help"]) els["ctrl-need-help"].addEventListener("click", openHelpModal);
     if (els["btn-help-close"]) els["btn-help-close"].addEventListener("click", () => els["help-sos-modal"].classList.remove("open"));

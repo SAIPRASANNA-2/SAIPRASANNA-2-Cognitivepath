@@ -192,9 +192,24 @@
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h2 class="card-title" style="font-size:1.45rem;margin:0;">Indoor Navigation</h2>
-          <p class="text-sm text-muted" style="margin:4px 0 0;">Select a building, verify your starting point, and choose where you want to go.</p>
+          <p class="text-sm text-muted" style="margin:4px 0 0;">Real indoor maps appear automatically once published. Use Demo Mode below to preview multi-floor accessible navigation.</p>
         </div>
-        <span id="nav-source-badge" class="badge badge-danger"><span class="badge-dot"></span>Indoor Location Unavailable</span>
+        <div class="flex flex-wrap items-center gap-2">
+          <button id="btn-launch-demo-indoor" class="btn btn-primary" type="button">▶ Try Demo Indoor Navigation</button>
+          <span id="nav-source-badge" class="badge badge-danger"><span class="badge-dot"></span>Indoor Location Unavailable</span>
+        </div>
+      </div>
+      <!-- Clear Demo Mode Banner (ONLY visible when Demo Mode is active) -->
+      <div id="demo-mode-banner" class="alert alert-warn mb-3" style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;" role="status">
+        <div>
+          <strong>DEMO DATA — Simulated Indoor Position</strong>
+          <span class="text-xs" style="margin-left:6px;">Showing sample multi-floor layout (not an actual KLU floor plan and not real GPS/BLE detection).</span>
+        </div>
+        <div class="flex flex-wrap gap-2">
+          <button id="btn-demo-multifloor" class="btn btn-primary btn-sm" type="button">Demo: Upper Floor via Lift</button>
+          <button id="btn-demo-wrong-turn" class="btn btn-amber btn-sm" type="button">Simulate Wrong Turn</button>
+          <button id="btn-exit-demo-indoor" class="btn btn-outline btn-sm" type="button">Exit Demo Mode</button>
+        </div>
       </div>
       <div class="indoor-flow-strip" aria-label="Indoor navigation steps">
         <span class="indoor-flow-step active" id="flow-step-building">1. Building</span>
@@ -453,7 +468,7 @@
               <h2 class="card-title" style="font-size:1.2rem;margin:0;">Nearby Real Buildings</h2>
               <p class="card-subtitle" style="margin:2px 0 0;">Live discovery near your GPS — select any building for Outdoor Directions, Import, or Indoor Map.</p>
             </div>
-            <span id="indoor-ext-count" class="badge badge-grey">Checking GPS…</span>
+            <span id="indoor-ext-count" class="badge badge-grey">Ready</span>
           </div>
 
           <div class="flex flex-wrap gap-2 mb-3">
@@ -473,7 +488,7 @@
           </div>
 
           <div id="indoor-discovery-map" class="outdoor-map-box" style="height:300px;min-height:260px;margin-bottom:12px;" aria-label="Map showing your GPS location and nearby real buildings"></div>
-          <div id="indoor-ext-status" class="text-xs text-muted mb-2">Waiting for GPS to discover nearby buildings…</div>
+          <div id="indoor-ext-status" class="text-xs text-muted mb-2">Click Find Nearby Buildings or search any hospital, college, school, or mall above.</div>
           <div id="indoor-ext-list" class="features-grid" style="max-height:360px;overflow-y:auto;padding-right:4px;"></div>
         </section>
 
@@ -617,7 +632,7 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228m"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228n"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},
