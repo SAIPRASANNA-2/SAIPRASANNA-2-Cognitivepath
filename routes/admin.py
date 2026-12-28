@@ -872,6 +872,85 @@ def _read_floor_calibration(sb, floor_id: int):
     return rows[0], cal
 
 
+@admin_bp.route("/floors/<int:floor_id>/confirm-scanned-landmark", methods=["POST"])
+@admin_required
+def api_confirm_scanned_landmark(floor_id: int):
+    """
+    Save an admin-confirmed camera observation (door, corridor, stairs, lift, sign, or room)
+    to Supabase as a draft navigation node + landmark without generating imaginary rooms.
+    Always returns live graph validation so unroutable maps are never claimed as complete.
+    """
+    data = get_json_body()
+    name = (data.get("name") or "").strip()
+    landmark_type = (data.get("landmark_type") or "sign").strip().lower()
+    allowed_types = {"door", "corridor", "stairs", "lift", "exit", "entrance", "reception", "library", "lab", "room", "sign", "qr", "facility"}
+    if len(name) < 2:
+        return jsonify({"ok": False, "error": "Confirmed landmark name is required."}), 400
+    if landmark_type not in allowed_types:
+        landmark_type = "sign"
+    try:
+        svg_x = float(data["svg_x"])
+        svg_y = float(data["svg_y"])
+    except (KeyError, TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Valid floor-plan coordinates (svg_x, svg_y) are required."}), 400
+
+    sb = get_supabase_admin()
+    f_rows = sb.table("floors").select("*").eq("id", int(floor_id)).limit(1).execute().data
+    if not f_rows:
+        return jsonify({"ok": False, "error": "Floor not found."}), 404
+    floor = f_rows[0]
+    bid = int(floor["building_id"])
+    w = float(floor.get("map_width") or 1000.0)
+    h = float(floor.get("map_height") or 620.0)
+    if not (0.0 <= svg_x <= w and 0.0 <= svg_y <= h):
+        return jsonify({"ok": False, "error": f"Coordinates must lie within floor plan bounds (0..{int(w)}, 0..{int(h)})."}), 400
+
+    node_type = landmark_type if landmark_type in {"corridor", "stairs", "lift", "exit", "entrance", "room"} else "junction"
+    node_ins = sb.table("navigation_nodes").insert(
+        {
+            "floor_id": int(floor_id),
+            "label": name,
+            "node_type": node_type,
+            "svg_x": svg_x,
+            "svg_y": svg_y,
+            "accessible": 0 if landmark_type == "stairs" else 1,
+        }
+    ).execute().data
+    node_id = node_ins[0]["id"] if node_ins else None
+
+    lm_ins = sb.table("landmarks").insert(
+        {
+            "building_id": bid,
+            "floor_id": int(floor_id),
+            "node_id": node_id,
+            "name": name,
+            "landmark_type": landmark_type,
+            "sign_text": (data.get("sign_text") or name.upper()).strip(),
+            "qr_code_value": (data.get("qr_code_value") or "").strip() or None,
+            "description": (data.get("description") or "Confirmed via camera-assisted environment scan.").strip(),
+            "svg_x": svg_x,
+            "svg_y": svg_y,
+            "confidence_threshold": 0.65,
+        }
+    ).execute().data
+
+    validation = validate_building_graph(bid)
+    return jsonify(
+        {
+            "ok": True,
+            "node_id": node_id,
+            "landmark": lm_ins[0] if lm_ins else None,
+            "routable": bool(validation.get("healthy")),
+            "validation": validation,
+            "message": (
+                f"Confirmed '{name}' saved. Building map is connected and routable."
+                if validation.get("healthy")
+                else f"Confirmed '{name}' saved as draft landmark. Connect walkable corridor/lift/stairs paths before publishing."
+            ),
+        }
+    ), 201
+
+
 @admin_bp.route("/floors/<int:floor_id>/positioning", methods=["GET"])
 @admin_required
 def api_get_floor_positioning(floor_id: int):

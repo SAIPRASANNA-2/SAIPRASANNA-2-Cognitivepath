@@ -110,7 +110,7 @@
       "camera-video", "camera-placeholder", "camera-reticle", "camera-canvas",
       "camera-status-badge", "camera-device-label", "camera-detected-landmark",
       "btn-cam-start", "btn-cam-scan", "btn-cam-switch", "btn-cam-stop",
-      "btn-cam-capture", "landmark-upload",
+      "btn-cam-capture", "btn-cam-describe", "indoor-capabilities-live", "landmark-upload",
       "manual-sign-input", "btn-manual-sign", "camera-result",
     ].forEach((id) => { els[id] = document.getElementById(id); });
   }
@@ -2800,6 +2800,7 @@
     els["btn-cam-start"].disabled = true;
     els["btn-cam-stop"].disabled = false;
     els["btn-cam-capture"].disabled = false;
+    if (els["btn-cam-describe"]) els["btn-cam-describe"].disabled = false;
     els["btn-cam-scan"].disabled = false;
 
     setCameraStatus("Camera Active", "badge-teal");
@@ -2819,6 +2820,7 @@
     els["btn-cam-start"].disabled = false;
     els["btn-cam-stop"].disabled = true;
     els["btn-cam-capture"].disabled = true;
+    if (els["btn-cam-describe"]) els["btn-cam-describe"].disabled = true;
     els["btn-cam-scan"].disabled = true;
     els["btn-cam-switch"].disabled = true;
     setCameraStatus("Inactive", "badge-grey");
@@ -2965,6 +2967,64 @@
   function toggleContinuousScan() {
     if (state.scanningActive) stopContinuousScan();
     else startContinuousScan();
+  }
+
+  async function describeSurroundings() {
+    if (!state.cameraStream) {
+      CP.toast("Open the camera first to describe visible surroundings.", "warn");
+      return;
+    }
+    const dataUrl = grabScaledFrameDataUrl(640, 0.8);
+    if (!dataUrl) {
+      CP.toast("Camera is still warming up. Try again in a moment.", "warn");
+      return;
+    }
+    const btn = els["btn-cam-describe"];
+    if (btn) { btn.disabled = true; btn.textContent = "Analyzing…"; }
+    const res = await CP.apiFetch("/api/landmarks/analyze-scene", {
+      method: "POST",
+      body: { image_data: dataUrl },
+    });
+    if (btn) { btn.disabled = false; btn.textContent = "Describe Surroundings (Scene Cues Only)"; }
+
+    const box = els["camera-result"];
+    if (!box) return;
+    box.style.display = "block";
+    if (!res.ok) {
+      box.innerHTML = `<div class="alert alert-warn text-xs" style="margin-bottom:0;">${CP.escapeHtml((res.data && res.data.error) || "Could not analyze surroundings right now.")}</div>`;
+      return;
+    }
+    const d = res.data || {};
+    const cuesHtml = (d.cues || []).map((c) =>
+      `<span class="badge badge-grey" style="font-size:0.65rem;padding:2px 6px;">${CP.escapeHtml(c.label)}</span>`
+    ).join(" ");
+    box.innerHTML = `
+      <div class="alert alert-info text-xs" style="flex-direction:column;gap:5px;margin-bottom:0;">
+        <div><strong>Scene Cue (Not Localization):</strong> ${CP.escapeHtml(d.spoken_description || "")}</div>
+        ${cuesHtml ? `<div class="flex flex-wrap gap-1">${cuesHtml}</div>` : ""}
+        <div style="opacity:0.85;">${CP.escapeHtml(d.honest_note || "")}</div>
+      </div>
+    `;
+    if (d.spoken_description) speak(d.spoken_description, { force: true });
+  }
+
+  async function loadPositioningCapabilities() {
+    const el = els["indoor-capabilities-live"];
+    if (!el) return;
+    const res = await CP.apiFetch("/api/locations/indoor-capabilities");
+    if (!res.ok || !res.data || !Array.isArray(res.data.technologies)) {
+      el.textContent = "Could not load platform capabilities right now.";
+      return;
+    }
+    el.innerHTML =
+      `<div style="margin-bottom:4px;"><strong>Platform:</strong> ${CP.escapeHtml(res.data.platform || "")}</div>` +
+      `<ul style="margin:4px 0 0 18px;padding:0;line-height:1.5;">` +
+      res.data.technologies.map((t) => {
+        const flag = t.web_supported ? "Web Ready" : "Native / Hardware Required";
+        const note = t.web_note || t.accuracy_note || "";
+        return `<li><strong>${CP.escapeHtml(t.name)}</strong> [${flag}]: ${CP.escapeHtml(note)} <em>(${CP.escapeHtml(t.requires_hardware || "")})</em></li>`;
+      }).join("") +
+      `</ul>`;
   }
 
   async function captureAndIdentify() {
@@ -3435,6 +3495,7 @@
     els["btn-cam-switch"].addEventListener("click", switchCamera);
     els["btn-cam-stop"].addEventListener("click", stopCamera);
     els["btn-cam-capture"].addEventListener("click", captureAndIdentify);
+    if (els["btn-cam-describe"]) els["btn-cam-describe"].addEventListener("click", describeSurroundings);
     els["landmark-upload"].addEventListener("change", (e) => {
       if (e.target.files && e.target.files[0]) uploadLandmarkImage(e.target.files[0]);
     });
@@ -3497,5 +3558,6 @@
     bindShortcuts();
     loadBuildings();
     loadFavouriteDestinations();
+    loadPositioningCapabilities();
   });
 })();

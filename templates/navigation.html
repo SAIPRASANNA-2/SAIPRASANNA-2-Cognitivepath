@@ -274,13 +274,8 @@
           <div id="indoor-detect-status" class="alert alert-warn text-xs mt-3" style="display:none;flex-direction:column;margin-bottom:0;" role="status" aria-live="polite"></div>
 
           <details class="mt-2">
-            <summary class="text-xs" style="cursor:pointer;color:var(--text-muted);font-weight:600;">Hardware &amp; Infrastructure Requirements</summary>
-            <ul class="text-xs text-muted" style="margin:6px 0 0 18px;padding:0;line-height:1.55;">
-              <li><strong>BLE Beacons:</strong> Install iBeacon/Eddystone beacons every 8–12 m and map UUIDs + floor coordinates in Admin Studio.</li>
-              <li><strong>Wi-Fi RTT / Fingerprinting:</strong> Requires an Android companion app (802.11mc) or RTLS gateway; web browsers block raw Wi-Fi RSSI scans.</li>
-              <li><strong>Compatibility:</strong> Web Bluetooth requires HTTPS and user permission (Chromium Android/Desktop; limited on iOS Safari).</li>
-              <li><strong>Accuracy:</strong> Outdoor GPS only identifies your building — never your indoor floor or room.</li>
-            </ul>
+            <summary class="text-xs" style="cursor:pointer;color:var(--text-muted);font-weight:600;">Platform Capabilities &amp; Hardware Requirements</summary>
+            <div id="indoor-capabilities-live" class="text-xs text-muted" style="margin:6px 0 0;line-height:1.55;">Loading platform capabilities…</div>
           </details>
 
           <!-- Manual Building & Starting Point Fallback (collapsible like Outdoor's Enter Manually) -->
@@ -335,6 +330,7 @@
             <button id="btn-cam-scan" class="btn btn-primary" type="button" disabled aria-pressed="false">Start Scanning</button>
             <button id="btn-cam-capture" class="btn btn-outline" type="button" disabled>Scan QR Code</button>
             <button id="btn-cam-stop" class="btn btn-danger" type="button" disabled>Stop Camera</button>
+            <button id="btn-cam-describe" class="btn btn-outline btn-sm cam-span-2" type="button" disabled>Describe Surroundings (Scene Cues Only)</button>
             <button id="btn-cam-switch" class="btn btn-outline btn-sm cam-span-2" type="button" disabled>Switch Camera</button>
           </div>
 
@@ -643,7 +639,7 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228o"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228p"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},

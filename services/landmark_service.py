@@ -413,3 +413,179 @@ def match_manual_sign_text(sign_text: str, building_id: int | None = None) -> di
         "landmark": None,
         "message": "No registered landmark matched that sign text. Select Building → Floor → Starting Location manually.",
     }
+
+
+def analyze_indoor_scene(
+    image_bytes: bytes | None = None,
+    data_url: str | None = None,
+) -> dict:
+    """
+    Assistive OpenCV geometric scene analysis for doors, corridors, stairs, signs, and obstacles.
+    STRICT HONESTY CONTRACT:
+      - Uses classical OpenCV edge/line/contour geometry (NOT a trained YOLO/deep object detector).
+      - Explicitly sets `is_localization: False` — scene description NEVER determines exact room/floor.
+      - Provides calm, cautious spoken wording only when lighting/sharpness are adequate.
+    """
+    img = None
+    try:
+        if image_bytes:
+            img = _decode_image_bytes(image_bytes)
+        elif data_url:
+            img = _decode_data_url(data_url)
+    except Exception as exc:
+        return {"ok": False, "error": f"Could not decode image data: {exc}"}
+
+    if img is None:
+        return {"ok": False, "error": "Invalid or unreadable image frame."}
+
+    # Resize to deterministic analysis width for consistent Vercel serverless latency
+    h0, w0 = img.shape[:2]
+    if w0 > 640:
+        scale = 640.0 / float(w0)
+        img = cv2.resize(img, (640, max(1, int(round(h0 * scale)))), interpolation=cv2.INTER_AREA)
+
+    h, w = img.shape[:2]
+    quality = _compute_image_quality(img)
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+    blurred = cv2.GaussianBlur(gray, (5, 5), 0)
+    edges = cv2.Canny(blurred, 65, 165)
+
+    # Check QR first (real exact decoder — separate from localization confirmation)
+    qr_detected = ""
+    if hasattr(cv2, "QRCodeDetector"):
+        try:
+            decoded, _, _ = cv2.QRCodeDetector().detectAndDecode(img)
+            if decoded:
+                qr_detected = decoded.strip()
+        except cv2.error:
+            qr_detected = ""
+
+    # 1. Hough lines for doorway verticals & corridor perspective diagonals
+    lines = cv2.HoughLinesP(
+        edges,
+        rho=1,
+        theta=np.pi / 180.0,
+        threshold=55,
+        minLineLength=max(40, int(h * 0.16)),
+        maxLineGap=14,
+    )
+    vertical_xs: list[float] = []
+    diagonal_count = 0
+    horizontal_bands: list[int] = []
+    if lines is not None:
+        # Handle both OpenCV 4.x shape (N, 1, 4) and OpenCV 5.x shape (N, 4)
+        for ln in lines.reshape(-1, 4):
+            x1, y1, x2, y2 = [float(v) for v in ln]
+            dx = abs(x2 - x1)
+            dy = abs(y2 - y1)
+            if dx < 12 and dy > h * 0.25:
+                vertical_xs.append((x1 + x2) / 2.0)
+            elif dy < 12 and dx > w * 0.25:
+                horizontal_bands.append(int((y1 + y2) / 2.0))
+            elif dx > 15 and dy > 15:
+                slope = dy / max(dx, 1.0)
+                if 0.25 <= slope <= 2.4:
+                    diagonal_count += 1
+
+    # Detect doorway pair: two separated strong vertical lines framing central width
+    vertical_xs.sort()
+    has_door_pair = False
+    if len(vertical_xs) >= 2:
+        for i in range(len(vertical_xs)):
+            for j in range(i + 1, len(vertical_xs)):
+                gap = vertical_xs[j] - vertical_xs[i]
+                if 0.18 * w <= gap <= 0.72 * w:
+                    has_door_pair = True
+                    break
+            if has_door_pair:
+                break
+
+    # 2. Stacked horizontal edge clusters (staircase cue) using Sobel-Y projection
+    sobel_y = np.abs(cv2.Sobel(blurred, cv2.CV_64F, 0, 1, ksize=3))
+    mid_band = sobel_y[int(h * 0.25):int(h * 0.92), int(w * 0.15):int(w * 0.85)]
+    row_energy = np.mean(mid_band, axis=1) if mid_band.size else np.array([])
+    stair_peaks = 0
+    if row_energy.size >= 20:
+        thresh = float(np.mean(row_energy) + 1.15 * np.std(row_energy))
+        in_peak = False
+        for val in row_energy:
+            if val > thresh and not in_peak:
+                stair_peaks += 1
+                in_peak = True
+            elif val <= thresh * 0.8:
+                in_peak = False
+    possible_stairs = stair_peaks >= 5 and len(horizontal_bands) >= 4
+
+    # 3. Near-field obstacle clutter in lower-center walkway region
+    walk_roi = edges[int(h * 0.58):, int(w * 0.2):int(w * 0.8)]
+    walk_density = float(np.count_nonzero(walk_roi)) / float(max(1, walk_roi.size))
+    possible_obstacle = walk_density >= 0.11
+    possible_corridor = diagonal_count >= 4 and walk_density < 0.085
+
+    # 4. Wall sign rectangular high-contrast region candidate (upper 60% of frame)
+    upper_edges = edges[:int(h * 0.6), :]
+    contours, _ = cv2.findContours(upper_edges, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+    sign_rects = 0
+    for c in contours:
+        area = cv2.contourArea(c)
+        if area < (w * h * 0.012) or area > (w * h * 0.28):
+            continue
+        peri = cv2.arcLength(c, True)
+        approx = cv2.approxPolyDP(c, 0.03 * peri, True)
+        if len(approx) == 4:
+            rx, ry, rw, rh = cv2.boundingRect(approx)
+            aspect = rw / float(max(1, rh))
+            if 1.1 <= aspect <= 4.5:
+                sign_rects += 1
+
+    cues: list[dict] = []
+    spoken_parts: list[str] = []
+
+    if quality["low_light"]:
+        spoken_parts.append("Lighting is dim.")
+    if quality["blurry"]:
+        spoken_parts.append("The picture looks blurry. Hold steady and try again.")
+    if qr_detected:
+        cues.append({"type": "qr_code", "label": "QR marker visible", "confidence": 0.96, "value": qr_detected})
+        spoken_parts.append("A QR marker is visible in front of you.")
+    if not quality["blurry"]:
+        if possible_stairs:
+            cues.append({"type": "stairs_candidate", "label": "Possible stairs ahead", "confidence": 0.52})
+            spoken_parts.append("Possible stairs ahead. Please pause and look carefully.")
+        if has_door_pair:
+            cues.append({"type": "door_candidate", "label": "Possible doorway frame", "confidence": 0.48})
+            spoken_parts.append("Possible doorway frame ahead.")
+        if possible_corridor:
+            cues.append({"type": "corridor_candidate", "label": "Possible open corridor", "confidence": 0.46})
+            spoken_parts.append("There may be an open walkway ahead.")
+        if possible_obstacle:
+            cues.append({"type": "obstacle_warning", "label": "Clutter or obstacle cue ahead", "confidence": 0.55})
+            spoken_parts.append("Caution: objects detected in the lower center view.")
+        if sign_rects > 0:
+            cues.append({"type": "sign_candidate", "label": "Possible wall sign region", "confidence": 0.42})
+            spoken_parts.append("There may be a sign on the wall.")
+
+    if not spoken_parts:
+        spoken_parts.append("I could not clearly identify doors, stairs, or signs here.")
+
+    return {
+        "ok": True,
+        "is_localization": False,
+        "analysis_method": "OpenCV Geometric Scene Analysis (Not a Trained Object Detector)",
+        "object_detector_installed": False,
+        "quality": quality,
+        "cues": cues,
+        "metrics": {
+            "vertical_lines": len(vertical_xs),
+            "horizontal_lines": len(horizontal_bands),
+            "diagonal_lines": diagonal_count,
+            "stair_edge_peaks": stair_peaks,
+            "walkway_edge_density": round(walk_density, 4),
+            "sign_rect_candidates": sign_rects,
+        },
+        "spoken_description": " ".join(spoken_parts),
+        "honest_note": (
+            "Heuristic OpenCV cue analysis assists awareness only. It does NOT determine your exact floor/room "
+            "and does NOT replace trained object detection (YOLO/ONNX) or physical mobility aids."
+        ),
+    }

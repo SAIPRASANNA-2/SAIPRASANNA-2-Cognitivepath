@@ -414,6 +414,197 @@ def estimate_position_from_wifi_rtt(
     }
 
 
+def get_positioning_capabilities() -> dict:
+    """Honest, live report of indoor positioning technologies vs Vercel web platform limits."""
+    return {
+        "platform": "Web App (Flask on Vercel Serverless + Supabase)",
+        "technologies": [
+            {
+                "id": "qr_visual_anchor",
+                "name": "QR Marker Visual Anchor",
+                "web_supported": True,
+                "server_ready": True,
+                "requires_hardware": "Printed QR markers linked to registered building nodes",
+                "accuracy_note": "Exact node-level fix when scanned; works on laptop and mobile browsers.",
+                "status": "ready",
+            },
+            {
+                "id": "orb_visual_localization",
+                "name": "Visual Reference Matching (ORB)",
+                "web_supported": True,
+                "server_ready": True,
+                "requires_hardware": "Uploaded reference sign/wall photos per landmark in Admin Studio",
+                "accuracy_note": "Feature-matching anchor; requires >= 20 consistent ORB keypoints.",
+                "status": "ready_when_photos_uploaded",
+            },
+            {
+                "id": "ble_beacons",
+                "name": "BLE Beacon Positioning (RSSI Path-Loss)",
+                "web_supported": False,
+                "web_note": "Web Bluetooth passive scanning (`requestLEScan`) is experimental and unavailable on iOS Safari and most desktop browsers.",
+                "server_ready": True,
+                "requires_hardware": "Physical iBeacon/Eddystone beacons calibrated every 8-12 m + native app or Chromium gateway",
+                "accuracy_note": "2-5 m typical corridor accuracy with multi-beacon calibration.",
+                "status": "requires_hardware_and_native_or_chromium",
+            },
+            {
+                "id": "wifi_fingerprinting",
+                "name": "Wi-Fi Fingerprinting (WKNN)",
+                "web_supported": False,
+                "web_note": "Standard browsers block raw Wi-Fi AP BSSID/RSSI scanning for privacy.",
+                "server_ready": True,
+                "requires_hardware": "Native Android companion app or RTLS gateway + surveyed floor fingerprints",
+                "accuracy_note": "3-8 m typical indoor accuracy when calibrated.",
+                "status": "requires_native_app",
+            },
+            {
+                "id": "wifi_rtt",
+                "name": "Wi-Fi RTT (802.11mc)",
+                "web_supported": False,
+                "web_note": "No browser API exposes IEEE 802.11mc fine timing measurements.",
+                "server_ready": True,
+                "requires_hardware": "Android 9+ device + 802.11mc-capable Wi-Fi access points",
+                "accuracy_note": "1-2 m range-based indoor accuracy.",
+                "status": "requires_native_android_and_aps",
+            },
+            {
+                "id": "pdr_motion_fusion",
+                "name": "Motion Sensor Fusion / PDR (Anchored Dead Reckoning)",
+                "web_supported": True,
+                "web_note": "Uses relative step/heading deltas strictly after a verified QR/BLE/Wi-Fi anchor; decays confidence over distance to prevent drift lies.",
+                "server_ready": True,
+                "requires_hardware": "Device accelerometer/gyroscope (with iOS motion permission prompt) + verified starting anchor",
+                "accuracy_note": "Short-range relative tracking only; drifts without periodic re-anchoring.",
+                "status": "ready_as_anchored_supplement",
+            },
+            {
+                "id": "visual_slam",
+                "name": "Full 6-DoF Visual SLAM / AR Localization",
+                "web_supported": False,
+                "web_note": "Persistent spatial relocalization is unavailable inside standard mobile web browsers on Vercel serverless.",
+                "server_ready": False,
+                "requires_hardware": "Native ARCore (Android) / ARKit (iOS) app + VPS / spatial anchor backend",
+                "accuracy_note": "Sub-meter indoor tracking once native spatial map exists.",
+                "status": "requires_native_ar_app",
+            },
+        ],
+    }
+
+
+def estimate_position_from_visual(
+    image_bytes: bytes | None = None,
+    data_url: str | None = None,
+    building_id: int | None = None,
+    static_root=None,
+) -> dict | None:
+    """
+    Integrate real visual localization (QR exact match + ORB reference matching) directly into
+    the unified Indoor Positioning pipeline. NEVER guesses or fabricates a match.
+    """
+    if not image_bytes and not data_url:
+        return None
+    from services.landmark_service import identify_landmark_from_image
+
+    res = identify_landmark_from_image(
+        image_bytes=image_bytes,
+        data_url=data_url,
+        building_id=building_id,
+        static_root=static_root,
+    )
+    if not res or not res.get("ok") or not res.get("matched") or not res.get("landmark"):
+        return None
+    lm = res["landmark"]
+    if lm.get("node_id") is None:
+        return None
+    score = float(res.get("confidence") or 0.0)
+    confidence = _classify_confidence(score)
+    return {
+        "method": res.get("method") or "Visual Localization",
+        "source_label": "Camera Landmark Identified",
+        "building_id_override": lm.get("building_id"),
+        "building_name_override": lm.get("building_name") or "",
+        "floor_id": int(lm["floor_id"]),
+        "floor_number": lm.get("floor_number"),
+        "floor_label": lm.get("floor_label") or "",
+        "estimated_x": float(lm.get("svg_x") or 0.0),
+        "estimated_y": float(lm.get("svg_y") or 0.0),
+        "node_id": int(lm["node_id"]),
+        "label": lm.get("node_label") or lm.get("name") or "",
+        "landmark_name": lm.get("name") or "",
+        "snap_distance_units": 0.0,
+        "estimated_accuracy_m": 1.0 if "QR" in str(res.get("method") or "") else 3.5,
+        "confidence_score": round(score, 3),
+        "position_confidence": confidence,
+    }
+
+
+def apply_pdr_motion_fusion(
+    pdr_motion: dict | None,
+    floors: list[dict],
+    nodes: list[dict],
+) -> dict | None:
+    """
+    Anchored Pedestrian Dead Reckoning (PDR) supplement.
+    STRICT HONESTY CONTRACT:
+      - Requires an explicit verified prior anchor (`anchor_floor_id`, `anchor_x`, `anchor_y`, `anchor_confidence`).
+      - Never estimates a room or floor from motion sensors alone without a prior anchor.
+      - Exponentially decays confidence with walked distance (`exp(-dist / 35 m)`) so drift is never hidden.
+    """
+    if not isinstance(pdr_motion, dict):
+        return None
+    try:
+        anchor_floor_id = int(pdr_motion["anchor_floor_id"])
+        anchor_x = float(pdr_motion["anchor_x"])
+        anchor_y = float(pdr_motion["anchor_y"])
+        anchor_conf = float(pdr_motion.get("anchor_confidence") or 0.0)
+        steps = max(0, int(pdr_motion.get("steps") or 0))
+        heading_deg = float(pdr_motion.get("heading_deg") or 0.0)
+        stride_m = max(0.35, min(1.2, float(pdr_motion.get("stride_m") or 0.68)))
+    except (KeyError, TypeError, ValueError):
+        return None
+
+    if steps == 0 or anchor_conf < APPROXIMATE_THRESHOLD:
+        return None
+
+    floor = next((f for f in floors if int(f["id"]) == anchor_floor_id), None)
+    if not floor:
+        return None
+    scale = max(0.01, float(floor.get("scale_meters_per_unit") or 0.08))
+    dist_m = steps * stride_m
+    rad = math.radians(heading_deg)
+    # SVG coordinates: +X east/right, -Y north/up
+    est_x = anchor_x + (dist_m * math.sin(rad)) / scale
+    est_y = anchor_y - (dist_m * math.cos(rad)) / scale
+    w = float(floor.get("map_width") or 1000.0)
+    h = float(floor.get("map_height") or 620.0)
+    est_x = round(max(0.0, min(w, est_x)), 1)
+    est_y = round(max(0.0, min(h, est_y)), 1)
+
+    # Decay confidence realistically as PDR walks further from last verified anchor
+    decayed_score = round(anchor_conf * math.exp(-dist_m / 35.0), 3)
+    confidence = _classify_confidence(decayed_score)
+    nearest_node, snap_px = _nearest_node_on_floor(nodes, anchor_floor_id, est_x, est_y)
+    if not nearest_node:
+        return None
+
+    return {
+        "method": "Anchored Motion Sensor Fusion (PDR)",
+        "source_label": "Motion Estimate (Anchored)",
+        "floor_id": anchor_floor_id,
+        "floor_number": floor["floor_number"],
+        "floor_label": floor["label"],
+        "estimated_x": est_x,
+        "estimated_y": est_y,
+        "node_id": nearest_node["id"],
+        "label": nearest_node["label"],
+        "snap_distance_units": snap_px,
+        "estimated_accuracy_m": round(max(1.5, dist_m * 0.25), 1),
+        "pdr_distance_m": round(dist_m, 1),
+        "confidence_score": decayed_score,
+        "position_confidence": confidence,
+    }
+
+
 def resolve_indoor_position(
     building_id: int | None = None,
     latitude: float | None = None,
@@ -422,11 +613,15 @@ def resolve_indoor_position(
     ble_beacons_obs: list[dict] | None = None,
     wifi_aps_obs: list[dict] | None = None,
     wifi_rtt_obs: list[dict] | None = None,
+    visual_image_data: str | None = None,
+    visual_static_root=None,
+    pdr_motion: dict | None = None,
     include_demo: bool = False,
 ) -> dict:
     """
     Unified real indoor positioning resolver.
-    Priority: Wi-Fi RTT -> BLE Beacon Centroid -> Wi-Fi Fingerprinting (WKNN).
+    Priority: Visual Anchor (QR/ORB) -> Wi-Fi RTT -> BLE Beacon Centroid -> Wi-Fi Fingerprinting (WKNN)
+              -> Anchored PDR motion fusion (confidence-decayed).
     GPS is used strictly to identify the enclosing registered building (never indoor floor/room).
     """
     gps_eval = None
@@ -536,6 +731,14 @@ def resolve_indoor_position(
 
     # Try real positioning signals in order of geometric precision
     candidates = []
+    if visual_image_data:
+        r_vis = estimate_position_from_visual(
+            data_url=visual_image_data,
+            building_id=target_building["id"],
+            static_root=visual_static_root,
+        )
+        if r_vis:
+            candidates.append(r_vis)
     if wifi_rtt_obs and reg_rtt:
         r_rtt = estimate_position_from_wifi_rtt(wifi_rtt_obs, reg_rtt, nodes)
         if r_rtt:
@@ -548,6 +751,10 @@ def resolve_indoor_position(
         r_wifi = estimate_position_from_wifi_fingerprints(wifi_aps_obs, reg_wifi_fps, nodes)
         if r_wifi:
             candidates.append(r_wifi)
+    if not candidates and pdr_motion:
+        r_pdr = apply_pdr_motion_fusion(pdr_motion, floors, nodes)
+        if r_pdr:
+            candidates.append(r_pdr)
 
     if candidates:
         candidates.sort(key=lambda c: c["confidence_score"], reverse=True)

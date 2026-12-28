@@ -47,13 +47,21 @@ def api_eval_gps():
     return jsonify({"ok": True, **result})
 
 
+@locations_bp.route("/locations/indoor-capabilities", methods=["GET"])
+def api_indoor_capabilities():
+    """Live honest report of which indoor positioning technologies work on this platform."""
+    from services.indoor_positioning_service import get_positioning_capabilities
+
+    return jsonify({"ok": True, **get_positioning_capabilities()})
+
+
 @locations_bp.route("/locations/indoor-detect", methods=["POST"])
 def api_indoor_detect():
     """
     Real multi-signal automatic indoor positioning endpoint:
       - Uses GPS strictly to identify an enclosing registered building (`include_demo=False`).
-      - Uses real Wi-Fi RTT, BLE beacon RSSI, or Wi-Fi fingerprint measurements to estimate
-        floor, (svg_x, svg_y), nearest valid navigation node, and confidence score.
+      - Uses Visual Anchor (QR/ORB), Wi-Fi RTT, BLE beacon RSSI, Wi-Fi fingerprints, or
+        confidence-decayed anchored PDR motion fusion.
       - NEVER fabricates indoor floor/room positions when signals are missing or weak.
     """
     from services.indoor_positioning_service import resolve_indoor_position
@@ -76,6 +84,7 @@ def api_indoor_detect():
         except (TypeError, ValueError):
             lat = lon = acc_f = None
 
+    static_root = Path(current_app.root_path) / "static"
     result = resolve_indoor_position(
         building_id=building_id,
         latitude=lat,
@@ -84,6 +93,9 @@ def api_indoor_detect():
         ble_beacons_obs=data.get("ble_beacons") if isinstance(data.get("ble_beacons"), list) else None,
         wifi_aps_obs=data.get("wifi_aps") if isinstance(data.get("wifi_aps"), list) else None,
         wifi_rtt_obs=data.get("wifi_rtt") if isinstance(data.get("wifi_rtt"), list) else None,
+        visual_image_data=data.get("visual_image_data") if isinstance(data.get("visual_image_data"), str) else None,
+        visual_static_root=static_root,
+        pdr_motion=data.get("pdr_motion") if isinstance(data.get("pdr_motion"), dict) else None,
         include_demo=False,
     )
     return jsonify(result)
@@ -93,7 +105,7 @@ def api_indoor_detect():
 def api_indoor_position_update():
     """
     Continuous indoor position update & route-deviation evaluation endpoint.
-    Called whenever new live BLE / Wi-Fi RTT / Wi-Fi fingerprint readings arrive.
+    Called whenever new live BLE / Wi-Fi RTT / Wi-Fi fingerprint / visual / PDR readings arrive.
     """
     from services.indoor_positioning_service import resolve_indoor_position
 
@@ -103,11 +115,15 @@ def api_indoor_position_update():
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "Valid building_id is required."}), 400
 
+    static_root = Path(current_app.root_path) / "static"
     result = resolve_indoor_position(
         building_id=building_id,
         ble_beacons_obs=data.get("ble_beacons") if isinstance(data.get("ble_beacons"), list) else None,
         wifi_aps_obs=data.get("wifi_aps") if isinstance(data.get("wifi_aps"), list) else None,
         wifi_rtt_obs=data.get("wifi_rtt") if isinstance(data.get("wifi_rtt"), list) else None,
+        visual_image_data=data.get("visual_image_data") if isinstance(data.get("visual_image_data"), str) else None,
+        visual_static_root=static_root,
+        pdr_motion=data.get("pdr_motion") if isinstance(data.get("pdr_motion"), dict) else None,
         include_demo=False,
     )
 
@@ -203,6 +219,26 @@ def api_landmarks():
 @locations_bp.route("/landmarks/capabilities", methods=["GET"])
 def api_landmark_capabilities():
     return jsonify({"ok": True, "capabilities": get_cv_capabilities()})
+
+
+@locations_bp.route("/landmarks/analyze-scene", methods=["POST"])
+def api_analyze_scene():
+    """Assistive camera scene cues (door, corridor, stairs, sign, obstacle). NOT localization."""
+    from services.landmark_service import analyze_indoor_scene
+
+    if request.content_type and "multipart/form-data" in request.content_type:
+        file_obj = request.files.get("image")
+        if not file_obj or not file_obj.filename:
+            return jsonify({"ok": False, "error": "No image file provided."}), 400
+        result = analyze_indoor_scene(image_bytes=file_obj.read())
+    else:
+        data = get_json_body()
+        data_url = data.get("image_data")
+        if not data_url:
+            return jsonify({"ok": False, "error": "No camera frame image_data provided."}), 400
+        result = analyze_indoor_scene(data_url=data_url)
+
+    return jsonify(result), (200 if result.get("ok") else 400)
 
 
 @locations_bp.route("/landmarks/identify", methods=["POST"])
