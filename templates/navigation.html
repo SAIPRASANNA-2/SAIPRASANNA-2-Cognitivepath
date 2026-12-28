@@ -290,6 +290,33 @@
                 <select id="nav-start" class="form-control" style="font-size:0.92rem;padding:9px 11px;"></select>
               </div>
             </div>
+
+            <!-- Separate Real External Nearby Building Discovery (distinct from Registered Buildings) -->
+            <div class="mt-3" style="padding-top:12px;border-top:1px solid var(--border);">
+              <div class="flex items-center justify-between gap-2 mb-1">
+                <strong class="text-xs" style="color:var(--text-primary);text-transform:uppercase;letter-spacing:0.04em;">Discover Real Nearby Buildings</strong>
+                <span id="indoor-ext-count" class="badge badge-grey">Not searched</span>
+              </div>
+              <div class="form-group" style="margin-bottom:8px;">
+                <input id="indoor-ext-search" type="search" class="form-control" placeholder="Search real hospital, college, school, mall…" autocomplete="off" style="font-size:0.9rem;padding:9px 11px;" />
+              </div>
+              <div class="flex flex-wrap gap-2 mb-2">
+                <select id="indoor-ext-cat" class="form-control" style="flex:1;min-width:150px;font-size:0.86rem;padding:8px 10px;" aria-label="Nearby building category">
+                  <option value="Hospitals and Clinics">Hospitals and Clinics</option>
+                  <option value="Colleges and Universities">Colleges and Universities</option>
+                  <option value="Schools">Schools</option>
+                  <option value="Shopping Malls">Shopping Malls</option>
+                  <option value="Airports">Airports</option>
+                  <option value="Railway Stations">Railway Stations</option>
+                  <option value="Government Offices">Government Offices</option>
+                  <option value="Libraries">Libraries</option>
+                  <option value="All">All Buildings</option>
+                </select>
+                <button id="btn-indoor-find-nearby" class="btn btn-navy btn-sm" type="button">Find Nearby Buildings</button>
+              </div>
+              <div id="indoor-ext-status" class="text-xs text-muted mb-2" style="display:none;"></div>
+              <div id="indoor-ext-list" class="indoor-picker-list" style="max-height:240px;"></div>
+            </div>
           </details>
         </section>
 
@@ -543,12 +570,13 @@
     start_source: {{ initial_source|tojson }},
     accessible: {{ initial_accessible|tojson }},
     session_id: {{ initial_session_id|tojson }},
-    voice_enabled: {{ (current_user.voice_enabled if current_user else 1)|tojson }}
+    voice_enabled: {{ (current_user.voice_enabled if current_user else 1)|tojson }},
+    is_admin: {{ ((current_user.role == 'admin') if current_user else false)|tojson }}
   };
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228f"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228h"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},

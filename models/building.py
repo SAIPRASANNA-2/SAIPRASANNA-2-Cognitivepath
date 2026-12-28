@@ -132,7 +132,15 @@ def list_cities(country: str = "", state: str = "", search: str = "", limit: int
         .data
         or []
     )
-    bldg_rows = sb.table("buildings").select("city, status").neq("status", "archived").execute().data or []
+    bldg_rows = (
+        sb.table("buildings")
+        .select("city, status, is_demo")
+        .neq("status", "archived")
+        .eq("is_demo", 0)
+        .execute()
+        .data
+        or []
+    )
     city_bldg_counts = Counter((b.get("city") or "").strip().lower() for b in bldg_rows if b.get("city"))
 
     c_filter = country.strip().lower()

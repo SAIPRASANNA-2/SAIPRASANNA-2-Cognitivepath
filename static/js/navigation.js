@@ -82,6 +82,7 @@
       "indoor-loc-headline", "indoor-loc-method", "cur-bldg-label", "cur-floor-label", "cur-room-label",
       "btn-start-opt-qr", "btn-start-opt-detect",
       "indoor-detect-status", "indoor-dest-search", "indoor-dest-floor-filters", "indoor-dest-filters", "indoor-dest-list",
+      "indoor-ext-search", "indoor-ext-cat", "indoor-ext-count", "indoor-ext-status", "indoor-ext-list", "btn-indoor-find-nearby",
       "journey-overview-strip",
       "flow-step-building", "flow-step-start", "flow-step-dest", "flow-step-route",
       "btn-calc-route", "btn-swap", "route-error", "route-options",
@@ -736,11 +737,17 @@
         : [`${b.floor_count || 0} floor(s)`]
       ).map((fl) => `<span class="floor-chip">${CP.escapeHtml(fl)}</span>`).join("");
       const selectedCls = b.id === selectedId ? " selected" : "";
+      const draftTag = b.status === "draft"
+        ? `<span class="badge badge-amber" style="font-size:0.62rem;padding:2px 6px;">Draft</span>`
+        : "";
       return `
         <button type="button" class="indoor-picker-item${selectedCls}" data-pick-bldg="${b.id}" role="option" aria-selected="${b.id === selectedId}">
           <div class="indoor-picker-top">
             <strong style="font-size:0.95rem;">${CP.escapeHtml(b.name)}</strong>
-            <span class="badge badge-navy" style="font-size:0.65rem;padding:2px 7px;">${CP.escapeHtml(b.category || "Building")}</span>
+            <span class="flex gap-1 items-center">
+              ${draftTag}
+              <span class="badge badge-navy" style="font-size:0.65rem;padding:2px 7px;">${CP.escapeHtml(b.category || "Building")}</span>
+            </span>
           </div>
           ${addr ? `<div class="text-xs text-muted" style="margin-top:3px;">${CP.escapeHtml(addr)}</div>` : ""}
           <div class="indoor-picker-meta">
@@ -1069,6 +1076,153 @@
     pushIndoorPositionUpdate(ev.detail);
   }
 
+  async function discoverNearbyExternalBuildings() {
+    const q = (els["indoor-ext-search"]?.value || "").trim();
+    const cat = els["indoor-ext-cat"]?.value || "Hospitals and Clinics";
+    const statusEl = els["indoor-ext-status"];
+    const countEl = els["indoor-ext-count"];
+    const listEl = els["indoor-ext-list"];
+    const btn = els["btn-indoor-find-nearby"];
+    if (!statusEl || !listEl) return;
+
+    if (btn) { btn.disabled = true; btn.textContent = "Searching…"; }
+    statusEl.style.display = "block";
+    statusEl.textContent = q
+      ? `Searching real buildings matching "${q}"…`
+      : "Detecting your GPS coordinates to find nearby real buildings…";
+    listEl.innerHTML = "";
+
+    let coords = state.lastGpsCoords || null;
+    if (!coords && navigator.geolocation) {
+      coords = await new Promise((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude, accuracy: pos.coords.accuracy }),
+          () => resolve(null),
+          { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+        );
+      });
+      if (coords) state.lastGpsCoords = coords;
+    }
+
+    let res;
+    if (q) {
+      const p = new URLSearchParams({ q, limit: "15" });
+      if (coords) { p.set("lat", String(coords.latitude)); p.set("lon", String(coords.longitude)); }
+      res = await CP.apiFetch(`/api/geo/destination-search?${p.toString()}`);
+    } else if (coords) {
+      const p = new URLSearchParams({
+        lat: String(coords.latitude),
+        lon: String(coords.longitude),
+        category: cat,
+        radius_m: "5000",
+        limit: "20",
+      });
+      res = await CP.apiFetch(`/api/geo/nearby?${p.toString()}`);
+    } else {
+      if (btn) { btn.disabled = false; btn.textContent = "Find Nearby Buildings"; }
+      statusEl.textContent = "Allow location access or type a building name/address above to search.";
+      if (countEl) { countEl.className = "badge badge-grey"; countEl.textContent = "GPS needed"; }
+      return;
+    }
+
+    if (btn) { btn.disabled = false; btn.textContent = "Find Nearby Buildings"; }
+    if (!res.ok) {
+      statusEl.textContent = (res.data && res.data.error) || "Could not search nearby buildings right now.";
+      if (countEl) { countEl.className = "badge badge-danger"; countEl.textContent = "Error"; }
+      return;
+    }
+
+    const items = q
+      ? (res.data.results || [])
+      : ([...(res.data.registered_buildings || []), ...(res.data.nearby_places || [])]);
+    if (countEl) {
+      countEl.className = `badge ${items.length ? "badge-teal" : "badge-grey"}`;
+      countEl.textContent = `${items.length} found`;
+    }
+    if (!items.length) {
+      statusEl.textContent = (res.data && res.data.message) || "No real buildings found in this area. Try another category or search term.";
+      return;
+    }
+    statusEl.textContent = `Showing ${items.length} real building(s) — separate from registered indoor maps.`;
+    const isAdmin = Boolean(init.is_admin);
+
+    listEl.innerHTML = items.map((it, idx) => {
+      const isReg = Boolean(it.is_registered && it.building_id);
+      const distTxt = it.distance_m !== null && it.distance_m !== undefined
+        ? (it.distance_m >= 1000 ? `${(it.distance_m / 1000).toFixed(2)} km` : `${Math.round(it.distance_m)} m`)
+        : (it.distance_km !== null && it.distance_km !== undefined ? `${it.distance_km} km` : "");
+      const ob = new URLSearchParams({
+        name: it.name || "",
+        city: it.city || "",
+        state: it.state || "",
+        country: it.country || "",
+        category: it.category || "",
+      });
+      const actionBtn = isReg
+        ? `<button type="button" class="btn btn-primary btn-sm" data-ext-open-reg="${it.building_id}">Open Indoor Map</button>`
+        : (isAdmin
+          ? `<button type="button" class="btn btn-primary btn-sm" data-ext-import="${idx}">Import Building</button>`
+          : `<a class="btn btn-outline btn-sm" href="/onboard?${ob.toString()}">Request Setup</a>`);
+      return `
+        <div class="indoor-picker-item" style="cursor:default;">
+          <div class="indoor-picker-top">
+            <strong style="font-size:0.9rem;">${CP.escapeHtml(it.name)}</strong>
+            <span class="badge ${isReg ? "badge-teal" : "badge-navy"}" style="font-size:0.64rem;padding:2px 6px;">${CP.escapeHtml(it.category || "Building")}</span>
+          </div>
+          <div class="text-xs text-muted" style="margin-top:2px;">${CP.escapeHtml(it.address || [it.city, it.state, it.country].filter(Boolean).join(", "))}</div>
+          <div class="indoor-picker-meta">
+            ${distTxt ? `<span class="floor-chip">${CP.escapeHtml(distTxt)}</span>` : ""}
+            <span>${CP.escapeHtml(isReg ? "Registered in CognitivePath" : "Indoor map not configured yet")}</span>
+          </div>
+          <div class="flex gap-2 mt-2">${actionBtn}</div>
+        </div>
+      `;
+    }).join("");
+
+    listEl.querySelectorAll("[data-ext-open-reg]").forEach((obBtn) => {
+      obBtn.addEventListener("click", async () => {
+        els["nav-building"].value = obBtn.dataset.extOpenReg;
+        await onBuildingChange();
+      });
+    });
+    listEl.querySelectorAll("[data-ext-import]").forEach((impBtn) => {
+      impBtn.addEventListener("click", async () => {
+        const picked = items[Number(impBtn.dataset.extImport)];
+        impBtn.disabled = true;
+        impBtn.textContent = "Importing…";
+        const ir = await CP.apiFetch("/api/admin/buildings/import", {
+          method: "POST",
+          body: {
+            external_id: picked.id || picked.external_id || "",
+            name: picked.name,
+            category: picked.category,
+            address: picked.address,
+            city: picked.city || "",
+            district: picked.district || "",
+            state: picked.state || "",
+            country: picked.country || "India",
+            lat: picked.lat,
+            lon: picked.lon,
+            source: picked.source || "External Map",
+          },
+        });
+        if (ir.ok) {
+          CP.toast(`Imported '${picked.name}' as Draft! Open Admin Studio to add floors & plans.`);
+          await loadBuildings();
+          els["nav-building"].value = String(ir.data.id);
+          await onBuildingChange();
+          impBtn.textContent = "Imported · Open Admin";
+          impBtn.onclick = () => { window.location.href = "/admin"; };
+          impBtn.disabled = false;
+        } else {
+          CP.toast(ir.data.error || "Import failed.", "error");
+          impBtn.disabled = false;
+          impBtn.textContent = "Import Building";
+        }
+      });
+    });
+  }
+
   async function checkIndoorPositioningAvailability(opts = {}) {
     const silent = Boolean(opts.silent);
     if (!silent) {
@@ -1096,6 +1250,7 @@
           { enableHighAccuracy: true, timeout: silent ? 5000 : 8000, maximumAge: 10000 }
         );
       });
+      if (coords) state.lastGpsCoords = coords;
     }
 
     // Step 2: Only trigger interactive BLE scan when user clicked Auto-Detect directly
@@ -1178,7 +1333,7 @@
           `</div>`
         : "";
       const actionHtml = d.failure_reason === "no_buildings_registered"
-        ? `<a class="btn btn-primary btn-sm" href="/admin">Register Building in Admin Studio</a>`
+        ? `<button type="button" class="btn btn-primary btn-sm" id="btn-inline-discover-nearby">Find Nearby Buildings</button>`
         : `<button type="button" class="btn btn-primary btn-sm" id="fallback-scan-qr-btn">Scan QR Fallback</button>`;
       statusBox.className = "alert alert-warn text-xs mt-3";
       statusBox.style.display = "flex";
@@ -1191,6 +1346,13 @@
         actionHtml +
         `<button type="button" class="btn btn-outline btn-sm" id="fallback-manual-start-btn">Select Manually</button>` +
         `</div>`;
+      const discInlineBtn = document.getElementById("btn-inline-discover-nearby");
+      if (discInlineBtn) {
+        discInlineBtn.addEventListener("click", () => {
+          if (els["indoor-manual-fallback"]) els["indoor-manual-fallback"].open = true;
+          discoverNearbyExternalBuildings();
+        });
+      }
       statusBox.querySelectorAll("[data-nearby-load]").forEach((nbBtn) => {
         nbBtn.addEventListener("click", async () => {
           els["nav-building"].value = nbBtn.dataset.nearbyLoad;
@@ -2348,6 +2510,17 @@
     setSourceBadge(state.startSource);
     initVoiceEngine();
 
+    if (els["btn-indoor-find-nearby"]) {
+      els["btn-indoor-find-nearby"].addEventListener("click", discoverNearbyExternalBuildings);
+    }
+    if (els["indoor-ext-search"]) {
+      els["indoor-ext-search"].addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          discoverNearbyExternalBuildings();
+        }
+      });
+    }
     if (els["indoor-building-search"]) {
       els["indoor-building-search"].addEventListener("input", (e) => {
         state.buildingSearchQuery = e.target.value;
