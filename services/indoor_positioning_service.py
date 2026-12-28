@@ -431,22 +431,88 @@ def resolve_indoor_position(
     """
     gps_eval = None
     matched_building = None
+    nearby_buildings = []
+    registered_count = 0
+    place_label = ""
 
     if latitude is not None and longitude is not None:
         if -90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0:
             gps_eval = evaluate_outdoor_position(latitude, longitude, accuracy_m, include_demo=include_demo)
             matched_building = gps_eval.get("matched_building")
+            nearby_buildings = list(gps_eval.get("nearby_buildings") or [])
+            # Count total active registered buildings matching include_demo policy
+            try:
+                from models.building import list_buildings
+                registered_count = len(list_buildings(include_archived=False, include_demo=include_demo))
+            except Exception:
+                registered_count = len(nearby_buildings)
+            # Soft proximity hint when GPS accuracy margin overlaps building radius slightly (never faking a match kms away)
+            if not matched_building and nearby_buildings and accuracy_m is not None:
+                nearest = nearby_buildings[0]
+                margin = min(max(float(accuracy_m), 0.0), 75.0)
+                if nearest["distance_m"] <= float(nearest.get("radius_m") or 150.0) + margin:
+                    matched_building = {**nearest, "matched_with_gps_margin": True}
             if building_id is None and matched_building:
                 building_id = matched_building["building_id"]
+            # Best-effort reverse geocode so UI shows exact detected area honestly
+            try:
+                from services.geo_service import reverse_geocode
+                rev = reverse_geocode(latitude, longitude)
+                if isinstance(rev, dict) and rev.get("ok") and rev.get("external_status") != "unavailable":
+                    parts = [p for p in (rev.get("village") or rev.get("town_or_city") or rev.get("suburb"), rev.get("district"), rev.get("state")) if p]
+                    place_label = ", ".join(dict.fromkeys(parts))
+            except Exception:
+                place_label = ""
+    else:
+        try:
+            from models.building import list_buildings
+            registered_count = len(list_buildings(include_archived=False, include_demo=include_demo))
+        except Exception:
+            registered_count = 0
 
     target_building = get_building(building_id) if building_id else None
     if not target_building:
+        if not gps_eval:
+            failure_reason = "gps_unavailable"
+            msg = (
+                "Could not read your GPS coordinates. Allow browser location permission to detect your building automatically, "
+                "or select a registered building below."
+            )
+        elif registered_count == 0:
+            failure_reason = "no_buildings_registered"
+            area_note = f" near {place_label}" if place_label else ""
+            msg = (
+                f"Your GPS location was detected{area_note}, but 0 live buildings are currently registered in CognitivePath. "
+                "Register your building's coordinates, floor plans, navigation nodes, and BLE/Wi-Fi positioning beacons in Admin Studio to enable automatic indoor navigation."
+            )
+        elif nearby_buildings:
+            failure_reason = "outside_building_radius"
+            nearest = nearby_buildings[0]
+            dist_txt = f"{nearest['distance_m'] / 1000:.2f} km" if nearest["distance_m"] >= 1000 else f"{int(round(nearest['distance_m']))} m"
+            area_note = f" ({place_label})" if place_label else ""
+            msg = (
+                f"Your GPS was detected{area_note}, outside all registered building radii. "
+                f"Nearest registered building: {nearest['name']} ({dist_txt} away; detection radius {int(nearest.get('radius_m') or 150)} m)."
+            )
+        else:
+            failure_reason = "outside_building_radius"
+            msg = (
+                "No registered building matched your current GPS location. "
+                "Verify the building's latitude, longitude, and detection radius in Admin Studio."
+            )
+
         return {
             "ok": True,
             "indoor_identified": False,
             "auto_selected": False,
             "position_confidence": "unavailable",
             "confidence_score": 0.0,
+            "failure_reason": failure_reason,
+            "gps_status": "detected" if gps_eval else "unavailable",
+            "gps_accuracy_m": round(float(accuracy_m), 1) if accuracy_m is not None else None,
+            "place_label": place_label,
+            "registered_building_count": registered_count,
+            "nearby_buildings": nearby_buildings[:5],
             "method": "Unavailable",
             "source_label": "Indoor Location Unavailable",
             "matched_building": None,
@@ -460,10 +526,7 @@ def resolve_indoor_position(
             "qr_landmarks_available": 0,
             "gps_evaluated": bool(gps_eval),
             "hardware_requirements": HARDWARE_REQUIREMENTS,
-            "message": (
-                "No registered building matched your current location. "
-                "Automatic indoor positioning requires a registered building with calibrated BLE beacons or Wi-Fi positioning infrastructure."
-            ),
+            "message": msg,
         }
 
     floors, reg_ble, reg_wifi_fps, reg_rtt = _load_floor_infrastructure(target_building["id"])
@@ -544,6 +607,12 @@ def resolve_indoor_position(
         "auto_selected": False,
         "position_confidence": "unavailable",
         "confidence_score": 0.0,
+        "failure_reason": "no_live_rf_signal" if infra_parts else "building_matched_no_indoor_infra",
+        "gps_status": "detected" if gps_eval else "unavailable",
+        "gps_accuracy_m": round(float(accuracy_m), 1) if accuracy_m is not None else None,
+        "place_label": place_label,
+        "registered_building_count": registered_count,
+        "nearby_buildings": nearby_buildings[:5],
         "method": "Unavailable",
         "source_label": "Indoor Location Unavailable",
         "matched_building": matched_building,

@@ -967,6 +967,7 @@
 
   let liveTrackTimer = null;
   let liveTrackActive = false;
+  let liveGpsWatchId = null;
 
   async function pushIndoorPositionUpdate(signals) {
     const bid = Number(els["nav-building"] && els["nav-building"].value || 0);
@@ -994,9 +995,41 @@
       btn.setAttribute("aria-pressed", "true");
       btn.className = "btn btn-primary btn-sm";
     }
-    // Listen for real-time RTLS / companion-app / gateway positioning events
+    // 1. Listen for real-time RTLS / companion-app / gateway positioning events
     window.addEventListener("cp:indoor-position", handleExternalPositionEvent);
-    // Poll Web Bluetooth passive advertisements gently when available
+
+    // 2. Continuously watch GPS proximity to detect entering a registered building & load its floor plans
+    if (navigator.geolocation) {
+      try {
+        liveGpsWatchId = navigator.geolocation.watchPosition(
+          async (pos) => {
+            if (!liveTrackActive || document.hidden) return;
+            const currentBid = Number(els["nav-building"] && els["nav-building"].value || 0) || null;
+            if (!currentBid) {
+              const res = await CP.apiFetch("/api/locations/indoor-detect", {
+                method: "POST",
+                body: {
+                  latitude: pos.coords.latitude,
+                  longitude: pos.coords.longitude,
+                  accuracy: pos.coords.accuracy,
+                },
+              });
+              if (res.ok && res.data && res.data.matched_building && res.data.matched_building.building_id) {
+                const mb = res.data.matched_building;
+                els["nav-building"].value = String(mb.building_id);
+                await onBuildingChange();
+                updateCurrentIndoorSummary(`Inside ${mb.name} — floor plan loaded`);
+                CP.toast(`Detected building: ${mb.name}. Floor plan loaded.`);
+              }
+            }
+          },
+          () => {},
+          { enableHighAccuracy: true, timeout: 15000, maximumAge: 5000 }
+        );
+      } catch (_) {}
+    }
+
+    // 3. Poll Web Bluetooth passive BLE advertisements gently when supported
     liveTrackTimer = setInterval(async () => {
       if (!liveTrackActive || document.hidden) return;
       const ble = await tryWebBluetoothScan();
@@ -1004,12 +1037,21 @@
         await pushIndoorPositionUpdate({ ble_beacons: ble });
       }
     }, 6000);
-    CP.toast("Live indoor tracking listening for BLE beacons / positioning bridge events.");
+    const hasBuilding = Boolean(els["nav-building"] && els["nav-building"].value);
+    CP.toast(
+      hasBuilding
+        ? "Live tracking active — listening for BLE beacons & positioning bridge events."
+        : "Live tracking active — watching GPS for nearby registered buildings and BLE beacons."
+    );
   }
 
   function stopContinuousIndoorTracking() {
     liveTrackActive = false;
     window.removeEventListener("cp:indoor-position", handleExternalPositionEvent);
+    if (liveGpsWatchId !== null && navigator.geolocation) {
+      try { navigator.geolocation.clearWatch(liveGpsWatchId); } catch (_) {}
+      liveGpsWatchId = null;
+    }
     if (liveTrackTimer) {
       clearInterval(liveTrackTimer);
       liveTrackTimer = null;
@@ -1091,26 +1133,70 @@
 
     setPositionConfidence(d.position_confidence || "unavailable", d.confidence_score || null);
 
-    // Auto-select the BUILDING only if GPS confirms user is inside its campus radius
+    // Auto-select the BUILDING only if GPS confirms user is inside its campus radius (loads floor plans immediately!)
     if (!currentBid && d.matched_building && d.matched_building.building_id) {
       const mb = d.matched_building;
       els["nav-building"].value = String(mb.building_id);
       await onBuildingChange();
-      updateCurrentIndoorSummary(`Inside ${mb.name} — indoor positioning infrastructure required`);
+      updateCurrentIndoorSummary(`Inside ${mb.name} — floor plan loaded (exact room unavailable)`);
+    } else if (d.failure_reason === "no_buildings_registered") {
+      updateCurrentIndoorSummary(
+        d.place_label
+          ? `GPS near ${d.place_label} — no live buildings registered yet`
+          : "GPS detected — no live buildings registered yet"
+      );
+      if (map && map.clear) {
+        map.clear("No live registered buildings yet. Add a building in Admin Studio to view its floor plan.");
+      }
+    } else if (d.failure_reason === "gps_unavailable") {
+      updateCurrentIndoorSummary("Allow location access or select a registered building below");
+    } else if (d.failure_reason === "outside_building_radius") {
+      updateCurrentIndoorSummary(
+        d.place_label
+          ? `Outside registered buildings (near ${d.place_label})`
+          : "Outside registered building detection radius"
+      );
     }
 
-    if (silent && !d.matched_building) return;
-
     if (statusBox) {
+      const title = d.failure_reason === "no_buildings_registered"
+        ? "No Registered Live Buildings Found"
+        : (d.failure_reason === "gps_unavailable"
+          ? "Location Permission Needed"
+          : (d.failure_reason === "outside_building_radius"
+            ? "Outside Registered Building Radius"
+            : "Building Found — Indoor Positioning Unavailable"));
+      const areaMeta = d.place_label
+        ? `<div class="text-xs" style="margin-top:3px;opacity:0.9;">Detected area: <strong>${CP.escapeHtml(d.place_label)}</strong>${d.gps_accuracy_m !== null ? ` (±${Math.round(d.gps_accuracy_m)} m)` : ""}</div>`
+        : "";
+      const nearbyHtml = (!d.matched_building && Array.isArray(d.nearby_buildings) && d.nearby_buildings.length)
+        ? `<div class="flex flex-wrap gap-2 mt-2">` +
+          d.nearby_buildings.slice(0, 3).map((nb) => {
+            const dtxt = nb.distance_m >= 1000 ? `${(nb.distance_m / 1000).toFixed(2)} km` : `${Math.round(nb.distance_m)} m`;
+            return `<button type="button" class="btn btn-outline btn-sm" data-nearby-load="${nb.building_id}">Load ${CP.escapeHtml(nb.name)} (${dtxt})</button>`;
+          }).join("") +
+          `</div>`
+        : "";
+      const actionHtml = d.failure_reason === "no_buildings_registered"
+        ? `<a class="btn btn-primary btn-sm" href="/admin">Register Building in Admin Studio</a>`
+        : `<button type="button" class="btn btn-primary btn-sm" id="fallback-scan-qr-btn">Scan QR Fallback</button>`;
       statusBox.className = "alert alert-warn text-xs mt-3";
       statusBox.style.display = "flex";
       statusBox.innerHTML =
-        `<div><strong>Indoor Floor &amp; Room Unavailable</strong></div>` +
+        `<div><strong>${CP.escapeHtml(title)}</strong></div>` +
+        areaMeta +
         `<div style="margin-top:4px;">${CP.escapeHtml(d.message || "")}</div>` +
+        nearbyHtml +
         `<div class="flex flex-wrap gap-2 mt-2">` +
-        `<button type="button" class="btn btn-primary btn-sm" id="fallback-scan-qr-btn">Scan QR Fallback</button>` +
+        actionHtml +
         `<button type="button" class="btn btn-outline btn-sm" id="fallback-manual-start-btn">Select Manually</button>` +
         `</div>`;
+      statusBox.querySelectorAll("[data-nearby-load]").forEach((nbBtn) => {
+        nbBtn.addEventListener("click", async () => {
+          els["nav-building"].value = nbBtn.dataset.nearbyLoad;
+          await onBuildingChange();
+        });
+      });
       const scanBtn = document.getElementById("fallback-scan-qr-btn");
       const manBtn = document.getElementById("fallback-manual-start-btn");
       if (scanBtn) scanBtn.addEventListener("click", focusQrScanner);

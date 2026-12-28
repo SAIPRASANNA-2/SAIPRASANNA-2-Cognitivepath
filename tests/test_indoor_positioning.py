@@ -196,6 +196,37 @@ class IndoorPositioningTests(unittest.TestCase):
         self.assertLess(d_near, d_mid)
         self.assertLess(d_mid, d_far)
 
+    def test_failure_reason_no_buildings_registered(self):
+        gps_eval = {"matched_building": None, "nearby_buildings": [], "indoor_identified": False}
+        with patch.object(ips, "evaluate_outdoor_position", return_value=gps_eval), \
+             patch("models.building.list_buildings", return_value=[]), \
+             patch("services.geo_service.reverse_geocode", return_value={"ok": True, "village": "Krishnankoil", "district": "Virudhunagar", "state": "Tamil Nadu"}):
+            res = ips.resolve_indoor_position(latitude=9.575, longitude=77.681, accuracy_m=18)
+            self.assertFalse(res["indoor_identified"])
+            self.assertEqual(res["failure_reason"], "no_buildings_registered")
+            self.assertEqual(res["registered_building_count"], 0)
+            self.assertIn("Krishnankoil", res["place_label"])
+            self.assertIn("0 live buildings", res["message"])
+
+    def test_failure_reason_outside_radius_reports_nearest_building(self):
+        nearest = {"building_id": 5, "name": "City Hospital", "distance_m": 1240.0, "radius_m": 200.0}
+        gps_eval = {"matched_building": None, "nearby_buildings": [nearest], "indoor_identified": False}
+        with patch.object(ips, "evaluate_outdoor_position", return_value=gps_eval), \
+             patch("models.building.list_buildings", return_value=[{"id": 5}]), \
+             patch("services.geo_service.reverse_geocode", return_value={"ok": False}):
+            res = ips.resolve_indoor_position(latitude=9.575, longitude=77.681, accuracy_m=20)
+            self.assertFalse(res["indoor_identified"])
+            self.assertEqual(res["failure_reason"], "outside_building_radius")
+            self.assertEqual(len(res["nearby_buildings"]), 1)
+            self.assertIn("1.24 km", res["message"])
+
+    def test_failure_reason_gps_unavailable(self):
+        with patch("models.building.list_buildings", return_value=[]):
+            res = ips.resolve_indoor_position()
+            self.assertFalse(res["indoor_identified"])
+            self.assertEqual(res["failure_reason"], "gps_unavailable")
+            self.assertEqual(res["gps_status"], "unavailable")
+
 
 if __name__ == "__main__":
     unittest.main()
