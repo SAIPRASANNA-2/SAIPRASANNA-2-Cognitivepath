@@ -112,7 +112,7 @@ def navigation_page():
         initial_building=request.args.get("building_id", ""),
         initial_start=request.args.get("start_node_id", ""),
         initial_end=request.args.get("end_node_id", ""),
-        initial_source=request.args.get("start_source", "Manually Selected"),
+        initial_source=request.args.get("start_source", "Indoor Location Unavailable"),
         initial_accessible=request.args.get("accessible", "0"),
         initial_session_id=request.args.get("session_id", ""),
     )
@@ -222,7 +222,7 @@ def create_app(test_config: dict | None = None) -> Flask:
         response.headers.setdefault("X-Content-Type-Options", "nosniff")
         response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
         response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
-        response.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self), microphone=()")
+        response.headers.setdefault("Permissions-Policy", "geolocation=(self), camera=(self), microphone=(self)")
         if request.path in (
             "/login",
             "/register",

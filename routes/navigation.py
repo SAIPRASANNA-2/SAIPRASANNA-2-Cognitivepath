@@ -86,6 +86,7 @@ def api_create_session():
         "BLE Beacon Detected",
         "Wi-Fi Position Detected",
         "Wi-Fi RTT Detected",
+        "Simulated Demo Position",
         "Manually Selected",
         "Indoor Location Unavailable",
     ):

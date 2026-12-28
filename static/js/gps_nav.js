@@ -864,7 +864,7 @@
     }
   }
 
-  function setMode(mode) {
+  function setMode(mode, opts = {}) {
     const outBtn = document.getElementById("tab-outdoor-mode");
     const inBtn = document.getElementById("tab-indoor-mode");
     const outPanel = document.getElementById("outdoor-mode-panel");
@@ -876,8 +876,35 @@
     inPanel.style.display = isIndoor ? "block" : "none";
     outBtn.setAttribute("aria-selected", String(!isIndoor));
     inBtn.setAttribute("aria-selected", String(isIndoor));
-    outBtn.className = `btn ${!isIndoor ? "btn-primary" : "btn-outline"} btn-lg`;
-    inBtn.className = `btn ${isIndoor ? "btn-primary" : "btn-outline"} btn-lg`;
+    outBtn.className = `btn ${!isIndoor ? "btn-primary" : "btn-outline"} btn-lg nav-mode-btn`;
+    inBtn.className = `btn ${isIndoor ? "btn-primary" : "btn-outline"} btn-lg nav-mode-btn`;
+
+    // Always sync ?mode=indoor or ?mode=outdoor in the URL so refresh & back/forward preserve the selected tab!
+    if (opts.updateUrl !== false) {
+      try {
+        const url = new URL(window.location.href);
+        const targetMode = isIndoor ? "indoor" : "outdoor";
+        if (url.searchParams.get("mode") !== targetMode) {
+          url.searchParams.set("mode", targetMode);
+          // Clear one-shot outdoor handoff params when switching back to Indoor
+          if (isIndoor) {
+            ["role", "start_name", "start_category", "start_address", "start_lat", "start_lon", "start_city", "start_state", "start_country", "dest_name", "dest_category", "dest_address", "dest_lat", "dest_lon", "dest_city", "dest_state", "dest_country"].forEach((k) => {
+              url.searchParams.delete(k);
+            });
+          }
+          if (opts.pushHistory) {
+            window.history.pushState({ cpMode: targetMode }, "", url.toString());
+          } else {
+            window.history.replaceState({ cpMode: targetMode }, "", url.toString());
+          }
+        }
+      } catch (_) {}
+    }
+
+    window.CP_ACTIVE_NAV_MODE = isIndoor ? "indoor" : "outdoor";
+    try {
+      sessionStorage.setItem("cp_nav_mode", window.CP_ACTIVE_NAV_MODE);
+    } catch (_) {}
 
     if (isIndoor) {
       // Stop outdoor GPS watch cleanly so outdoor and indoor modes never mix!
@@ -887,15 +914,25 @@
       setTimeout(() => state.map && state.map.invalidateSize(), 120);
       if (!state.current) detectCurrentLocation();
     }
+
+    if (typeof window.CP_ON_MODE_CHANGE === "function") {
+      try { window.CP_ON_MODE_CHANGE(window.CP_ACTIVE_NAV_MODE); } catch (_) {}
+    }
   }
 
   document.addEventListener("DOMContentLoaded", () => {
     const outTab = document.getElementById("tab-outdoor-mode");
     const inTab = document.getElementById("tab-indoor-mode");
     if (outTab && inTab) {
-      outTab.addEventListener("click", () => setMode("outdoor"));
-      inTab.addEventListener("click", () => setMode("indoor"));
+      outTab.addEventListener("click", () => setMode("outdoor", { pushHistory: true }));
+      inTab.addEventListener("click", () => setMode("indoor", { pushHistory: true }));
     }
+
+    window.addEventListener("popstate", () => {
+      const sp = new URLSearchParams(window.location.search);
+      const m = sp.get("mode") === "outdoor" ? "outdoor" : "indoor";
+      setMode(m, { updateUrl: false });
+    });
 
     initMap();
 

@@ -81,7 +81,47 @@ def _turn_direction(prev_node: dict, curr_node: dict, next_node: dict) -> str:
     return "left" if angle_deg >= 55 else "slightly left"
 
 
-def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int, dict]) -> list[dict]:
+def _load_landmark_hints_by_node(building_id: int) -> dict[int, str]:
+    """Return {node_id: human_friendly_landmark_name} from existing Supabase `landmarks` table."""
+    try:
+        from models.landmark import list_landmarks
+        rows = list_landmarks(building_id=building_id)
+    except Exception:
+        return {}
+    hints: dict[int, str] = {}
+    for lm in rows or []:
+        nid = lm.get("node_id")
+        if nid is None:
+            continue
+        name = (lm.get("name") or "").strip()
+        if not name:
+            continue
+        # Prefer descriptive physical sign/landmark names over generic duplicates
+        nid_int = int(nid)
+        if nid_int not in hints or lm.get("landmark_type") not in ("qr",):
+            hints[nid_int] = name
+    return hints
+
+
+def _landmark_suffix(node: dict, landmark_hints: dict[int, str] | None) -> str:
+    if not landmark_hints:
+        return ""
+    lm = (landmark_hints.get(int(node["id"])) or "").strip()
+    if not lm:
+        return ""
+    label_l = (node.get("label") or "").strip().lower()
+    lm_l = lm.lower()
+    if lm_l == label_l or lm_l in label_l or label_l in lm_l:
+        return ""
+    return f" (near {lm})"
+
+
+def _build_steps(
+    node_ids: list[int],
+    edge_list: list[dict],
+    node_map: dict[int, dict],
+    landmark_hints: dict[int, str] | None = None,
+) -> list[dict]:
     if not node_ids:
         return []
 
@@ -96,6 +136,8 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
                 "action": "arrive",
                 "icon": "destination",
                 "instruction": f"You are already at {n['label']} on {n['floor_label']}.",
+                "simple_instruction": f"You are at {n['label']}.",
+                "landmark_name": (landmark_hints or {}).get(int(n["id"]), ""),
                 "from_node_id": n["id"],
                 "to_node_id": n["id"],
                 "floor_id": n["floor_id"],
@@ -112,6 +154,7 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
     first_node = node_map[node_ids[1]]
     first_edge = edge_list[0]
     first_dist = round(float(first_edge["distance_m"]), 1)
+    first_lm = _landmark_suffix(first_node, landmark_hints)
     if first_edge["edge_type"] in ("stairs", "lift"):
         direction = "up" if first_node["floor_number"] > start_node["floor_number"] else "down"
         verb = (
@@ -120,27 +163,31 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
             else f"Take the elevator {direction} to {first_node['floor_label']}"
         )
         intro = f"Starting at {start_node['label']}. {verb} ({first_node['label']})."
+        simple = f"{verb}."
         icon = first_edge["edge_type"]
         action = "floor_change"
     elif total_edges > 1 and edge_list[1]["edge_type"] == "lift":
         intro = (
             f"Start at {start_node['label']} on {start_node['floor_label']}. "
-            f"Walk straight {first_dist} meters to reach the elevator ({first_node['label']})."
+            f"Walk straight {first_dist} meters to reach the elevator ({first_node['label']}){first_lm}."
         )
+        simple = f"Go straight to the lift{first_lm}."
         icon = "straight"
         action = "start"
     elif total_edges > 1 and edge_list[1]["edge_type"] == "stairs":
         intro = (
             f"Start at {start_node['label']} on {start_node['floor_label']}. "
-            f"Walk straight {first_dist} meters to reach the stairs ({first_node['label']})."
+            f"Walk straight {first_dist} meters to reach the stairs ({first_node['label']}){first_lm}."
         )
+        simple = f"Go straight to the stairs{first_lm}."
         icon = "straight"
         action = "start"
     else:
         intro = (
             f"Start at {start_node['label']} on {start_node['floor_label']}. "
-            f"Walk straight {first_dist} meters towards {first_node['label']}."
+            f"Walk straight {first_dist} meters towards {first_node['label']}{first_lm}."
         )
+        simple = f"Go straight to {first_node['label']}{first_lm}."
         icon = "straight"
         action = "start"
 
@@ -150,6 +197,8 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
             "action": action,
             "icon": icon,
             "instruction": intro,
+            "simple_instruction": simple,
+            "landmark_name": (landmark_hints or {}).get(int(first_node["id"]), ""),
             "from_node_id": start_node["id"],
             "to_node_id": first_node["id"],
             "floor_id": start_node["floor_id"],
@@ -169,14 +218,19 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
         next_n = node_map[node_ids[i + 1]]
         edge = edge_list[i]
         dist = round(float(edge["distance_m"]), 1)
+        curr_lm = _landmark_suffix(curr_n, landmark_hints)
+        next_lm = _landmark_suffix(next_n, landmark_hints)
+        step_landmark = (landmark_hints or {}).get(int(curr_n["id"]), "") or (landmark_hints or {}).get(int(next_n["id"]), "")
 
         if curr_n["floor_id"] != next_n["floor_id"] or edge["edge_type"] in ("stairs", "lift"):
             direction = "up" if next_n["floor_number"] > curr_n["floor_number"] else "down"
             if edge["edge_type"] == "lift":
                 instr = f"Take the elevator {direction} to {next_n['floor_label']} ({next_n['label']})."
+                simple = f"Take the lift {direction} to {next_n['floor_label']}."
                 icon = "lift"
             else:
                 instr = f"Take the stairs {direction} to {next_n['floor_label']} ({next_n['label']})."
+                simple = f"Take the stairs {direction} to {next_n['floor_label']}."
                 icon = "stairs"
             steps.append(
                 {
@@ -184,6 +238,8 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
                     "action": "floor_change",
                     "icon": icon,
                     "instruction": instr,
+                    "simple_instruction": simple,
+                    "landmark_name": step_landmark,
                     "from_node_id": curr_n["id"],
                     "to_node_id": next_n["id"],
                     "floor_id": curr_n["floor_id"],
@@ -206,6 +262,7 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
             if next_is_lift
             else (" to reach the stairs" if next_is_stairs else "")
         )
+        short_goal = "the lift" if next_is_lift else ("the stairs" if next_is_stairs else next_n["label"])
 
         # If we just exited stairs/lift onto a new floor
         if prev_n["floor_id"] != curr_n["floor_id"]:
@@ -213,37 +270,44 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
             exit_noun = "elevator" if prev_edge_type == "lift" else ("stairs" if prev_edge_type == "stairs" else "landing")
             instr = (
                 f"Exit the {exit_noun} on {curr_n['floor_label']}. Follow the corridor straight "
-                f"{dist} meters{approach_suffix} towards {next_n['label']}."
+                f"{dist} meters{approach_suffix} towards {next_n['label']}{next_lm}."
             )
+            simple = f"Step out on {curr_n['floor_label']}. Go straight to {short_goal}{next_lm}."
             icon = "straight"
             action = "corridor"
         else:
             turn = _turn_direction(prev_n, curr_n, next_n)
             if turn == "right":
-                instr = f"Turn right at {curr_n['label']} and walk {dist} meters{approach_suffix} towards {next_n['label']}."
+                instr = f"Turn right at {curr_n['label']}{curr_lm} and walk {dist} meters{approach_suffix} towards {next_n['label']}."
+                simple = f"Turn right at {curr_n['label']}{curr_lm}."
                 icon = "right"
                 action = "turn_right"
             elif turn == "slightly right":
-                instr = f"Bear slightly right at {curr_n['label']} for {dist} meters{approach_suffix} towards {next_n['label']}."
+                instr = f"Bear slightly right at {curr_n['label']}{curr_lm} for {dist} meters{approach_suffix} towards {next_n['label']}."
+                simple = f"Bear right at {curr_n['label']}{curr_lm}."
                 icon = "right"
                 action = "turn_right"
             elif turn == "left":
-                instr = f"Turn left at {curr_n['label']} and walk {dist} meters{approach_suffix} towards {next_n['label']}."
+                instr = f"Turn left at {curr_n['label']}{curr_lm} and walk {dist} meters{approach_suffix} towards {next_n['label']}."
+                simple = f"Turn left at {curr_n['label']}{curr_lm}."
                 icon = "left"
                 action = "turn_left"
             elif turn == "slightly left":
-                instr = f"Bear slightly left at {curr_n['label']} for {dist} meters{approach_suffix} towards {next_n['label']}."
+                instr = f"Bear slightly left at {curr_n['label']}{curr_lm} for {dist} meters{approach_suffix} towards {next_n['label']}."
+                simple = f"Bear left at {curr_n['label']}{curr_lm}."
                 icon = "left"
                 action = "turn_left"
             elif turn == "around":
-                instr = f"Turn around at {curr_n['label']} and walk {dist} meters{approach_suffix} to {next_n['label']}."
+                instr = f"Turn around at {curr_n['label']}{curr_lm} and walk {dist} meters{approach_suffix} to {next_n['label']}."
+                simple = f"Turn around at {curr_n['label']}{curr_lm}."
                 icon = "straight"
                 action = "u_turn"
             else:
                 instr = (
-                    f"Follow the corridor straight past {curr_n['label']} for {dist} meters"
+                    f"Follow the corridor straight past {curr_n['label']}{curr_lm} for {dist} meters"
                     f"{approach_suffix} towards {next_n['label']}."
                 )
+                simple = f"Go straight past {curr_n['label']}{curr_lm} to {short_goal}."
                 icon = "straight"
                 action = "straight"
 
@@ -253,6 +317,8 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
                 "action": action,
                 "icon": icon,
                 "instruction": instr,
+                "simple_instruction": simple,
+                "landmark_name": step_landmark,
                 "from_node_id": curr_n["id"],
                 "to_node_id": next_n["id"],
                 "floor_id": curr_n["floor_id"],
@@ -267,15 +333,18 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
         )
 
     dest_node = node_map[node_ids[-1]]
+    dest_lm = _landmark_suffix(dest_node, landmark_hints)
     steps.append(
         {
             "index": len(steps),
             "action": "arrive",
             "icon": "destination",
             "instruction": (
-                f"You have reached your destination, {dest_node['label']} on {dest_node['floor_label']}. "
+                f"You have reached your destination, {dest_node['label']}{dest_lm} on {dest_node['floor_label']}. "
                 "Please confirm arrival when you see the room sign."
             ),
+            "simple_instruction": f"You have arrived at {dest_node['label']}.",
+            "landmark_name": (landmark_hints or {}).get(int(dest_node["id"]), ""),
             "from_node_id": dest_node["id"],
             "to_node_id": dest_node["id"],
             "floor_id": dest_node["floor_id"],
@@ -291,7 +360,16 @@ def _build_steps(node_ids: list[int], edge_list: list[dict], node_map: dict[int,
     return steps
 
 
-def _format_route_payload(route_id: str, label: str, node_ids: list[int], edge_list: list[dict], total_dist: float, node_map: dict[int, dict], speed_mps: float):
+def _format_route_payload(
+    route_id: str,
+    label: str,
+    node_ids: list[int],
+    edge_list: list[dict],
+    total_dist: float,
+    node_map: dict[int, dict],
+    speed_mps: float,
+    landmark_hints: dict[int, str] | None = None,
+):
     nodes = [
         {
             "id": node_map[nid]["id"],
@@ -350,7 +428,7 @@ def _format_route_payload(route_id: str, label: str, node_ids: list[int], edge_l
         "node_ids": node_ids,
         "nodes": nodes,
         "segments": segments,
-        "steps": _build_steps(node_ids, edge_list, node_map),
+        "steps": _build_steps(node_ids, edge_list, node_map, landmark_hints=landmark_hints),
         "floors_visited": floors_visited,
         "multi_floor": len(floors_visited) > 1,
         "uses_stairs": uses_stairs,
@@ -406,9 +484,10 @@ def calculate_routes(
             "error": "No valid route is currently available between the selected locations. A connecting corridor, staircase, or lift may be blocked or unconfigured.",
         }
 
+    landmark_hints = _load_landmark_hints_by_node(building_id)
     primary_label = "Accessible Route" if accessible_only else "Shortest Route"
     routes = [
-        _format_route_payload("primary", primary_label, path, edge_path, total_dist, node_map, speed)
+        _format_route_payload("primary", primary_label, path, edge_path, total_dist, node_map, speed, landmark_hints=landmark_hints)
     ]
 
     # Try computing a genuinely distinct alternative route via edge penalty
@@ -431,6 +510,7 @@ def calculate_routes(
                 alt_dist,
                 node_map,
                 accessible_speed if alt_is_acc else normal_speed,
+                landmark_hints=landmark_hints,
             )
         )
     elif not accessible_only and any(e["edge_type"] == "stairs" for e in edge_path):
@@ -447,6 +527,7 @@ def calculate_routes(
                     acc_dist,
                     node_map,
                     accessible_speed,
+                    landmark_hints=landmark_hints,
                 )
             )
 

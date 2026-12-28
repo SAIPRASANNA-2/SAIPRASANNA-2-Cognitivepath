@@ -254,15 +254,15 @@
           </div>
 
           <div class="start-options-grid">
-            <button id="btn-start-opt-detect" class="start-option-card active" type="button">
-              <span class="start-opt-badge">Automatic</span>
-              <strong>Auto-Detect Indoor Position</strong>
-              <span class="text-xs text-muted">Detect building + live BLE / Wi-Fi positioning (no QR needed).</span>
-            </button>
-            <button id="btn-start-opt-qr" class="start-option-card" type="button">
-              <span class="start-opt-badge">Optional Fallback</span>
+            <button id="btn-start-opt-qr" class="start-option-card active" type="button">
+              <span class="start-opt-badge">Recommended</span>
               <strong>Scan QR Code</strong>
-              <span class="text-xs text-muted">Use a registered QR marker if beacons are unavailable.</span>
+              <span class="text-xs text-muted">Most reliable way to set your exact room and floor.</span>
+            </button>
+            <button id="btn-start-opt-detect" class="start-option-card" type="button">
+              <span class="start-opt-badge">Hardware Only</span>
+              <strong>Auto-Detect (BLE / Wi-Fi)</strong>
+              <span class="text-xs text-muted">Needs installed building beacons or Wi-Fi RTT hardware.</span>
             </button>
           </div>
 
@@ -403,16 +403,14 @@
           <div id="route-options" class="mt-3" style="display:none;"></div>
         </section>
 
-        <!-- Step-by-Step List -->
-        <section class="card card-compact" id="steps-card" style="display:none;" aria-labelledby="steps-title">
-          <div class="card-header" style="margin-bottom:10px;">
-            <div>
-              <h2 id="steps-title" class="card-title">Directions</h2>
-              <p id="steps-summary" class="card-subtitle"></p>
-            </div>
-          </div>
-          <div id="steps-list" class="step-list"></div>
-        </section>
+        <!-- Step-by-Step List (collapsed by default so memory-loss users see one instruction at a time) -->
+        <details class="card card-compact" id="steps-card" style="display:none;">
+          <summary style="cursor:pointer;font-size:1rem;font-weight:700;color:var(--navy);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span id="steps-title">View All Steps</span>
+            <span id="steps-summary" class="text-xs text-muted" style="font-weight:600;"></span>
+          </summary>
+          <div id="steps-list" class="step-list" style="margin-top:10px;"></div>
+        </details>
 
         <!-- Collapsible Voice & Language Settings -->
         <details class="card card-compact" id="voice-settings-panel">
@@ -459,44 +457,24 @@
         </details>
       </div>
 
-      <!-- Right Column: Real Nearby Building Discovery Map (default) OR Indoor Floor Map -->
+      <!-- Right Column: Indoor Floor Map (PRIMARY) + Live Guidance + Collapsible Nearby Discovery -->
       <div class="nav-map-col">
-        <!-- Front-and-center Real Nearby Buildings & Live Discovery Map (independent of Supabase rows!) -->
-        <section id="indoor-nearby-card" class="map-card mb-3" aria-label="Nearby real buildings discovery">
-          <div class="card-header" style="margin-bottom:10px;">
+        <!-- Clear No-Indoor-Map Empty State Banner (shown when no building/map is loaded) -->
+        <section id="indoor-empty-map-callout" class="card card-compact mb-3" style="display:none;border-color:var(--pink);">
+          <div class="flex flex-wrap items-center justify-between gap-3">
             <div>
-              <h2 class="card-title" style="font-size:1.2rem;margin:0;">Nearby Real Buildings</h2>
-              <p class="card-subtitle" style="margin:2px 0 0;">Live discovery near your GPS — select any building for Outdoor Directions, Import, or Indoor Map.</p>
+              <strong style="font-size:1.1rem;color:var(--text-primary);">No building has a published indoor map yet</strong>
+              <p class="text-sm text-muted" style="margin:4px 0 0;">Try our clearly labelled sample multi-floor building to preview step-by-step indoor guidance, lifts, stairs, voice instructions, and QR scanning.</p>
             </div>
-            <span id="indoor-ext-count" class="badge badge-grey">Ready</span>
+            <button id="btn-empty-try-demo" class="btn btn-primary btn-lg" type="button">▶ Try Demo Indoor Navigation</button>
           </div>
-
-          <div class="flex flex-wrap gap-2 mb-3">
-            <input id="indoor-ext-search" type="search" class="form-control" style="flex:2;min-width:200px;" placeholder="Search any hospital, college, school, mall, or address…" autocomplete="off" aria-label="Search real buildings" />
-            <select id="indoor-ext-cat" class="form-control" style="flex:1;min-width:165px;" aria-label="Nearby building category">
-              <option value="All" selected>All Buildings</option>
-              <option value="Hospitals and Clinics">Hospitals and Clinics</option>
-              <option value="Colleges and Universities">Colleges and Universities</option>
-              <option value="Schools">Schools</option>
-              <option value="Shopping Malls">Shopping Malls</option>
-              <option value="Airports">Airports</option>
-              <option value="Railway Stations">Railway Stations</option>
-              <option value="Government Offices">Government Offices</option>
-              <option value="Libraries">Libraries</option>
-            </select>
-            <button id="btn-indoor-find-nearby" class="btn btn-primary" type="button">Find Nearby Buildings</button>
-          </div>
-
-          <div id="indoor-discovery-map" class="outdoor-map-box" style="height:300px;min-height:260px;margin-bottom:12px;" aria-label="Map showing your GPS location and nearby real buildings"></div>
-          <div id="indoor-ext-status" class="text-xs text-muted mb-2">Click Find Nearby Buildings or search any hospital, college, school, or mall above.</div>
-          <div id="indoor-ext-list" class="features-grid" style="max-height:360px;overflow-y:auto;padding-right:4px;"></div>
         </section>
 
-        <section id="indoor-floor-map-card" class="map-card" aria-label="Indoor floor map" style="display:none;">
+        <section id="indoor-floor-map-card" class="map-card" aria-label="Indoor floor map">
           <div id="journey-overview-strip" class="journey-overview-strip" style="display:none;" aria-label="Multi-floor route overview"></div>
           <div class="map-toolbar">
             <div class="flex flex-wrap items-center gap-2">
-              <button id="btn-back-to-discovery" class="btn btn-outline btn-sm" type="button">← Nearby Buildings</button>
+              <button id="btn-back-to-discovery" class="btn btn-outline btn-sm" type="button" style="display:none;">← Nearby Buildings</button>
               <div id="floor-tabs" class="floor-tabs" role="tablist" aria-label="Floor switcher"></div>
             </div>
             <div class="map-zoom-controls">
@@ -522,7 +500,7 @@
           </div>
         </section>
 
-        <!-- Large Accessible Live Guidance Console -->
+        <!-- Large Accessible Live Guidance Console (ONE short instruction at a time) -->
         <section id="guidance-box" class="guidance-box" style="display:none;" aria-live="polite">
           <div class="guidance-top">
             <div class="flex flex-wrap items-center gap-2">
@@ -537,13 +515,13 @@
             </div>
           </div>
 
-          <div class="flex items-center gap-3" style="margin:12px 0 14px;">
-            <div id="guidance-direction-icon" class="direction-icon-badge" aria-hidden="true">↑</div>
+          <div class="flex items-center gap-3" style="margin:16px 0 18px;">
+            <div id="guidance-direction-icon" class="direction-icon-badge" style="width:76px;height:76px;min-width:76px;font-size:2.4rem;" aria-hidden="true">↑</div>
             <div style="flex:1;min-width:0;">
-              <div id="guidance-instruction" class="guidance-instruction" style="margin:0;font-size:1.35rem;">
+              <div id="guidance-instruction" class="guidance-instruction" style="margin:0;font-size:1.55rem;line-height:1.35;">
                 Tap START NAVIGATION to begin step-by-step guidance.
               </div>
-              <div id="guidance-next-landmark" class="text-sm mt-2" style="color:rgba(255,255,255,0.85);display:none;"></div>
+              <div id="guidance-next-landmark" class="text-sm mt-2" style="color:rgba(255,255,255,0.88);display:none;"></div>
               <div id="guidance-next-instruction" class="text-xs mt-1" style="color:rgba(232,220,239,0.78);display:none;"></div>
             </div>
           </div>
@@ -556,10 +534,10 @@
             <button id="ctrl-start" class="btn btn-amber btn-lg" type="button">▶ START NAVIGATION</button>
             <button id="ctrl-prev" class="btn btn-outline" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">← Back</button>
             <button id="ctrl-next" class="btn btn-primary btn-lg" type="button">Next →</button>
-            <button id="ctrl-repeat" class="btn btn-outline" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">🔁 Repeat</button>
-            <button id="ctrl-rescan-qr" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#E8DCEF;border-color:rgba(232,220,239,0.4);">Scan QR Again</button>
+            <button id="ctrl-repeat" class="btn btn-outline btn-lg" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.5);">🔁 Repeat</button>
+            <button id="ctrl-need-help" class="btn btn-danger btn-lg" type="button" style="font-weight:800;">🆘 I am lost</button>
+            <button id="ctrl-rescan-qr" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#E8DCEF;border-color:rgba(232,220,239,0.4);">Scan QR Code</button>
             <button id="ctrl-guide-back" class="btn btn-outline" type="button" style="background:transparent;color:#A72BAE;border-color:#A72BAE;">↩ Guide Me Back</button>
-            <button id="ctrl-need-help" class="btn btn-amber" type="button">🤝 I Need Help</button>
             <button id="ctrl-pause" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Pause</button>
             <button id="ctrl-mute" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">🔊 Mute</button>
             <button id="ctrl-reroute" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#A72BAE;border-color:#A72BAE;">Path Blocked</button>
@@ -570,16 +548,47 @@
 
           <div id="reroute-banner" class="alert alert-warn mt-3" style="display:none;margin-bottom:0;color:#F2B5F6;"></div>
         </section>
+
+        <!-- Secondary collapsible Nearby Real Buildings Discovery (does NOT hijack Indoor mode!) -->
+        <details id="indoor-nearby-card" class="map-card mt-3" aria-label="Nearby real buildings discovery">
+          <summary style="cursor:pointer;font-size:1rem;font-weight:700;color:var(--text-primary);display:flex;align-items:center;justify-content:space-between;gap:8px;">
+            <span>Find Outdoor Buildings Near You (Optional)</span>
+            <span id="indoor-ext-count" class="badge badge-grey">Optional</span>
+          </summary>
+          <div style="margin-top:12px;">
+            <p class="card-subtitle" style="margin:0 0 10px;">For outdoor directions or to request indoor setup for a real building. Only loads when you click Find Nearby Buildings.</p>
+
+            <div class="flex flex-wrap gap-2 mb-3">
+              <input id="indoor-ext-search" type="search" class="form-control" style="flex:2;min-width:200px;" placeholder="Search any hospital, college, school, mall, or address…" autocomplete="off" aria-label="Search real buildings" />
+              <select id="indoor-ext-cat" class="form-control" style="flex:1;min-width:165px;" aria-label="Nearby building category">
+                <option value="All" selected>All Buildings</option>
+                <option value="Hospitals and Clinics">Hospitals and Clinics</option>
+                <option value="Colleges and Universities">Colleges and Universities</option>
+                <option value="Schools">Schools</option>
+                <option value="Shopping Malls">Shopping Malls</option>
+                <option value="Airports">Airports</option>
+                <option value="Railway Stations">Railway Stations</option>
+                <option value="Government Offices">Government Offices</option>
+                <option value="Libraries">Libraries</option>
+              </select>
+              <button id="btn-indoor-find-nearby" class="btn btn-primary" type="button">Find Nearby Buildings</button>
+            </div>
+
+            <div id="indoor-discovery-map" class="outdoor-map-box" style="height:280px;min-height:240px;margin-bottom:12px;" aria-label="Map showing your GPS location and nearby real buildings"></div>
+            <div id="indoor-ext-status" class="text-xs text-muted mb-2">Click Find Nearby Buildings or search any hospital, college, school, or mall above.</div>
+            <div id="indoor-ext-list" class="features-grid" style="max-height:360px;overflow-y:auto;padding-right:4px;"></div>
+          </div>
+        </details>
       </div>
     </div>
   </section>
 </div>
 
-<!-- Calm 'I Need Help' Support Modal (Consent-Based Location Sharing) -->
+<!-- Calm 'I am lost / I Need Help' Support Modal (Consent-Based Location Sharing) -->
 <div id="help-sos-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="help-sos-title">
   <div class="modal">
-    <h2 id="help-sos-title" class="card-title mb-2" style="font-size:1.3rem;">Take your time — you are safe</h2>
-    <p class="text-sm text-muted mb-3">We are here to help you calmly. Choose any option below.</p>
+    <h2 id="help-sos-title" class="card-title mb-2" style="font-size:1.35rem;">Stop here — you are safe</h2>
+    <p class="text-sm text-muted mb-3">Look for the nearest <strong>QR code marker</strong> on the wall or door and scan it so we can find your exact spot. You can also contact your family below.</p>
 
     <label class="checkbox-row mb-3" style="padding:10px 12px;background:var(--bg-surface);border-radius:10px;border:1px solid var(--border);">
       <input type="checkbox" id="help-share-location" />
@@ -590,11 +599,13 @@
     <div id="help-alert-result" class="alert alert-info text-sm mb-3" style="display:none;" role="status"></div>
 
     <div class="flex flex-col gap-2">
-      <button id="btn-help-send-alert" class="btn btn-primary btn-lg" type="button" style="width:100%;">🤝 Send Calm Help Alert</button>
+      <button id="btn-help-scan-qr" class="btn btn-primary btn-lg" type="button" style="width:100%;">📷 Scan Nearest QR Code</button>
+      <button id="btn-help-send-alert" class="btn btn-amber btn-lg" type="button" style="width:100%;">🤝 Alert Family Support</button>
       <div class="flex gap-2">
         <button id="btn-help-repeat-step" class="btn btn-outline" type="button" style="flex:1;">🔁 Repeat Step</button>
         <button id="btn-help-guide-back" class="btn btn-outline" type="button" style="flex:1;">↩ Guide Me Back</button>
       </div>
+      <a class="btn btn-ghost btn-sm" href="/caregiver" style="text-align:center;">Open Family Support Settings</a>
       <button id="btn-help-close" class="btn btn-ghost btn-sm" type="button">I am okay, close</button>
     </div>
   </div>
@@ -632,7 +643,7 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228n"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228o"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},
@@ -640,5 +651,5 @@
   };
 </script>
 <script src="{{ url_for('static', filename='js/map_provider.js') }}?v=20261227c"></script>
-<script src="{{ url_for('static', filename='js/gps_nav.js') }}?v=20261228d"></script>
+<script src="{{ url_for('static', filename='js/gps_nav.js') }}?v=20261228e"></script>
 {% endblock %}
