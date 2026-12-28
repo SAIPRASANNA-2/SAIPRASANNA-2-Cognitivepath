@@ -584,20 +584,38 @@ def api_update_building(building_id: int):
     if transitioning_to_active and strict_publish:
         fl_rows = list_floors(building_id)
         rm_rows = list_rooms(building_id)
+        lm_rows = list_landmarks(building_id)
         missing_maps = [f["label"] for f in fl_rows if not f.get("map_image_path")]
-        if not fl_rows or not rm_rows or missing_maps or not validation["healthy"]:
+        unlinked_rooms = [r["name"] for r in rm_rows if not r.get("node_id")]
+        unlinked_qr = [lm["name"] for lm in lm_rows if lm.get("qr_code_value") and not lm.get("node_id")]
+        missing_coords = lat is None or lon is None
+        if (
+            missing_coords
+            or not fl_rows
+            or not rm_rows
+            or missing_maps
+            or unlinked_rooms
+            or unlinked_qr
+            or not validation["healthy"]
+        ):
             extra = list(validation.get("warnings") or [])
+            if missing_coords:
+                extra.append("Add valid building latitude and longitude before publishing.")
             if not fl_rows:
                 extra.append("Add at least one floor before publishing.")
             if not rm_rows:
                 extra.append("Add at least one room/destination before publishing.")
             if missing_maps:
                 extra.append(f"Upload floor plans for: {', '.join(missing_maps)}.")
+            if unlinked_rooms:
+                extra.append(f"Link {len(unlinked_rooms)} room(s) to navigation nodes before publishing.")
+            if unlinked_qr:
+                extra.append(f"Link {len(unlinked_qr)} QR landmark(s) to navigation nodes before publishing.")
             validation["warnings"] = extra
             return jsonify(
                 {
                     "ok": False,
-                    "error": "Cannot publish building until floor plans and navigation paths are validated.",
+                    "error": "Cannot publish building until building details, floor plans, rooms, QR markers, and navigation paths are validated.",
                     "validation": validation,
                 }
             ), 422
@@ -646,14 +664,23 @@ def api_update_building(building_id: int):
 def api_validate_building(building_id: int):
     """Run full pre-publish validation of floors, graph reachability, lifts, rooms, and QR landmarks."""
     sb = get_supabase_admin()
-    b_rows = sb.table("buildings").select("id, name, status").eq("id", building_id).limit(1).execute().data
+    b_rows = (
+        sb.table("buildings")
+        .select("id, name, status, latitude, longitude, address")
+        .eq("id", building_id)
+        .limit(1)
+        .execute()
+        .data
+    )
     if not b_rows:
         return jsonify({"ok": False, "error": "Building not found."}), 404
+    b_info = b_rows[0]
     validation = validate_building_graph(building_id)
     floors = list_floors(building_id)
     rooms = list_rooms(building_id)
     lms = list_landmarks(building_id)
 
+    missing_coords = b_info.get("latitude") is None or b_info.get("longitude") is None
     unlinked_rooms = [r["name"] for r in rooms if not r.get("node_id")]
     floors_without_rooms = [f["label"] for f in floors if not any(r["floor_id"] == f["id"] for r in rooms)]
     floors_without_map_image = [f["label"] for f in floors if not f.get("map_image_path")]
@@ -661,6 +688,8 @@ def api_validate_building(building_id: int):
     unlinked_qr = [lm["name"] for lm in qr_landmarks if not lm.get("node_id")]
 
     extra_warnings = list(validation.get("warnings") or [])
+    if missing_coords:
+        extra_warnings.append("Building latitude and longitude are missing.")
     if not floors:
         extra_warnings.append("No floors have been added to this building.")
     if floors_without_map_image:
@@ -673,6 +702,7 @@ def api_validate_building(building_id: int):
         extra_warnings.append(f"{len(unlinked_qr)} QR landmark(s) are not linked to a navigation node.")
 
     validation["warnings"] = extra_warnings
+    validation["has_coordinates"] = not missing_coords
     validation["registered_floors"] = len(floors)
     validation["room_count"] = len(rooms)
     validation["unlinked_rooms"] = unlinked_rooms
@@ -682,12 +712,14 @@ def api_validate_building(building_id: int):
     validation["unlinked_qr_landmarks"] = unlinked_qr
     validation["ready_to_publish"] = (
         bool(validation.get("healthy"))
+        and not missing_coords
         and len(floors) > 0
         and len(floors_without_map_image) == 0
+        and len(unlinked_rooms) == 0
         and len(unlinked_qr) == 0
         and len(rooms) > 0
     )
-    return jsonify({"ok": True, "building": b_rows[0], "validation": validation})
+    return jsonify({"ok": True, "building": b_info, "validation": validation})
 
 
 @admin_bp.route("/buildings/<int:building_id>/init-floors", methods=["POST"])

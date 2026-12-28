@@ -33,6 +33,7 @@
 
   const state = {
     buildings: [],
+    indoorStatus: null,
     floors: [],
     rooms: [],
     currentFloorId: null,
@@ -1196,12 +1197,46 @@
     });
 
     if (countEl) {
-      countEl.className = `badge ${filtered.length ? "badge-teal" : "badge-grey"}`;
-      countEl.textContent = `${filtered.length} building${filtered.length === 1 ? "" : "s"}`;
+      const st = state.indoorStatus || {};
+      const draftCount = Number(st.draft_real_count || 0);
+      const pendingCount = Number(st.pending_request_count || 0);
+      if (filtered.length > 0) {
+        countEl.className = "badge badge-teal";
+        countEl.textContent = `${filtered.length} building${filtered.length === 1 ? "" : "s"}`;
+      } else if (!q && (draftCount > 0 || pendingCount > 0)) {
+        const parts = ["0 published"];
+        if (draftCount > 0) parts.push(`${draftCount} draft`);
+        if (pendingCount > 0) parts.push(`${pendingCount} pending`);
+        countEl.className = "badge badge-amber";
+        countEl.textContent = parts.join(" · ");
+      } else {
+        countEl.className = "badge badge-grey";
+        countEl.textContent = "0 published";
+      }
     }
 
     if (!filtered.length) {
-      listEl.innerHTML = `<div class="text-sm text-muted" style="padding:10px;">No registered buildings match your search.</div>`;
+      const st = state.indoorStatus || {};
+      const draftCount = Number(st.draft_real_count || 0);
+      const pendingCount = Number(st.pending_request_count || 0);
+      if (q) {
+        listEl.innerHTML = `<div class="text-sm text-muted" style="padding:10px;">No registered buildings match "${CP.escapeHtml(q)}".</div>`;
+      } else if (draftCount > 0 || pendingCount > 0) {
+        const summaryBits = [];
+        if (draftCount > 0) summaryBits.push(`${draftCount} draft building${draftCount === 1 ? "" : "s"} registered`);
+        if (pendingCount > 0) summaryBits.push(`${pendingCount} pending setup request${pendingCount === 1 ? "" : "s"}`);
+        const actionHtml = init.is_admin
+          ? `<a class="btn btn-primary btn-sm" href="/admin">Open Admin Studio</a>`
+          : `<a class="btn btn-outline btn-sm" href="/navigation?mode=outdoor">Use Outdoor Navigation</a>`;
+        listEl.innerHTML =
+          `<div class="text-sm" style="padding:10px;line-height:1.5;">` +
+          `<strong>${CP.escapeHtml(summaryBits.join(" · "))}</strong>` +
+          `<div class="text-xs text-muted" style="margin:4px 0 8px;">Floor plans, rooms, navigation paths, and validation must be completed before publishing for indoor navigation.</div>` +
+          `${actionHtml}` +
+          `</div>`;
+      } else {
+        listEl.innerHTML = `<div class="text-sm text-muted" style="padding:10px;">No published real buildings yet. Submit a building request or open Admin Studio to register one.</div>`;
+      }
       return;
     }
 
@@ -2025,7 +2060,8 @@
       return;
     }
     state.buildings = res.data.buildings || [];
-    renderIndoorCatalogSummary(res.data.indoor_status);
+    state.indoorStatus = res.data.indoor_status || null;
+    renderIndoorCatalogSummary(state.indoorStatus);
 
     const emptyLabel = state.buildings.length
       ? "Select a building"

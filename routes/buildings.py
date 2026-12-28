@@ -96,6 +96,8 @@ def api_discover_buildings():
     lat = request.args.get("lat", type=float)
     lon = request.args.get("lon", type=float)
     include_demo = request.args.get("include_demo", "0") == "1"
+    is_admin_user = session.get("user_role") == "admin"
+    include_draft = is_admin_user and request.args.get("include_draft", "0") == "1"
 
     buildings = list_buildings(
         search=q,
@@ -105,6 +107,7 @@ def api_discover_buildings():
         state=state,
         include_archived=False,
         include_demo=include_demo,
+        include_draft=include_draft,
     )
     if lat is not None and lon is not None and -90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0:
         for b in buildings:
