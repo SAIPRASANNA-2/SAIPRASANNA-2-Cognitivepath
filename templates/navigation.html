@@ -192,23 +192,10 @@
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h2 class="card-title" style="font-size:1.45rem;margin:0;">Indoor Navigation</h2>
-          <p class="text-sm text-muted" style="margin:4px 0 0;">Real indoor maps appear automatically once published. Use Demo Mode below to preview multi-floor accessible navigation.</p>
+          <p class="text-sm text-muted" style="margin:4px 0 0;">Detect your current location with GPS, then select your destination.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button id="btn-launch-demo-indoor" class="btn btn-primary" type="button">▶ Try Demo Indoor Navigation</button>
-          <span id="nav-source-badge" class="badge badge-danger"><span class="badge-dot"></span>Indoor Location Unavailable</span>
-        </div>
-      </div>
-      <!-- Clear Demo Mode Banner (ONLY visible when Demo Mode is active) -->
-      <div id="demo-mode-banner" class="alert alert-warn mb-3" style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;" role="status">
-        <div>
-          <strong>DEMO DATA — Simulated Indoor Position</strong>
-          <span class="text-xs" style="margin-left:6px;">Showing sample multi-floor layout (not an actual KLU floor plan and not real GPS/BLE detection).</span>
-        </div>
-        <div class="flex flex-wrap gap-2">
-          <button id="btn-demo-multifloor" class="btn btn-primary btn-sm" type="button">Demo: Upper Floor via Lift</button>
-          <button id="btn-demo-wrong-turn" class="btn btn-amber btn-sm" type="button">Simulate Wrong Turn</button>
-          <button id="btn-exit-demo-indoor" class="btn btn-outline btn-sm" type="button">Exit Demo Mode</button>
+          <span id="nav-source-badge" class="badge badge-grey"><span class="badge-dot"></span>Waiting for location</span>
         </div>
       </div>
       <div class="indoor-flow-strip" aria-label="Indoor navigation steps">
@@ -317,10 +304,11 @@
             <span id="nav-status-pill" class="badge badge-grey">Ready</span>
           </div>
 
-          <div class="flex gap-2 mb-2">
-            <input id="indoor-dest-search" type="search" class="form-control" style="flex:1;min-height:46px;font-size:1rem;" placeholder="Search department, room, lab, pharmacy, library…" autocomplete="off" aria-label="Search indoor destination" />
+          <div class="flex gap-2 mb-2" style="position:relative;">
+            <input id="indoor-dest-search" type="search" class="form-control" style="flex:1;min-height:46px;font-size:1rem;" placeholder="Search any destination, room, hospital, or building…" autocomplete="off" aria-label="Search destination" />
             <button id="btn-voice-dest-search" class="btn btn-outline" type="button" title="Speak your destination" aria-label="Speak your destination" style="min-height:46px;padding:0 14px;">🎤 Speak</button>
           </div>
+          <div id="indoor-geo-dest-results" class="search-results mb-2" style="display:none;max-height:260px;"></div>
           <div id="indoor-voice-search-note" class="text-xs text-muted mb-2" style="display:none;"></div>
 
           <div id="indoor-fav-wrap" style="display:none;" class="mb-2">
@@ -462,19 +450,8 @@
         </details>
       </div>
 
-      <!-- Right Column: Indoor Floor Map (PRIMARY) + Live Guidance + Collapsible Nearby Discovery -->
+      <!-- Right Column: Clean Map & Live Guidance -->
       <div class="nav-map-col">
-        <!-- Clear No-Indoor-Map Empty State Banner (shown when no building/map is loaded) -->
-        <section id="indoor-empty-map-callout" class="card card-compact mb-3" style="display:none;border-color:var(--pink);">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <strong style="font-size:1.1rem;color:var(--text-primary);">No building has a published indoor map yet</strong>
-              <p class="text-sm text-muted" style="margin:4px 0 0;">Try our clearly labelled sample multi-floor building to preview step-by-step indoor guidance, lifts, stairs, voice instructions, and QR scanning.</p>
-            </div>
-            <button id="btn-empty-try-demo" class="btn btn-primary btn-lg" type="button">▶ Try Demo Indoor Navigation</button>
-          </div>
-        </section>
-
         <section id="indoor-floor-map-card" class="map-card" aria-label="Indoor floor map">
           <div id="journey-overview-strip" class="journey-overview-strip" style="display:none;" aria-label="Multi-floor route overview"></div>
           <div class="map-toolbar">
@@ -497,25 +474,25 @@
           <div id="room-inspector" class="alert alert-navy mt-3" style="display:none;margin-bottom:0;justify-content:space-between;align-items:center;flex-wrap:wrap;"></div>
 
           <div class="map-legend">
-            <span class="legend-item"><span class="legend-swatch" style="background:#E8DCEF;border-radius:50%;"></span>Start</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#A72BAE;border:1.5px solid #E8DCEF;border-radius:50%;"></span>Destination</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#D52B75;"></span>Route</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#3A1D4D;border:1.5px solid #D52B75;"></span>Landmark</span>
-            <span class="legend-item"><span class="legend-swatch" style="background:#B3403A;"></span>Blocked</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#0F766E;border-radius:50%;"></span>Start</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#DC2626;border-radius:50%;"></span>Destination</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#2563EB;"></span>Route</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#EFF6FF;border:1.5px solid #2563EB;"></span>Landmark</span>
+            <span class="legend-item"><span class="legend-swatch" style="background:#B91C1C;"></span>Blocked</span>
           </div>
         </section>
 
-        <!-- Large Accessible Live Guidance Console (ONE short instruction at a time) -->
+        <!-- Large Accessible Live Guidance Console (Clean Light Card — ONE short instruction at a time) -->
         <section id="guidance-box" class="guidance-box" style="display:none;" aria-live="polite">
           <div class="guidance-top">
             <div class="flex flex-wrap items-center gap-2">
               <span id="guidance-step-tag" class="badge badge-amber">Step 1</span>
-              <span id="guidance-floor-tag" class="badge badge-navy" style="background:rgba(255,255,255,0.14);color:#fff;">Ground Floor</span>
+              <span id="guidance-floor-tag" class="badge badge-navy">Ground Floor</span>
               <span id="guidance-dest-floor-tag" class="text-xs" style="color:var(--amber);font-weight:700;"></span>
-              <span id="guidance-remaining-tag" class="text-xs" style="color:rgba(255,255,255,0.82);font-weight:600;"></span>
+              <span id="guidance-remaining-tag" class="text-xs text-muted" style="font-weight:600;"></span>
             </div>
             <div class="flex items-center gap-2">
-              <button id="ctrl-focus-mode" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);" aria-pressed="false">Focus Mode</button>
+              <button id="ctrl-focus-mode" class="btn btn-outline btn-sm" type="button" aria-pressed="false">Focus Mode</button>
               <span id="guidance-state-tag" class="badge badge-teal">Active</span>
             </div>
           </div>
@@ -526,8 +503,8 @@
               <div id="guidance-instruction" class="guidance-instruction" style="margin:0;font-size:1.55rem;line-height:1.35;">
                 Tap START NAVIGATION to begin step-by-step guidance.
               </div>
-              <div id="guidance-next-landmark" class="text-sm mt-2" style="color:rgba(255,255,255,0.88);display:none;"></div>
-              <div id="guidance-next-instruction" class="text-xs mt-1" style="color:rgba(232,220,239,0.78);display:none;"></div>
+              <div id="guidance-next-landmark" class="text-sm text-muted mt-2" style="display:none;"></div>
+              <div id="guidance-next-instruction" class="text-xs text-muted mt-1" style="display:none;"></div>
             </div>
           </div>
 
@@ -537,21 +514,21 @@
 
           <div class="guidance-controls">
             <button id="ctrl-start" class="btn btn-amber btn-lg" type="button">▶ START NAVIGATION</button>
-            <button id="ctrl-prev" class="btn btn-outline" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">← Back</button>
+            <button id="ctrl-prev" class="btn btn-outline" type="button">← Back</button>
             <button id="ctrl-next" class="btn btn-primary btn-lg" type="button">Next →</button>
-            <button id="ctrl-repeat" class="btn btn-outline btn-lg" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.5);">🔁 Repeat</button>
-            <button id="ctrl-need-help" class="btn btn-danger btn-lg" type="button" style="font-weight:800;">🆘 I am lost</button>
-            <button id="ctrl-rescan-qr" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#E8DCEF;border-color:rgba(232,220,239,0.4);">Scan QR Code</button>
-            <button id="ctrl-guide-back" class="btn btn-outline" type="button" style="background:transparent;color:#A72BAE;border-color:#A72BAE;">↩ Guide Me Back</button>
-            <button id="ctrl-pause" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Pause</button>
-            <button id="ctrl-mute" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">🔊 Mute</button>
-            <button id="ctrl-reroute" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#A72BAE;border-color:#A72BAE;">Path Blocked</button>
-            <button id="ctrl-save-route" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Save Route</button>
+            <button id="ctrl-repeat" class="btn btn-outline btn-lg" type="button">🔁 Repeat</button>
+            <button id="ctrl-need-help" class="btn btn-danger btn-lg" type="button" style="font-weight:700;">🆘 I am lost</button>
+            <button id="ctrl-rescan-qr" class="btn btn-outline btn-sm" type="button">Scan QR Code</button>
+            <button id="ctrl-guide-back" class="btn btn-outline" type="button">↩ Guide Me Back</button>
+            <button id="ctrl-pause" class="btn btn-outline btn-sm" type="button">Pause</button>
+            <button id="ctrl-mute" class="btn btn-outline btn-sm" type="button">🔊 Mute</button>
+            <button id="ctrl-reroute" class="btn btn-outline btn-sm" type="button">Path Blocked</button>
+            <button id="ctrl-save-route" class="btn btn-outline btn-sm" type="button">Save Route</button>
             <button id="ctrl-arrive" class="btn btn-primary btn-lg" type="button" style="display:none;">✓ I Have Arrived</button>
             <button id="ctrl-stop" class="btn btn-danger btn-sm" type="button">Stop</button>
           </div>
 
-          <div id="reroute-banner" class="alert alert-warn mt-3" style="display:none;margin-bottom:0;color:#F2B5F6;"></div>
+          <div id="reroute-banner" class="alert alert-warn mt-3" style="display:none;margin-bottom:0;"></div>
         </section>
 
         <!-- Secondary collapsible Nearby Real Buildings Discovery (does NOT hijack Indoor mode!) -->
@@ -647,8 +624,8 @@
   };
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-<script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228q"></script>
+<script src="{{ url_for('static', filename='js/map.js') }}?v=20261228e"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228r"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},
