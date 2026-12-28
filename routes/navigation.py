@@ -82,6 +82,8 @@ def api_create_session():
     start_source = (data.get("start_source") or "Manually Selected").strip()
     if start_source not in (
         "GPS Detected",
+        "GPS Building Entrance Estimate",
+        "Motion Estimate (Anchored)",
         "Camera Landmark Identified",
         "BLE Beacon Detected",
         "Wi-Fi Position Detected",

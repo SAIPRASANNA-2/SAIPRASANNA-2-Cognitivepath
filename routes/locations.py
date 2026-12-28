@@ -96,7 +96,7 @@ def api_indoor_detect():
         visual_image_data=data.get("visual_image_data") if isinstance(data.get("visual_image_data"), str) else None,
         visual_static_root=static_root,
         pdr_motion=data.get("pdr_motion") if isinstance(data.get("pdr_motion"), dict) else None,
-        include_demo=False,
+        include_demo=bool(data.get("include_demo", False)),
     )
     return jsonify(result)
 
@@ -124,7 +124,7 @@ def api_indoor_position_update():
         visual_image_data=data.get("visual_image_data") if isinstance(data.get("visual_image_data"), str) else None,
         visual_static_root=static_root,
         pdr_motion=data.get("pdr_motion") if isinstance(data.get("pdr_motion"), dict) else None,
-        include_demo=False,
+        include_demo=bool(data.get("include_demo", False)),
     )
 
     prev_floor_id = data.get("previous_floor_id")
