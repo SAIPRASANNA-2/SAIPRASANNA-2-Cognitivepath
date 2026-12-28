@@ -7,7 +7,10 @@ from datetime import datetime, timezone
 from flask import Blueprint, current_app, jsonify, request
 
 from models.building import (
+    _is_missing_schema_error,
     ensure_location_and_category_registered,
+    get_block,
+    list_blocks,
     list_building_categories,
     list_buildings,
     list_cities,
@@ -287,55 +290,50 @@ def api_admin_quick_place(building_id: int):
     kind = (data.get("kind") or "corridor").strip().lower()
     label = (data.get("label") or kind.title()).strip()
     sb = get_supabase_admin()
-    f_rows = sb.table("floors").select("id, building_id").eq("id", floor_id).limit(1).execute().data
+    f_rows = sb.table("floors").select("*").eq("id", floor_id).limit(1).execute().data
     if not f_rows or f_rows[0]["building_id"] != building_id:
         return jsonify({"ok": False, "error": "Floor does not belong to this building."}), 400
+    floor_block_id = f_rows[0].get("block_id")
 
     node_type = kind if kind in ("corridor", "room", "entrance", "exit", "stairs", "lift", "landmark", "junction") else "room"
     now = _utc_now()
-    n_res = (
-        sb.table("navigation_nodes")
-        .insert(
-            {
-                "floor_id": floor_id,
-                "label": label,
-                "node_type": node_type,
-                "svg_x": round(svg_x, 1),
-                "svg_y": round(svg_y, 1),
-                "accessible": 0 if node_type == "stairs" else 1,
-                "created_at": now,
-            }
-        )
-        .execute()
-    )
+    n_payload = {
+        "floor_id": floor_id,
+        "label": label,
+        "node_type": node_type,
+        "svg_x": round(svg_x, 1),
+        "svg_y": round(svg_y, 1),
+        "accessible": 0 if node_type == "stairs" else 1,
+        "created_at": now,
+    }
+    if floor_block_id is not None:
+        n_payload["block_id"] = floor_block_id
+    n_res = sb.table("navigation_nodes").insert(n_payload).execute()
     node_id = n_res.data[0]["id"]
     room_id = None
 
     create_room = kind not in ("corridor", "junction") and bool(data.get("create_room", True))
     if create_room:
         rtype = kind if kind in ("department", "room", "facility", "entrance", "exit", "restroom", "lab", "office", "auditorium", "library", "stairs", "lift", "reception") else "room"
-        r_res = (
-            sb.table("rooms")
-            .insert(
-                {
-                    "building_id": building_id,
-                    "floor_id": floor_id,
-                    "node_id": node_id,
-                    "name": label,
-                    "code": (data.get("code") or "").strip(),
-                    "room_type": rtype,
-                    "description": (data.get("description") or "").strip(),
-                    "svg_x": max(0.0, round(svg_x - 55, 1)),
-                    "svg_y": max(0.0, round(svg_y - 35, 1)),
-                    "width": 110.0,
-                    "height": 70.0,
-                    "is_accessible": 0 if rtype == "stairs" else 1,
-                    "keywords": label.lower(),
-                    "created_at": now,
-                }
-            )
-            .execute()
-        )
+        r_payload = {
+            "building_id": building_id,
+            "floor_id": floor_id,
+            "node_id": node_id,
+            "name": label,
+            "code": (data.get("code") or "").strip(),
+            "room_type": rtype,
+            "description": (data.get("description") or "").strip(),
+            "svg_x": max(0.0, round(svg_x - 55, 1)),
+            "svg_y": max(0.0, round(svg_y - 35, 1)),
+            "width": 110.0,
+            "height": 70.0,
+            "is_accessible": 0 if rtype == "stairs" else 1,
+            "keywords": label.lower(),
+            "created_at": now,
+        }
+        if floor_block_id is not None:
+            r_payload["block_id"] = floor_block_id
+        r_res = sb.table("rooms").insert(r_payload).execute()
         room_id = r_res.data[0]["id"]
 
     return jsonify({"ok": True, "node_id": node_id, "room_id": room_id, "label": label}), 201
@@ -739,7 +737,17 @@ def api_init_building_floors(building_id: int):
     if not sb.table("buildings").select("id").eq("id", building_id).limit(1).execute().data:
         return jsonify({"ok": False, "error": "Building not found."}), 404
 
-    existing_nums = {int(f["floor_number"]) for f in list_floors(building_id)}
+    block_id = int(data["block_id"]) if data.get("block_id") not in (None, "") else None
+    if block_id is not None:
+        blk = get_block(block_id)
+        if not blk or blk.get("building_id") != building_id:
+            return jsonify({"ok": False, "error": "Selected block does not belong to this building."}), 400
+
+    existing_nums = {
+        int(f["floor_number"])
+        for f in list_floors(building_id)
+        if f.get("block_id") == block_id
+    }
     label_words = {
         0: "Ground Floor", 1: "First Floor", 2: "Second Floor", 3: "Third Floor",
         4: "Fourth Floor", 5: "Fifth Floor", 6: "Sixth Floor", 7: "Seventh Floor",
@@ -751,7 +759,7 @@ def api_init_building_floors(building_id: int):
         if lvl in existing_nums:
             continue
         label = label_words.get(lvl, f"Floor {lvl}" if lvl > 0 else f"Basement {abs(lvl)}")
-        ins = sb.table("floors").insert({
+        payload = {
             "building_id": building_id,
             "floor_number": lvl,
             "label": label,
@@ -760,7 +768,10 @@ def api_init_building_floors(building_id: int):
             "scale_meters_per_unit": 0.08,
             "calibration_json": json.dumps({"calibrated": False}),
             "created_at": now,
-        }).execute()
+        }
+        if block_id is not None:
+            payload["block_id"] = block_id
+        ins = sb.table("floors").insert(payload).execute()
         created.append(ins.data[0])
     return jsonify({
         "ok": True,
@@ -777,12 +788,106 @@ def api_delete_building(building_id: int):
     return jsonify({"ok": True, "deleted": building_id})
 
 
+# ---------------- Internal Building Blocks / Wings ----------------
+@admin_bp.route("/blocks", methods=["GET"])
+@admin_required
+def api_admin_list_blocks():
+    bid = request.args.get("building_id", type=int)
+    return jsonify({"ok": True, "blocks": list_blocks(bid, include_archived=True)})
+
+
+@admin_bp.route("/blocks", methods=["POST"])
+@admin_required
+def api_admin_create_block():
+    data = get_json_body()
+    try:
+        building_id = int(data.get("building_id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "building_id is required."}), 400
+    name = (data.get("name") or "").strip()
+    code = (data.get("code") or "").strip().upper()
+    if not name or not code:
+        return jsonify({"ok": False, "error": "Block name and code are required."}), 400
+    status = (data.get("status") or "draft").strip().lower()
+    if status not in ("active", "draft", "archived"):
+        status = "draft"
+
+    sb = get_supabase_admin()
+    if not sb.table("buildings").select("id").eq("id", building_id).limit(1).execute().data:
+        return jsonify({"ok": False, "error": "Building not found."}), 404
+    now = _utc_now()
+    try:
+        res = (
+            sb.table("building_blocks")
+            .insert(
+                {
+                    "building_id": building_id,
+                    "name": name,
+                    "code": code,
+                    "description": (data.get("description") or "").strip(),
+                    "status": status,
+                    "created_at": now,
+                    "updated_at": now,
+                }
+            )
+            .execute()
+        )
+    except Exception as exc:
+        if _is_missing_schema_error(exc):
+            return jsonify({"ok": False, "error": "Run the building_blocks SQL migration in Supabase SQL Editor first."}), 503
+        if _is_unique_violation(exc):
+            return jsonify({"ok": False, "error": f"Block code '{code}' already exists in this building."}), 409
+        return jsonify({"ok": False, "error": "Unable to create block right now."}), 500
+    return jsonify({"ok": True, "id": res.data[0]["id"], "block": res.data[0]}), 201
+
+
+@admin_bp.route("/blocks/<int:block_id>", methods=["PUT"])
+@admin_required
+def api_admin_update_block(block_id: int):
+    data = get_json_body()
+    sb = get_supabase_admin()
+    blk = get_block(block_id)
+    if not blk:
+        return jsonify({"ok": False, "error": "Block not found."}), 404
+    status = (data.get("status") or blk.get("status") or "draft").strip().lower()
+    if status not in ("active", "draft", "archived"):
+        return jsonify({"ok": False, "error": "Invalid block status."}), 400
+    try:
+        sb.table("building_blocks").update(
+            {
+                "name": (data.get("name") or blk["name"]).strip(),
+                "code": (data.get("code") or blk["code"]).strip().upper(),
+                "description": (data.get("description", blk.get("description", "")) or "").strip(),
+                "status": status,
+                "updated_at": _utc_now(),
+            }
+        ).eq("id", block_id).execute()
+    except Exception as exc:
+        if _is_unique_violation(exc):
+            return jsonify({"ok": False, "error": "Block code must be unique within this building."}), 409
+        return jsonify({"ok": False, "error": "Unable to update block right now."}), 500
+    return jsonify({"ok": True, "id": block_id})
+
+
+@admin_bp.route("/blocks/<int:block_id>", methods=["DELETE"])
+@admin_required
+def api_admin_delete_block(block_id: int):
+    try:
+        get_supabase_admin().table("building_blocks").delete().eq("id", block_id).execute()
+    except Exception as exc:
+        if _is_missing_schema_error(exc):
+            return jsonify({"ok": False, "error": "building_blocks table does not exist yet."}), 503
+        raise
+    return jsonify({"ok": True, "deleted": block_id})
+
+
 # ---------------- Floors & Floor Plan Upload ----------------
 @admin_bp.route("/floors", methods=["GET"])
 @admin_required
 def api_list_floors():
     bid = request.args.get("building_id", type=int)
-    return jsonify({"ok": True, "floors": list_floors(bid)})
+    block_id = request.args.get("block_id", type=int)
+    return jsonify({"ok": True, "floors": list_floors(bid, block_id=block_id)})
 
 
 @admin_bp.route("/floors", methods=["POST"])
@@ -794,6 +899,11 @@ def api_create_floor():
         floor_number = int(data.get("floor_number"))
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "building_id and integer floor_number are required."}), 400
+    block_id = int(data["block_id"]) if data.get("block_id") not in (None, "") else None
+    if block_id is not None:
+        blk = get_block(block_id)
+        if not blk or blk.get("building_id") != building_id:
+            return jsonify({"ok": False, "error": "Selected block does not belong to this building."}), 400
     label = (data.get("label") or f"Floor {floor_number}").strip()
     map_width = float(data.get("map_width") or 1000.0)
     map_height = float(data.get("map_height") or 620.0)
@@ -801,27 +911,23 @@ def api_create_floor():
     if scale <= 0 or map_width <= 0 or map_height <= 0:
         return jsonify({"ok": False, "error": "Dimensions and scale must be positive numbers."}), 400
 
+    payload = {
+        "building_id": building_id,
+        "floor_number": floor_number,
+        "label": label,
+        "map_width": map_width,
+        "map_height": map_height,
+        "scale_meters_per_unit": scale,
+        "calibration_json": json.dumps({"calibrated": False}),
+        "created_at": _utc_now(),
+    }
+    if block_id is not None:
+        payload["block_id"] = block_id
     try:
-        res = (
-            get_supabase_admin()
-            .table("floors")
-            .insert(
-                {
-                    "building_id": building_id,
-                    "floor_number": floor_number,
-                    "label": label,
-                    "map_width": map_width,
-                    "map_height": map_height,
-                    "scale_meters_per_unit": scale,
-                    "calibration_json": json.dumps({"calibrated": False}),
-                    "created_at": _utc_now(),
-                }
-            )
-            .execute()
-        )
+        res = get_supabase_admin().table("floors").insert(payload).execute()
     except Exception as exc:
         if _is_unique_violation(exc):
-            return jsonify({"ok": False, "error": "That floor number already exists for this building."}), 409
+            return jsonify({"ok": False, "error": "That floor number already exists for this building/block."}), 409
         return jsonify({"ok": False, "error": "Unable to create floor right now."}), 500
     return jsonify({"ok": True, "id": res.data[0]["id"]}), 201
 
@@ -1151,34 +1257,32 @@ def api_create_room():
         return jsonify({"ok": False, "error": "Invalid room_type."}), 400
 
     sb = get_supabase_admin()
-    f_rows = sb.table("floors").select("id, building_id").eq("id", floor_id).limit(1).execute().data
+    f_rows = sb.table("floors").select("*").eq("id", floor_id).limit(1).execute().data
     if not f_rows or f_rows[0]["building_id"] != building_id:
         return jsonify({"ok": False, "error": "Selected floor does not belong to the selected building."}), 400
     if node_id is not None and not _verify_node_in_building(sb, node_id, building_id):
         return jsonify({"ok": False, "error": "Selected navigation node does not belong to this building."}), 400
+    eff_block_id = int(data["block_id"]) if data.get("block_id") not in (None, "") else f_rows[0].get("block_id")
+    r_payload = {
+        "building_id": building_id,
+        "floor_id": floor_id,
+        "node_id": node_id,
+        "name": name,
+        "code": (data.get("code") or "").strip(),
+        "room_type": room_type,
+        "description": (data.get("description") or "").strip(),
+        "svg_x": float(data.get("svg_x") or 100),
+        "svg_y": float(data.get("svg_y") or 100),
+        "width": max(40.0, float(data.get("width") or 140)),
+        "height": max(40.0, float(data.get("height") or 100)),
+        "is_accessible": 1 if data.get("is_accessible", True) else 0,
+        "keywords": (data.get("keywords") or "").strip(),
+        "created_at": _utc_now(),
+    }
+    if eff_block_id is not None:
+        r_payload["block_id"] = eff_block_id
 
-    res = (
-        sb.table("rooms")
-        .insert(
-            {
-                "building_id": building_id,
-                "floor_id": floor_id,
-                "node_id": node_id,
-                "name": name,
-                "code": (data.get("code") or "").strip(),
-                "room_type": room_type,
-                "description": (data.get("description") or "").strip(),
-                "svg_x": float(data.get("svg_x") or 100),
-                "svg_y": float(data.get("svg_y") or 100),
-                "width": max(40.0, float(data.get("width") or 140)),
-                "height": max(40.0, float(data.get("height") or 100)),
-                "is_accessible": 1 if data.get("is_accessible", True) else 0,
-                "keywords": (data.get("keywords") or "").strip(),
-                "created_at": _utc_now(),
-            }
-        )
-        .execute()
-    )
+    res = sb.table("rooms").insert(r_payload).execute()
     return jsonify({"ok": True, "id": res.data[0]["id"]}), 201
 
 
@@ -1226,11 +1330,12 @@ def api_create_landmark():
             return jsonify({"ok": False, "error": err}), 400
 
     sb = get_supabase_admin()
-    f_rows = sb.table("floors").select("id, building_id").eq("id", floor_id).limit(1).execute().data
+    f_rows = sb.table("floors").select("*").eq("id", floor_id).limit(1).execute().data
     if not f_rows or f_rows[0]["building_id"] != building_id:
         return jsonify({"ok": False, "error": "Selected floor does not belong to the selected building."}), 400
     if node_id is not None and not _verify_node_in_building(sb, node_id, building_id):
         return jsonify({"ok": False, "error": "Selected navigation node does not belong to this building."}), 400
+    eff_block_id = int(data["block_id"]) if data.get("block_id") not in (None, "") else f_rows[0].get("block_id")
 
     qr_val = (data.get("qr_code_value") or "").strip() or None
     if qr_val:
@@ -1243,28 +1348,26 @@ def api_create_landmark():
                 }
             ), 409
 
+    lm_payload = {
+        "building_id": building_id,
+        "floor_id": floor_id,
+        "node_id": node_id,
+        "name": name,
+        "sign_text": (data.get("sign_text") or name).strip().upper(),
+        "landmark_type": data.get("landmark_type") or "sign",
+        "qr_code_value": qr_val,
+        "reference_image_path": ref_img_url,
+        "svg_x": float(data.get("svg_x") or 200),
+        "svg_y": float(data.get("svg_y") or 200),
+        "description": (data.get("description") or "").strip(),
+        "confidence_threshold": thresh,
+        "created_at": _utc_now(),
+    }
+    if eff_block_id is not None:
+        lm_payload["block_id"] = eff_block_id
+
     try:
-        res = (
-            sb.table("landmarks")
-            .insert(
-                {
-                    "building_id": building_id,
-                    "floor_id": floor_id,
-                    "node_id": node_id,
-                    "name": name,
-                    "sign_text": (data.get("sign_text") or name).strip().upper(),
-                    "landmark_type": data.get("landmark_type") or "sign",
-                    "qr_code_value": qr_val,
-                    "reference_image_path": ref_img_url,
-                    "svg_x": float(data.get("svg_x") or 200),
-                    "svg_y": float(data.get("svg_y") or 200),
-                    "description": (data.get("description") or "").strip(),
-                    "confidence_threshold": thresh,
-                    "created_at": _utc_now(),
-                }
-            )
-            .execute()
-        )
+        res = sb.table("landmarks").insert(lm_payload).execute()
     except Exception as exc:
         if _is_unique_violation(exc):
             return jsonify({"ok": False, "error": "QR code value must be globally unique across all buildings."}), 409
@@ -1345,22 +1448,21 @@ def api_create_node():
     if node_type not in valid_types:
         return jsonify({"ok": False, "error": "Invalid node_type."}), 400
 
-    res = (
-        get_supabase_admin()
-        .table("navigation_nodes")
-        .insert(
-            {
-                "floor_id": floor_id,
-                "label": label,
-                "node_type": node_type,
-                "svg_x": svg_x,
-                "svg_y": svg_y,
-                "accessible": 1 if data.get("accessible", True) else 0,
-                "created_at": _utc_now(),
-            }
-        )
-        .execute()
-    )
+    sb = get_supabase_admin()
+    f_rows = sb.table("floors").select("*").eq("id", floor_id).limit(1).execute().data
+    eff_block_id = int(data["block_id"]) if data.get("block_id") not in (None, "") else (f_rows[0].get("block_id") if f_rows else None)
+    n_payload = {
+        "floor_id": floor_id,
+        "label": label,
+        "node_type": node_type,
+        "svg_x": svg_x,
+        "svg_y": svg_y,
+        "accessible": 1 if data.get("accessible", True) else 0,
+        "created_at": _utc_now(),
+    }
+    if eff_block_id is not None:
+        n_payload["block_id"] = eff_block_id
+    res = sb.table("navigation_nodes").insert(n_payload).execute()
     return jsonify({"ok": True, "id": res.data[0]["id"]}), 201
 
 

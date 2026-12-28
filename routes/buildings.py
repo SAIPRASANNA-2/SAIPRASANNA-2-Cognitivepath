@@ -8,6 +8,7 @@ from models.building import (
     get_building,
     get_indoor_catalog_status,
     get_user_favorites,
+    list_blocks,
     list_building_categories,
     list_building_facets,
     list_buildings,
@@ -132,14 +133,22 @@ def api_building_detail(building_id: int):
     b = get_building(building_id)
     if not b:
         return jsonify({"ok": False, "error": "Building not found."}), 404
-    return jsonify({"ok": True, "building": b, "floors": list_floors(building_id)})
+    return jsonify({"ok": True, "building": b, "blocks": list_blocks(building_id), "floors": list_floors(building_id)})
+
+
+@buildings_bp.route("/buildings/<int:building_id>/blocks", methods=["GET"])
+def api_building_blocks(building_id: int):
+    if not get_building(building_id):
+        return jsonify({"ok": False, "error": "Building not found."}), 404
+    return jsonify({"ok": True, "blocks": list_blocks(building_id)})
 
 
 @buildings_bp.route("/buildings/<int:building_id>/floors", methods=["GET"])
 def api_building_floors(building_id: int):
     if not get_building(building_id):
         return jsonify({"ok": False, "error": "Building not found."}), 404
-    return jsonify({"ok": True, "floors": list_floors(building_id)})
+    block_id = request.args.get("block_id", type=int)
+    return jsonify({"ok": True, "floors": list_floors(building_id, block_id=block_id)})
 
 
 @buildings_bp.route("/floors/<int:floor_id>/map", methods=["GET"])
@@ -154,8 +163,9 @@ def api_floor_map(floor_id: int):
 def api_rooms():
     building_id = request.args.get("building_id", type=int)
     floor_id = request.args.get("floor_id", type=int)
+    block_id = request.args.get("block_id", type=int)
     q = request.args.get("q", "", type=str)
-    return jsonify({"ok": True, "rooms": list_rooms(building_id, floor_id, q)})
+    return jsonify({"ok": True, "rooms": list_rooms(building_id, floor_id, q, block_id=block_id)})
 
 
 @buildings_bp.route("/destinations/search", methods=["GET"])

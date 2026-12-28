@@ -3,7 +3,7 @@
 from services.supabase_client import get_supabase_admin
 
 
-def _flatten_landmark(row: dict) -> dict:
+def _flatten_landmark(row: dict, blocks_by_id: dict | None = None) -> dict:
     d = dict(row)
     floor = d.pop("floors", None) or {}
     bldg = d.pop("buildings", None) or {}
@@ -12,6 +12,9 @@ def _flatten_landmark(row: dict) -> dict:
     d["floor_label"] = floor.get("label") or ""
     d["building_name"] = bldg.get("name") or ""
     d["node_label"] = node.get("label") or "" if isinstance(node, dict) else ""
+    blk = (blocks_by_id or {}).get(d.get("block_id")) if d.get("block_id") else None
+    d["block_name"] = blk["name"] if blk else ""
+    d["block_code"] = blk["code"] if blk else ""
     return d
 
 
@@ -25,10 +28,16 @@ def list_landmarks(building_id: int | None = None, floor_id: int | None = None):
     if floor_id is not None:
         q = q.eq("floor_id", int(floor_id))
     res = q.execute()
-    rows = [_flatten_landmark(r) for r in (res.data or [])]
+    try:
+        from models.building import _blocks_map
+        blocks_by_id = _blocks_map()
+    except Exception:
+        blocks_by_id = {}
+    rows = [_flatten_landmark(r, blocks_by_id) for r in (res.data or [])]
     rows.sort(
         key=lambda r: (
             (r.get("building_name") or "").lower(),
+            (r.get("block_name") or "").lower(),
             r.get("floor_number") if r.get("floor_number") is not None else 0,
             (r.get("name") or "").lower(),
         )
@@ -47,4 +56,9 @@ def get_landmark(landmark_id: int):
     )
     if not res.data:
         return None
-    return _flatten_landmark(res.data[0])
+    try:
+        from models.building import _blocks_map
+        blocks_by_id = _blocks_map()
+    except Exception:
+        blocks_by_id = {}
+    return _flatten_landmark(res.data[0], blocks_by_id)

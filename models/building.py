@@ -5,6 +5,50 @@ from collections import Counter
 from services.supabase_client import get_supabase_admin
 
 
+def _is_missing_schema_error(exc: Exception) -> bool:
+    code = str(getattr(exc, "code", "") or "")
+    msg = str(exc or "").lower()
+    return code in ("PGRST205", "42P01", "42703") or "could not find the table" in msg or "building_blocks" in msg and "does not exist" in msg
+
+
+def list_blocks(building_id: int | None = None, include_archived: bool = False) -> list[dict]:
+    """Return internal blocks/wings for a building (gracefully empty before migration)."""
+    sb = get_supabase_admin()
+    try:
+        q = sb.table("building_blocks").select("*")
+        if building_id is not None:
+            q = q.eq("building_id", int(building_id))
+        if not include_archived:
+            q = q.neq("status", "archived")
+        rows = [dict(r) for r in (q.execute().data or [])]
+    except Exception as exc:
+        if _is_missing_schema_error(exc):
+            return []
+        raise
+    rows.sort(key=lambda r: (r.get("building_id") or 0, (r.get("name") or "").lower()))
+    return rows
+
+
+def get_block(block_id: int | None) -> dict | None:
+    if block_id is None:
+        return None
+    sb = get_supabase_admin()
+    try:
+        res = sb.table("building_blocks").select("*").eq("id", int(block_id)).limit(1).execute()
+        return dict(res.data[0]) if res.data else None
+    except Exception as exc:
+        if _is_missing_schema_error(exc):
+            return None
+        raise
+
+
+def _blocks_map() -> dict[int, dict]:
+    try:
+        return {b["id"]: b for b in list_blocks(include_archived=True)}
+    except Exception:
+        return {}
+
+
 def _counts_by_key(table: str, key_col: str) -> Counter:
     sb = get_supabase_admin()
     res = sb.table(table).select(key_col).execute()
@@ -59,19 +103,39 @@ def list_buildings(
     lm_counts = _counts_by_key("landmarks", "building_id")
 
     # Map floor_id -> building_id for node_count and collect floor metadata per building
-    floors_data = sb.table("floors").select("id, building_id, floor_number, label").execute().data or []
+    blocks_by_id = _blocks_map()
+    blocks_by_bldg: dict[int, list[dict]] = {}
+    for blk in blocks_by_id.values():
+        if (blk.get("status") or "").lower() != "archived":
+            blocks_by_bldg.setdefault(blk["building_id"], []).append(
+                {
+                    "id": blk["id"],
+                    "name": blk["name"],
+                    "code": blk["code"],
+                    "status": blk.get("status") or "draft",
+                }
+            )
+    for blist in blocks_by_bldg.values():
+        blist.sort(key=lambda x: (x.get("name") or "").lower())
+
+    floors_data = sb.table("floors").select("*").execute().data or []
     floor_to_bldg = {f["id"]: f["building_id"] for f in floors_data}
     floors_by_bldg: dict[int, list[dict]] = {}
     for f in floors_data:
+        b_info = blocks_by_id.get(f.get("block_id")) if f.get("block_id") else None
+        lbl = f.get("label") or f"Floor {f.get('floor_number')}"
         floors_by_bldg.setdefault(f["building_id"], []).append(
             {
                 "id": f["id"],
                 "floor_number": f.get("floor_number"),
-                "label": f.get("label") or f"Floor {f.get('floor_number')}",
+                "label": lbl,
+                "block_id": f.get("block_id"),
+                "block_name": b_info["name"] if b_info else "",
+                "block_code": b_info["code"] if b_info else "",
             }
         )
     for b_floors in floors_by_bldg.values():
-        b_floors.sort(key=lambda x: x.get("floor_number") if x.get("floor_number") is not None else 0)
+        b_floors.sort(key=lambda x: ((x.get("block_name") or "").lower(), x.get("floor_number") if x.get("floor_number") is not None else 0))
 
     node_rows = sb.table("navigation_nodes").select("floor_id").execute().data or []
     node_counts = Counter(floor_to_bldg.get(n["floor_id"]) for n in node_rows if n.get("floor_id") in floor_to_bldg)
@@ -79,9 +143,15 @@ def list_buildings(
     for r in rows:
         bid = r["id"]
         b_floors = floors_by_bldg.get(bid, [])
+        b_blocks = blocks_by_bldg.get(bid, [])
         r["floor_count"] = floor_counts.get(bid, 0)
+        r["block_count"] = len(b_blocks)
+        r["blocks"] = b_blocks
         r["floors"] = b_floors
-        r["floor_labels"] = [f["label"] for f in b_floors]
+        r["floor_labels"] = [
+            f"{f['block_name']} · {f['label']}" if f.get("block_name") else f["label"]
+            for f in b_floors
+        ]
         r["room_count"] = room_counts.get(bid, 0)
         r["landmark_count"] = lm_counts.get(bid, 0)
         r["node_count"] = node_counts.get(bid, 0)
@@ -260,25 +330,33 @@ def get_building(building_id: int):
     return dict(res.data[0]) if res.data else None
 
 
-def list_floors(building_id: int | None = None):
+def list_floors(building_id: int | None = None, block_id: int | None = None):
     sb = get_supabase_admin()
     q = sb.table("floors").select("*, buildings(name)")
     if building_id is not None:
         q = q.eq("building_id", int(building_id))
     rows = q.execute().data or []
 
+    blocks_by_id = _blocks_map()
     room_counts = _counts_by_key("rooms", "floor_id") if building_id is not None else Counter()
     node_counts = _counts_by_key("navigation_nodes", "floor_id") if building_id is not None else Counter()
 
     out = []
     for raw in rows:
         d = dict(raw)
+        f_bid = d.get("block_id")
+        if block_id is not None and f_bid != int(block_id):
+            continue
+        blk = blocks_by_id.get(f_bid) if f_bid else None
         d["building_name"] = (d.pop("buildings", None) or {}).get("name") or ""
+        d["block_id"] = f_bid
+        d["block_name"] = blk["name"] if blk else ""
+        d["block_code"] = blk["code"] if blk else ""
         if building_id is not None:
             d["room_count"] = room_counts.get(d["id"], 0)
             d["node_count"] = node_counts.get(d["id"], 0)
         out.append(d)
-    out.sort(key=lambda r: ((r.get("building_name") or "").lower(), r.get("floor_number") or 0))
+    out.sort(key=lambda r: ((r.get("building_name") or "").lower(), (r.get("block_name") or "").lower(), r.get("floor_number") or 0))
     return out
 
 
@@ -300,7 +378,7 @@ def get_floor(floor_id: int):
     return d
 
 
-def list_rooms(building_id: int | None = None, floor_id: int | None = None, search: str = ""):
+def list_rooms(building_id: int | None = None, floor_id: int | None = None, search: str = "", block_id: int | None = None):
     sb = get_supabase_admin()
     q = sb.table("rooms").select("*, floors(floor_number, label), buildings(name, is_demo)")
     if building_id is not None:
@@ -308,25 +386,42 @@ def list_rooms(building_id: int | None = None, floor_id: int | None = None, sear
     if floor_id is not None:
         q = q.eq("floor_id", int(floor_id))
 
+    blocks_by_id = _blocks_map()
+    floor_block_map = {}
+    if blocks_by_id:
+        try:
+            fl_rows = sb.table("floors").select("id, block_id").execute().data or []
+            floor_block_map = {f["id"]: f.get("block_id") for f in fl_rows}
+        except Exception:
+            floor_block_map = {}
+
     out = []
     needle = search.strip().lower()
     for raw in q.execute().data or []:
         d = dict(raw)
         f = d.pop("floors", None) or {}
         b = d.pop("buildings", None) or {}
+        eff_block_id = d.get("block_id") or floor_block_map.get(d.get("floor_id"))
+        if block_id is not None and eff_block_id != int(block_id):
+            continue
+        blk = blocks_by_id.get(eff_block_id) if eff_block_id else None
+        d["block_id"] = eff_block_id
+        d["block_name"] = blk["name"] if blk else ""
+        d["block_code"] = blk["code"] if blk else ""
         d["floor_number"] = f.get("floor_number")
         d["floor_label"] = f.get("label") or ""
         d["building_name"] = b.get("name") or ""
         d["building_is_demo"] = b.get("is_demo", 0)
         if needle and not any(
             needle in str(d.get(k) or "").lower()
-            for k in ("name", "code", "room_type", "keywords", "description")
+            for k in ("name", "code", "room_type", "keywords", "description", "block_name")
         ):
             continue
         out.append(d)
     out.sort(
         key=lambda r: (
             (r.get("building_name") or "").lower(),
+            (r.get("block_name") or "").lower(),
             r.get("floor_number") if r.get("floor_number") is not None else 0,
             (r.get("name") or "").lower(),
         )

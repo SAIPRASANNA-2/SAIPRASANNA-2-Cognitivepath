@@ -135,23 +135,38 @@
       </div>
 
       <div class="card">
-        <h2 class="card-title mb-3">Add Floor &amp; Upload Floor Plan</h2>
+        <h2 class="card-title mb-3">Internal Blocks / Wings &amp; Floors</h2>
+        <div class="mb-3" style="padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
+          <div class="flex items-center justify-between gap-2 mb-2">
+            <div class="text-xs" style="font-weight:700;">Internal Blocks / Wings inside Selected Building</div>
+            <span id="adm-blocks-count" class="badge badge-grey">0 blocks</span>
+          </div>
+          <div id="adm-blocks-list" class="text-xs text-muted mb-2">No internal blocks defined yet.</div>
+          <form id="form-block" class="flex flex-wrap gap-2 items-end">
+            <div class="form-group" style="margin:0;flex:1;min-width:140px;"><label class="form-label text-xs" for="blk-name">Block Name</label><input class="form-control" id="blk-name" name="name" required placeholder="e.g. CSE Block" /></div>
+            <div class="form-group" style="margin:0;width:100px;"><label class="form-label text-xs" for="blk-code">Code</label><input class="form-control" id="blk-code" name="code" required placeholder="e.g. CSE" /></div>
+            <button class="btn btn-outline btn-sm" type="submit">Add Block</button>
+          </form>
+        </div>
+
         <form id="form-init-floors" class="mb-3" style="padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
           <div class="text-xs" style="font-weight:700;margin-bottom:6px;">Set Exact Floor Count (Creates Empty Floor Levels)</div>
           <div class="flex flex-wrap gap-2 items-end">
-            <div class="form-group" style="margin:0;width:120px;"><label class="form-label text-xs" for="init-floor-count">Total Floors</label><input class="form-control" type="number" min="1" max="50" id="init-floor-count" name="floor_count" required placeholder="e.g. 6" /></div>
-            <div class="form-group" style="margin:0;width:120px;"><label class="form-label text-xs" for="init-start-level">Start Level</label><input class="form-control" type="number" id="init-start-level" name="start_level" value="0" /></div>
+            <div class="form-group" style="margin:0;min-width:130px;"><label class="form-label text-xs" for="init-block-select">Block / Wing</label><select class="form-control" id="init-block-select" name="block_id"><option value="">Whole Building</option></select></div>
+            <div class="form-group" style="margin:0;width:105px;"><label class="form-label text-xs" for="init-floor-count">Total Floors</label><input class="form-control" type="number" min="1" max="50" id="init-floor-count" name="floor_count" required placeholder="e.g. 4" /></div>
+            <div class="form-group" style="margin:0;width:100px;"><label class="form-label text-xs" for="init-start-level">Start Level</label><input class="form-control" type="number" id="init-start-level" name="start_level" value="0" /></div>
             <button class="btn btn-primary btn-sm" type="submit">Create Floors</button>
           </div>
-          <div class="text-xs text-muted mt-1">Adjust to the building's actual floor count (0 = Ground Floor). No fake rooms or plans are created.</div>
+          <div class="text-xs text-muted mt-1">Each block supports independent floor numbering (0 = Ground Floor). No fake rooms or plans are created.</div>
         </form>
         <form id="form-floor" class="mb-4">
+          <div class="form-group"><label class="form-label">Block / Wing (optional)</label><select class="form-control" name="block_id" id="floor-block-select"><option value="">Whole Building</option></select></div>
           <div class="form-row-3">
             <div class="form-group"><label class="form-label">Level #</label><input class="form-control" type="number" name="floor_number" required placeholder="0" /></div>
             <div class="form-group"><label class="form-label">Floor Label</label><input class="form-control" name="label" required placeholder="Ground Floor" /></div>
             <div class="form-group"><label class="form-label">Scale (m/unit)</label><input class="form-control" type="number" step="0.001" name="scale_meters_per_unit" value="0.08" /></div>
           </div>
-          <button class="btn btn-navy btn-sm" type="submit">Add Floor to Selected Building</button>
+          <button class="btn btn-navy btn-sm" type="submit">Add Floor to Selected Building / Block</button>
         </form>
 
         <hr style="border:none;border-top:1px solid var(--border);margin:16px 0;" />
@@ -556,5 +571,5 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261228k"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229a"></script>
 {% endblock %}

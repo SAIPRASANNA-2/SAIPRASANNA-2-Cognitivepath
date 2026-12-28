@@ -31,6 +31,19 @@ def get_floor_map_payload(floor_id: int):
     floor_raw["building_code"] = bldg.get("code") or ""
     floor_raw["building_is_demo"] = bldg.get("is_demo", 0)
 
+    blk_id = floor_raw.get("block_id")
+    floor_raw["block_name"] = ""
+    floor_raw["block_code"] = ""
+    if blk_id:
+        try:
+            from models.building import get_block
+            blk = get_block(blk_id)
+            if blk:
+                floor_raw["block_name"] = blk.get("name") or ""
+                floor_raw["block_code"] = blk.get("code") or ""
+        except Exception:
+            pass
+
     rooms = (
         sb.table("rooms")
         .select("*")

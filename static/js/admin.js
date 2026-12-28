@@ -177,20 +177,45 @@
 
   async function loadBuildingDetails() {
     if (!state.buildingId) return;
-    const [fRes, rRes, lRes, gRes, sRes, reqRes] = await Promise.all([
+    const [fRes, rRes, lRes, gRes, sRes, reqRes, blkRes] = await Promise.all([
       CP.apiFetch(`/api/admin/floors?building_id=${state.buildingId}`),
       CP.apiFetch(`/api/admin/rooms?building_id=${state.buildingId}`),
       CP.apiFetch(`/api/admin/landmarks?building_id=${state.buildingId}`),
       CP.apiFetch(`/api/admin/graph/${state.buildingId}`),
       CP.apiFetch(`/api/admin/sessions`),
       CP.apiFetch(`/api/admin/building-requests`),
+      CP.apiFetch(`/api/admin/blocks?building_id=${state.buildingId}`),
     ]);
 
+    state.blocks = blkRes.ok ? (blkRes.data.blocks || []) : [];
     state.floors = fRes.ok ? fRes.data.floors : [];
     state.nodes = gRes.ok ? gRes.data.nodes : [];
     state.edges = gRes.ok ? gRes.data.edges : [];
 
-    const floorOpts = state.floors.map((f) => `<option value="${f.id}">${CP.escapeHtml(f.label)} (L${f.floor_number})</option>`).join("");
+    // Blocks / Wings UI & selectors
+    const blkCountEl = document.getElementById("adm-blocks-count");
+    const blkListEl = document.getElementById("adm-blocks-list");
+    if (blkCountEl) {
+      blkCountEl.className = `badge ${state.blocks.length ? "badge-teal" : "badge-grey"}`;
+      blkCountEl.textContent = `${state.blocks.length} block${state.blocks.length === 1 ? "" : "s"}`;
+    }
+    if (blkListEl) {
+      blkListEl.innerHTML = state.blocks.length
+        ? state.blocks.map((bk) => `<span class="badge badge-navy" style="margin:0 6px 4px 0;">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)}) · ${CP.escapeHtml(bk.status || "draft")}</span>`).join("")
+        : `No internal blocks defined yet.`;
+    }
+    const blkOpts = `<option value="">Whole Building</option>` + state.blocks.map(
+      (bk) => `<option value="${bk.id}">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)})</option>`
+    ).join("");
+    ["init-block-select", "floor-block-select"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = blkOpts;
+    });
+
+    const floorOpts = state.floors.map((f) => {
+      const prefix = f.block_name ? `${f.block_name} · ` : "";
+      return `<option value="${f.id}">${CP.escapeHtml(prefix + f.label)} (L${f.floor_number})</option>`;
+    }).join("");
     ["upload-floor-select", "room-floor-select", "lm-floor-select", "node-floor-select", "pos-floor-select"].forEach((id) => {
       const el = document.getElementById(id);
       if (el) el.innerHTML = floorOpts;
@@ -220,7 +245,7 @@
         <td><strong>${CP.escapeHtml(r.name)}</strong></td>
         <td class="mono">${CP.escapeHtml(r.code)}</td>
         <td>${CP.escapeHtml(r.room_type)}</td>
-        <td>${CP.escapeHtml(r.floor_label)}</td>
+        <td>${CP.escapeHtml(r.block_name ? `${r.block_name} · ${r.floor_label}` : r.floor_label)}</td>
         <td class="mono text-xs">(${r.svg_x}, ${r.svg_y}) ${r.width}×${r.height}</td>
         <td><span class="badge ${r.is_accessible ? "badge-teal" : "badge-grey"}">${r.is_accessible ? "Yes" : "No"}</span></td>
         <td><button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-room="${r.id}">Delete</button></td>
@@ -796,6 +821,19 @@
         loadOverview();
       } else CP.toast(res.data.error || "Failed to add building.", "error");
     });
+
+    const blockForm = document.getElementById("form-block");
+    if (blockForm) {
+      blockForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!state.buildingId) { CP.toast("Select a building first.", "warn"); return; }
+        const body = formToJson(e.target);
+        body.building_id = state.buildingId;
+        const res = await CP.apiFetch("/api/admin/blocks", { method: "POST", body });
+        if (res.ok) { CP.toast("Block added."); e.target.reset(); loadOverview(); }
+        else CP.toast(res.data.error || "Failed to add block.", "error");
+      });
+    }
 
     const initFloorsForm = document.getElementById("form-init-floors");
     if (initFloorsForm) {

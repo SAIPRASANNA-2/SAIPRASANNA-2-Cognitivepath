@@ -1349,7 +1349,7 @@
       if (floorFilter !== "all" && String(r.floor_id) !== floorFilter) return false;
       if (cat !== "all" && String(r.room_type || "room").toLowerCase() !== cat) return false;
       if (!q) return true;
-      return [r.name, r.code, r.room_type, r.floor_label, r.keywords, r.description]
+      return [r.name, r.code, r.room_type, r.floor_label, r.block_name, r.keywords, r.description]
         .filter(Boolean)
         .some((v) => String(v).toLowerCase().includes(q));
     });
@@ -1362,6 +1362,7 @@
     listEl.innerHTML = filtered.map((r) => {
       const isSelected = r.node_id === endNodeId;
       const isStart = r.node_id === startNodeId;
+      const locBadge = r.block_name ? `${r.block_name} · ${r.floor_label}` : r.floor_label;
       return `
         <button type="button" class="indoor-picker-item${isSelected ? " selected" : ""}" data-pick-dest="${r.node_id}" data-dest-floor="${r.floor_id}" role="option" aria-selected="${isSelected}">
           <div class="indoor-picker-top">
@@ -1369,7 +1370,7 @@
             <span class="badge badge-navy" style="font-size:0.65rem;padding:2px 7px;">${CP.escapeHtml(formatRoomCategory(r.room_type))}</span>
           </div>
           <div class="indoor-picker-meta">
-            <span class="floor-chip">${CP.escapeHtml(r.floor_label)}</span>
+            <span class="floor-chip">${CP.escapeHtml(locBadge)}</span>
             ${r.is_accessible ? `<span class="floor-chip">♿ Accessible</span>` : ""}
             ${isStart ? `<span class="badge badge-teal" style="font-size:0.62rem;padding:1px 6px;">Current Start</span>` : ""}
           </div>
@@ -2153,7 +2154,7 @@
     state.rooms = rRes.ok ? (rRes.data.rooms || []).filter((r) => r.node_id) : [];
 
     const roomOpts = state.rooms.map(
-      (r) => `<option value="${r.node_id}" data-floor="${r.floor_id}">${CP.escapeHtml(r.name)} (${CP.escapeHtml(r.floor_label)})</option>`
+      (r) => `<option value="${r.node_id}" data-floor="${r.floor_id}">${CP.escapeHtml(r.name)} (${CP.escapeHtml(r.block_name ? `${r.block_name} · ${r.floor_label}` : r.floor_label)})</option>`
     ).join("");
     els["nav-start"].innerHTML = `<option value="">Your location has not been identified yet</option>${roomOpts}`;
     els["nav-end"].innerHTML = `<option value="">Select a destination</option>${roomOpts}`;
@@ -2221,15 +2222,18 @@
     const routeFloors = new Set(
       state.activeRoute ? state.activeRoute.floors_visited.map((f) => f.floor_id) : []
     );
-    els["floor-tabs"].innerHTML = state.floors.map((f) => `
+    els["floor-tabs"].innerHTML = state.floors.map((f) => {
+      const floorLabel = f.block_name ? `${f.block_name} · ${f.label}` : f.label;
+      return `
       <button type="button"
         class="floor-tab ${f.id === state.currentFloorId ? "active" : ""} ${routeFloors.has(f.id) ? "has-route" : ""}"
         role="tab"
         aria-selected="${f.id === state.currentFloorId}"
         data-floor-id="${f.id}">
-        ${CP.escapeHtml(f.label)}
+        ${CP.escapeHtml(floorLabel)}
       </button>
-    `).join("");
+    `;
+    }).join("");
     els["floor-tabs"].querySelectorAll("[data-floor-id]").forEach((btn) => {
       btn.addEventListener("click", () => loadFloorMap(Number(btn.dataset.floorId)));
     });
