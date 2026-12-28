@@ -84,6 +84,9 @@
       "indoor-detect-status", "indoor-dest-search", "indoor-dest-floor-filters", "indoor-dest-filters", "indoor-dest-list",
       "indoor-ext-search", "indoor-ext-cat", "indoor-ext-count", "indoor-ext-status", "indoor-ext-list", "btn-indoor-find-nearby",
       "indoor-nearby-card", "indoor-floor-map-card", "indoor-discovery-map", "btn-back-to-discovery",
+      "btn-need-help-top", "ctrl-need-help", "help-sos-modal", "help-share-location", "help-contact-box",
+      "help-alert-result", "btn-help-send-alert", "btn-help-repeat-step", "btn-help-guide-back", "btn-help-close",
+      "btn-voice-dest-search", "indoor-voice-search-note", "indoor-fav-wrap", "indoor-fav-list",
       "journey-overview-strip",
       "flow-step-building", "flow-step-start", "flow-step-dest", "flow-step-route",
       "btn-calc-route", "btn-swap", "route-error", "route-options",
@@ -705,6 +708,150 @@
       reception: "Reception",
     };
     return mapLabels[String(roomType || "").toLowerCase()] || (roomType || "Room");
+  }
+
+  /* ---------------- Cognitive Accessibility: Favourites, Voice Search & Calm Help/SOS ---------------- */
+  async function loadFavouriteDestinations() {
+    const wrap = els["indoor-fav-wrap"];
+    const listEl = els["indoor-fav-list"];
+    if (!wrap || !listEl) return;
+    const res = await CP.apiFetch("/api/favorites");
+    if (!res.ok) return;
+    const favs = (res.data && res.data.favorites) || [];
+    if (!favs.length) {
+      wrap.style.display = "none";
+      return;
+    }
+    wrap.style.display = "block";
+    listEl.innerHTML = favs.slice(0, 6).map((f) => `
+      <button type="button" class="dest-chip" style="min-height:40px;font-size:0.86rem;padding:6px 14px;"
+        data-fav-bid="${f.building_id}" data-fav-node="${f.node_id || ""}" data-fav-name="${CP.escapeHtml(f.name)}">
+        ★ ${CP.escapeHtml(f.name)} (${CP.escapeHtml(f.floor_label || "")})
+      </button>
+    `).join("");
+    listEl.querySelectorAll("[data-fav-bid]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const bid = Number(btn.dataset.favBid);
+        const nodeId = btn.dataset.favNode;
+        if (!nodeId) {
+          CP.toast("This favourite is not linked to a navigation node yet.", "warn");
+          return;
+        }
+        if (Number(els["nav-building"].value) !== bid) {
+          els["nav-building"].value = String(bid);
+          await onBuildingChange({ endNodeId: nodeId });
+        } else {
+          els["nav-end"].value = String(nodeId);
+          renderDestinationPicker();
+          if (els["nav-start"].value && els["nav-start"].value !== nodeId) {
+            await calculateRoute();
+          }
+        }
+        CP.toast(`Selected favourite: ${btn.dataset.favName}`);
+      });
+    });
+  }
+
+  function startVoiceDestinationSearch() {
+    const note = els["indoor-voice-search-note"];
+    const btn = els["btn-voice-dest-search"];
+    const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
+    if (!SpeechRec) {
+      if (note) {
+        note.style.display = "block";
+        note.textContent = "Voice search is not supported in this browser. Please type your destination instead.";
+      }
+      CP.toast("Voice search is not supported in this browser.", "warn");
+      return;
+    }
+    try {
+      const rec = new SpeechRec();
+      rec.lang = state.selectedLanguage ? state.selectedLanguage : "en-IN";
+      rec.interimResults = false;
+      rec.maxAlternatives = 1;
+      if (btn) { btn.disabled = true; btn.textContent = "Listening…"; }
+      if (note) { note.style.display = "block"; note.textContent = "Listening… say the room or department name."; }
+      rec.onresult = (ev) => {
+        const spoken = (ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || "";
+        if (spoken && els["indoor-dest-search"]) {
+          els["indoor-dest-search"].value = spoken.trim();
+          state.destSearchQuery = spoken.trim();
+          renderDestinationPicker();
+          if (note) note.textContent = `Heard: "${spoken.trim()}"`;
+        }
+      };
+      rec.onerror = () => {
+        if (note) note.textContent = "Could not hear clearly. Please try again or type your destination.";
+      };
+      rec.onend = () => {
+        if (btn) { btn.disabled = false; btn.textContent = "🎤 Speak"; }
+      };
+      rec.start();
+    } catch (_) {
+      if (btn) { btn.disabled = false; btn.textContent = "🎤 Speak"; }
+    }
+  }
+
+  async function openHelpModal() {
+    const modal = els["help-sos-modal"];
+    if (!modal) return;
+    modal.classList.add("open");
+    if (els["help-alert-result"]) els["help-alert-result"].style.display = "none";
+    const cBox = els["help-contact-box"];
+    if (cBox) {
+      cBox.style.display = "none";
+      const res = await CP.apiFetch("/api/alerts/settings");
+      if (res.ok && res.data && res.data.settings) {
+        const s = res.data.settings;
+        const phone = (s.emergency_contact_phone || "").trim();
+        const name = (s.emergency_contact_name || "Family Contact").trim();
+        const rel = (s.emergency_contact_relation || "").trim();
+        cBox.style.display = "flex";
+        if (phone) {
+          const tel = phone.replace(/[^0-9+]/g, "");
+          cBox.innerHTML =
+            `<div><strong>Emergency Contact:</strong> ${CP.escapeHtml(name)}${rel ? " (" + CP.escapeHtml(rel) + ")" : ""}</div>` +
+            `<a class="btn btn-primary btn-sm" href="tel:${CP.escapeHtml(tel)}">📞 Call ${CP.escapeHtml(name)} (${CP.escapeHtml(phone)})</a>`;
+        } else {
+          cBox.innerHTML = `<div>No family contact added yet. <a href="/caregiver" style="font-weight:700;">Add a contact in Family Support →</a></div>`;
+        }
+      }
+    }
+    speak("Take your time, you are safe. Tap Call your contact, Repeat Step, Guide Me Back, or Send Calm Help Alert.", { force: true });
+  }
+
+  async function sendHelpAlert() {
+    const btn = els["btn-help-send-alert"];
+    const out = els["help-alert-result"];
+    const shareLoc = Boolean(els["help-share-location"] && els["help-share-location"].checked);
+    const bid = Number(els["nav-building"] && els["nav-building"].value || 0) || null;
+    const bName = state.buildings.find((b) => b.id === bid)?.name || "";
+    const curFloor = state.floors.find((f) => f.id === state.currentFloorId)?.label || "";
+    const locLabel = shareLoc ? [bName, curFloor].filter(Boolean).join(" · ") : "";
+
+    if (btn) { btn.disabled = true; btn.textContent = "Sending…"; }
+    const res = await CP.apiFetch("/api/alerts/help-request", {
+      method: "POST",
+      body: {
+        share_location: shareLoc,
+        building_id: bid,
+        node_id: state.currentNodeId,
+        location_label: locLabel,
+      },
+    });
+    if (btn) { btn.disabled = false; btn.textContent = "🤝 Send Calm Help Alert"; }
+    if (out) {
+      out.style.display = "flex";
+      if (res.ok) {
+        out.className = "alert alert-info text-sm mb-3";
+        out.textContent = res.data.reassurance || "Your help request has been recorded safely.";
+        speak(out.textContent, { force: true });
+        CP.toast("Help request recorded safely.");
+      } else {
+        out.className = "alert alert-warn text-sm mb-3";
+        out.textContent = (res.data && res.data.error) || "Could not record help request right now. Please call your contact directly.";
+      }
+    }
   }
 
   function renderBuildingPicker() {
@@ -2453,11 +2600,10 @@
       };
 
       els["reroute-banner"].innerHTML =
-        `<div><strong>Route Deviation Detected at ${CP.escapeHtml(lm.name)} (${CP.escapeHtml(lm.floor_label)}).</strong> ` +
-        `Choose a safe recovery option:</div>` +
+        `<div><strong>No worries — let's find your way gently.</strong> You are now near ${CP.escapeHtml(lm.name)} (${CP.escapeHtml(lm.floor_label)}). Choose what feels easiest:</div>` +
         `<div class="flex flex-wrap gap-2 mt-2">` +
         `<button type="button" class="btn btn-primary btn-sm" id="dev-guide-back-btn">↩ Guide Me Back</button>` +
-        `<button type="button" class="btn btn-amber btn-sm" id="dev-recalc-btn">Recalculate Route</button>` +
+        `<button type="button" class="btn btn-amber btn-sm" id="dev-recalc-btn">Continue From Here</button>` +
         `</div>`;
       els["reroute-banner"].style.display = "flex";
       const gbBtn = document.getElementById("dev-guide-back-btn");
@@ -2791,7 +2937,28 @@
 
     window.CP_VOICE_SPEAK = speak;
     window.CP_VOICE_CANCEL = cancelSpeech;
+    if (els["btn-need-help-top"]) els["btn-need-help-top"].addEventListener("click", openHelpModal);
+    if (els["ctrl-need-help"]) els["ctrl-need-help"].addEventListener("click", openHelpModal);
+    if (els["btn-help-close"]) els["btn-help-close"].addEventListener("click", () => els["help-sos-modal"].classList.remove("open"));
+    if (els["btn-help-send-alert"]) els["btn-help-send-alert"].addEventListener("click", sendHelpAlert);
+    if (els["btn-help-repeat-step"]) {
+      els["btn-help-repeat-step"].addEventListener("click", () => {
+        els["help-sos-modal"].classList.remove("open");
+        if (state.activeRoute) speak(state.activeRoute.steps[state.stepIndex].instruction, { force: true });
+      });
+    }
+    if (els["btn-help-guide-back"]) {
+      els["btn-help-guide-back"].addEventListener("click", () => {
+        els["help-sos-modal"].classList.remove("open");
+        if (els["ctrl-guide-back"]) els["ctrl-guide-back"].click();
+      });
+    }
+    if (els["btn-voice-dest-search"]) {
+      els["btn-voice-dest-search"].addEventListener("click", startVoiceDestinationSearch);
+    }
+
     bindShortcuts();
     loadBuildings();
+    loadFavouriteDestinations();
   });
 })();

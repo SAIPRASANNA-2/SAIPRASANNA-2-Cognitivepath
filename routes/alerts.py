@@ -164,3 +164,68 @@ def api_resolve_event(event_id: int):
     if not ev:
         return jsonify({"ok": False, "error": "Alert event not found or invalid status."}), 404
     return jsonify({"ok": True, "event": ev})
+
+
+@alerts_bp.route("/help-request", methods=["POST"])
+@login_required
+def api_help_request():
+    """
+    Consent-based 'I Need Help' action for users with cognitive accessibility needs.
+    Logs a persistent support event in Supabase `alert_events` (using existing allowed
+    alert_type='inactivity' + metadata kind='help_request') and ONLY records indoor
+    location details when the user explicitly consents (`share_location=True`).
+    """
+    import re as _re
+
+    data = get_json_body()
+    share_loc = bool(data.get("share_location", False))
+    reason = (data.get("reason") or "User tapped I Need Help").strip()[:200]
+    location_label = (data.get("location_label") or "").strip()[:160] if share_loc else ""
+
+    bid = data.get("building_id") if share_loc else None
+    nid = data.get("node_id") if share_loc else None
+    bid_int = int(bid) if str(bid or "").isdigit() else None
+    nid_int = int(nid) if str(nid or "").isdigit() else None
+
+    settings = get_alert_settings(session["user_id"])
+    ec_name = (settings.get("emergency_contact_name") or "").strip()
+    ec_rel = (settings.get("emergency_contact_relation") or "").strip()
+    ec_phone = (settings.get("emergency_contact_phone") or "").strip()
+    clean_tel = _re.sub(r"[^0-9+]", "", ec_phone)
+
+    msg = "Support requested by user."
+    if share_loc and location_label:
+        msg = f"Support requested near {location_label}."
+    elif not share_loc:
+        msg = "Support requested (location not shared)."
+
+    ev = log_alert_event(
+        session["user_id"],
+        alert_type="inactivity",
+        title="I Need Help — Support Requested",
+        message=msg,
+        status="triggered",
+        building_id=bid_int,
+        node_id=nid_int,
+        metadata={
+            "kind": "help_request",
+            "reason": reason,
+            "location_shared": share_loc,
+            "location_label": location_label,
+            "emergency_contact_configured": bool(ec_phone),
+        },
+    )
+    return jsonify(
+        {
+            "ok": True,
+            "event": ev,
+            "location_shared": share_loc,
+            "emergency_contact": {
+                "name": ec_name,
+                "relation": ec_rel,
+                "phone": ec_phone,
+                "tel_href": f"tel:{clean_tel}" if clean_tel else "",
+            },
+            "reassurance": "Take your time — you are safe. Your help request has been recorded. Stay in a comfortable spot and reach out to your contact or a nearby staff member.",
+        }
+    ), 201

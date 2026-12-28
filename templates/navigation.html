@@ -12,6 +12,7 @@
       <h1 class="page-title">Navigation</h1>
     </div>
     <div class="flex flex-wrap items-center gap-2">
+      <button id="btn-need-help-top" class="btn btn-amber btn-lg" type="button" style="min-height:46px;">🤝 I Need Help</button>
       <button id="nav-voice-mute-top" class="btn btn-outline btn-lg" type="button">🔊 Voice On</button>
     </div>
   </div>
@@ -348,8 +349,15 @@
             <span id="nav-status-pill" class="badge badge-grey">Ready</span>
           </div>
 
-          <div class="form-group" style="margin-bottom:10px;">
-            <input id="indoor-dest-search" type="search" class="form-control" placeholder="Search department, room, lab, pharmacy, library…" autocomplete="off" aria-label="Search indoor destination" />
+          <div class="flex gap-2 mb-2">
+            <input id="indoor-dest-search" type="search" class="form-control" style="flex:1;min-height:46px;font-size:1rem;" placeholder="Search department, room, lab, pharmacy, library…" autocomplete="off" aria-label="Search indoor destination" />
+            <button id="btn-voice-dest-search" class="btn btn-outline" type="button" title="Speak your destination" aria-label="Speak your destination" style="min-height:46px;padding:0 14px;">🎤 Speak</button>
+          </div>
+          <div id="indoor-voice-search-note" class="text-xs text-muted mb-2" style="display:none;"></div>
+
+          <div id="indoor-fav-wrap" style="display:none;" class="mb-2">
+            <div class="text-xs" style="font-weight:700;color:var(--text-secondary);margin-bottom:6px;">★ Your Favourite Destinations</div>
+            <div id="indoor-fav-list" class="dest-chip-row"></div>
           </div>
 
           <div id="indoor-dest-floor-filters" class="dest-chip-row mb-2" aria-label="Filter destinations by floor"></div>
@@ -536,6 +544,7 @@
             <button id="ctrl-repeat" class="btn btn-outline" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">🔁 Repeat</button>
             <button id="ctrl-rescan-qr" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#E8DCEF;border-color:rgba(232,220,239,0.4);">Scan QR Again</button>
             <button id="ctrl-guide-back" class="btn btn-outline" type="button" style="background:transparent;color:#A72BAE;border-color:#A72BAE;">↩ Guide Me Back</button>
+            <button id="ctrl-need-help" class="btn btn-amber" type="button">🤝 I Need Help</button>
             <button id="ctrl-pause" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">Pause</button>
             <button id="ctrl-mute" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#fff;border-color:rgba(255,255,255,0.35);">🔊 Mute</button>
             <button id="ctrl-reroute" class="btn btn-outline btn-sm" type="button" style="background:transparent;color:#A72BAE;border-color:#A72BAE;">Path Blocked</button>
@@ -549,6 +558,31 @@
       </div>
     </div>
   </section>
+</div>
+
+<!-- Calm 'I Need Help' Support Modal (Consent-Based Location Sharing) -->
+<div id="help-sos-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="help-sos-title">
+  <div class="modal">
+    <h2 id="help-sos-title" class="card-title mb-2" style="font-size:1.3rem;">Take your time — you are safe</h2>
+    <p class="text-sm text-muted mb-3">We are here to help you calmly. Choose any option below.</p>
+
+    <label class="checkbox-row mb-3" style="padding:10px 12px;background:var(--bg-surface);border-radius:10px;border:1px solid var(--border);">
+      <input type="checkbox" id="help-share-location" />
+      <span class="text-sm">Share my current building / floor with this help request</span>
+    </label>
+
+    <div id="help-contact-box" class="alert alert-info text-sm mb-3" style="flex-direction:column;gap:8px;display:none;"></div>
+    <div id="help-alert-result" class="alert alert-info text-sm mb-3" style="display:none;" role="status"></div>
+
+    <div class="flex flex-col gap-2">
+      <button id="btn-help-send-alert" class="btn btn-primary btn-lg" type="button" style="width:100%;">🤝 Send Calm Help Alert</button>
+      <div class="flex gap-2">
+        <button id="btn-help-repeat-step" class="btn btn-outline" type="button" style="flex:1;">🔁 Repeat Step</button>
+        <button id="btn-help-guide-back" class="btn btn-outline" type="button" style="flex:1;">↩ Guide Me Back</button>
+      </div>
+      <button id="btn-help-close" class="btn btn-ghost btn-sm" type="button">I am okay, close</button>
+    </div>
+  </div>
 </div>
 
 <!-- Blocked Path Modal -->
@@ -583,7 +617,7 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228j"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228l"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},
