@@ -38,12 +38,55 @@
     <button class="tab-btn" type="button" data-tab="settings">Settings &amp; CV Status</button>
   </div>
 
+  <!-- Guided 5-Step Indoor Setup Wizard Strip -->
+  <div class="indoor-flow-strip mb-3" style="background:var(--bg-card);padding:12px 16px;border-radius:14px;border:1px solid var(--border);" aria-label="Simplified building setup wizard">
+    <button type="button" class="indoor-flow-step active" data-wizard-tab="buildings">1. Discover &amp; Import</button>
+    <span class="indoor-flow-sep">→</span>
+    <button type="button" class="indoor-flow-step" data-wizard-tab="buildings">2. Floors &amp; Plans</button>
+    <span class="indoor-flow-sep">→</span>
+    <button type="button" class="indoor-flow-step" data-wizard-tab="graph">3. Place Rooms &amp; Lifts</button>
+    <span class="indoor-flow-sep">→</span>
+    <button type="button" class="indoor-flow-step" data-wizard-tab="graph">4. Auto-Connect Paths</button>
+    <span class="indoor-flow-sep">→</span>
+    <button type="button" class="indoor-flow-step" id="wizard-publish-btn" style="cursor:pointer;">5. Validate &amp; Publish</button>
+  </div>
+
   <!-- TAB 1: Buildings & Floors -->
   <section id="tab-buildings" class="tab-pane active">
+    <!-- Primary: Automatic Real-World Building Discovery & 1-Click Import -->
+    <div class="card mb-3">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Discover &amp; Import Real Building (Recommended)</h2>
+          <p class="card-subtitle">Search any real hospital, college, university, mall, or address — name, address, category, and GPS coordinates import automatically as a Draft.</p>
+        </div>
+        <button id="btn-adm-discover-gps" class="btn btn-navy btn-sm" type="button">📍 Use My GPS (Nearby)</button>
+      </div>
+      <form id="form-adm-discover" class="flex flex-wrap gap-2 mb-3">
+        <input id="adm-discover-q" type="search" class="form-control" style="flex:2;min-width:220px;" placeholder="Search real building name or address…" />
+        <select id="adm-discover-cat" class="form-control" style="flex:1;min-width:170px;">
+          <option value="Hospitals and Clinics">Hospitals and Clinics</option>
+          <option value="Colleges and Universities">Colleges and Universities</option>
+          <option value="Schools">Schools</option>
+          <option value="Shopping Malls">Shopping Malls</option>
+          <option value="Airports">Airports</option>
+          <option value="Railway Stations">Railway Stations</option>
+          <option value="Government Offices">Government Offices</option>
+          <option value="Libraries">Libraries</option>
+          <option value="All">All Buildings</option>
+        </select>
+        <button id="btn-adm-discover-search" class="btn btn-primary" type="submit">Search Real Buildings</button>
+      </form>
+      <div id="adm-discover-status" class="text-xs text-muted mb-2" style="display:none;"></div>
+      <div id="adm-discover-results" class="indoor-picker-list" style="max-height:280px;"></div>
+    </div>
+
     <div class="dash-grid">
       <div class="card">
-        <h2 class="card-title mb-3">Register New Building</h2>
-        <form id="form-building">
+        <details>
+          <summary class="card-title" style="cursor:pointer;">Manual Building Entry (Fallback)</summary>
+          <p class="card-subtitle mb-3 mt-1">Only needed if a building is missing from external maps.</p>
+          <form id="form-building">
           <div class="form-row">
             <div class="form-group"><label class="form-label">Building Name</label><input class="form-control" name="name" required placeholder="e.g. Science Block B" /></div>
             <div class="form-group"><label class="form-label">Unique Code</label><input class="form-control" name="code" required placeholder="e.g. SCI-B" /></div>
@@ -88,6 +131,7 @@
           <label class="checkbox-row mb-3"><input type="checkbox" name="is_demo" /><span>Mark as sample building</span></label>
           <button class="btn btn-primary" type="submit">Register Building</button>
         </form>
+        </details>
       </div>
 
       <div class="card">
@@ -216,10 +260,25 @@
         </div>
         <div id="adm-map-floor-tabs" class="floor-tabs"></div>
       </div>
+      <div class="flex flex-wrap items-center gap-2 mb-2">
+        <label class="text-xs" style="font-weight:700;color:var(--text-secondary);" for="adm-map-mode">Map Click Mode:</label>
+        <select id="adm-map-mode" class="form-control" style="width:auto;min-width:190px;padding:6px 10px;font-size:0.82rem;">
+          <option value="pick">Pick Coords Only</option>
+          <option value="corridor">Place Corridor Node</option>
+          <option value="room">Place Room + Node</option>
+          <option value="department">Place Department + Node</option>
+          <option value="entrance">Place Entrance + Node</option>
+          <option value="lift">Place Elevator + Node</option>
+          <option value="stairs">Place Stairs + Node</option>
+        </select>
+        <input id="adm-quick-label" type="text" class="form-control" style="width:auto;min-width:180px;padding:6px 10px;font-size:0.82rem;" placeholder="Label (e.g. Cardiology)" />
+        <button id="btn-auto-connect-floor" class="btn btn-outline btn-sm" type="button">Auto-Connect Floor Paths</button>
+        <button id="btn-auto-connect-lifts" class="btn btn-navy btn-sm" type="button">Auto-Connect Lifts &amp; Stairs</button>
+      </div>
       <div id="adm-map-viewport" class="map-viewport" style="max-height:420px;">
         <svg id="adm-map-svg" viewBox="0 0 1000 620"></svg>
       </div>
-      <div id="adm-click-coords" class="text-xs mono text-muted mt-2">Click on map to pick (svg_x, svg_y) coordinates.</div>
+      <div id="adm-click-coords" class="text-xs mono text-muted mt-2">Click on map to pick (svg_x, svg_y) or drop a node/room directly using Map Click Mode above.</div>
     </div>
 
     <div class="dash-grid mb-3">
@@ -482,5 +541,5 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261228e"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261228g"></script>
 {% endblock %}

@@ -76,6 +76,410 @@ def api_overview():
     )
 
 
+# ---------------- Automatic Real Building Discovery & Import ----------------
+def _find_duplicate_building(existing_buildings: list[dict], name: str, lat: float | None, lon: float | None, external_id: str = ""):
+    """Detect already-imported buildings by external ID OR normalized name + coordinates within 120 m."""
+    from services.location_service import haversine_meters
+
+    ext_clean = (external_id or "").strip().lower()
+    name_clean = _re.sub(r"[^a-z0-9]+", " ", (name or "").lower()).strip()
+
+    for b in existing_buildings:
+        desc = str(b.get("description") or "").lower()
+        if ext_clean and f"ext_ref:{ext_clean}" in desc:
+            return b
+        b_name = _re.sub(r"[^a-z0-9]+", " ", (b.get("name") or "").lower()).strip()
+        if lat is not None and lon is not None and b.get("latitude") is not None and b.get("longitude") is not None:
+            try:
+                dist = haversine_meters(float(lat), float(lon), float(b["latitude"]), float(b["longitude"]))
+            except (TypeError, ValueError):
+                dist = 999999.0
+            if dist <= 120.0 and (b_name == name_clean or (name_clean and (name_clean in b_name or b_name in name_clean))):
+                return b
+    return None
+
+
+def _generate_unique_building_code(sb, name: str) -> str:
+    tokens = _re.sub(r"[^A-Z0-9]+", "-", (name or "BLDG").upper()).strip("-")
+    base = (tokens[:14] or "BLDG").strip("-")
+    candidate = base
+    suffix = 2
+    while sb.table("buildings").select("id").ilike("code", candidate).limit(1).execute().data:
+        candidate = f"{base[:10]}-{suffix}"
+        suffix += 1
+    return candidate
+
+
+@admin_bp.route("/buildings/discover", methods=["GET"])
+@admin_required
+def api_admin_discover_real_buildings():
+    """Discover real buildings near GPS or by search query via Google Places / Photon / Nominatim / Overpass."""
+    from services.geo_service import search_destinations_near, search_nearby_places
+
+    q = request.args.get("q", "", type=str).strip()
+    category = request.args.get("category", "Hospitals and Clinics", type=str).strip()
+    lat = request.args.get("lat", type=float)
+    lon = request.args.get("lon", type=float)
+    radius_m = request.args.get("radius_m", 5000, type=int)
+
+    existing = list_buildings(include_archived=True, include_demo=True)
+
+    if q:
+        raw = search_destinations_near(q=q, lat=lat, lon=lon, limit=15)
+        items = [it for it in (raw.get("results") or []) if not it.get("is_registered")]
+        ext_status = raw.get("external_status")
+        msg = raw.get("message", "")
+    elif lat is not None and lon is not None:
+        raw = search_nearby_places(lat=lat, lon=lon, category=category, radius_m=radius_m, limit=25)
+        items = list(raw.get("nearby_places") or [])
+        ext_status = raw.get("external_status")
+        msg = raw.get("message", "")
+    else:
+        return jsonify({"ok": False, "error": "Enter a building name/address or share your GPS location to discover nearby buildings."}), 400
+
+    out = []
+    for it in items:
+        ilat = it.get("lat")
+        ilon = it.get("lon")
+        ext_id = str(it.get("id") or it.get("external_id") or "")
+        dup = _find_duplicate_building(existing, it.get("name", ""), ilat, ilon, ext_id)
+        out.append(
+            {
+                "external_id": ext_id,
+                "name": it.get("name") or "",
+                "category": it.get("category") or "Other",
+                "address": it.get("address") or "",
+                "city": it.get("city") or "",
+                "district": it.get("district") or "",
+                "state": it.get("state") or "",
+                "country": it.get("country") or "India",
+                "lat": ilat,
+                "lon": ilon,
+                "distance_m": it.get("distance_m"),
+                "distance_km": it.get("distance_km"),
+                "phone": it.get("phone") or "",
+                "website": it.get("website") or "",
+                "source": it.get("source") or "External Map",
+                "already_imported": bool(dup),
+                "existing_building_id": dup["id"] if dup else None,
+            }
+        )
+
+    return jsonify(
+        {
+            "ok": True,
+            "results": out,
+            "external_status": ext_status,
+            "message": msg,
+        }
+    )
+
+
+@admin_bp.route("/buildings/import", methods=["POST"])
+@admin_required
+def api_admin_import_building():
+    """One-click import of a discovered real building into Supabase as a Draft (never creates fake rooms/plans)."""
+    data = get_json_body()
+    name = (data.get("name") or "").strip()
+    if len(name) < 2:
+        return jsonify({"ok": False, "error": "Building name is required to import."}), 400
+
+    lat = data.get("lat", data.get("latitude"))
+    lon = data.get("lon", data.get("longitude"))
+    try:
+        lat = float(lat) if lat not in (None, "") else None
+        lon = float(lon) if lon not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Invalid building coordinates."}), 400
+    if lat is None or lon is None or not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
+        return jsonify({"ok": False, "error": "Valid latitude and longitude are required to import a building."}), 400
+
+    external_id = (data.get("external_id") or "").strip()
+    existing = list_buildings(include_archived=True, include_demo=True)
+    dup = _find_duplicate_building(existing, name, lat, lon, external_id)
+    if dup:
+        return jsonify(
+            {
+                "ok": False,
+                "error": f"'{dup['name']}' is already imported in CognitivePath.",
+                "existing_building_id": dup["id"],
+            }
+        ), 409
+
+    category = (data.get("category") or "Other").strip()
+    large_venue = any(k in category.lower() for k in ("university", "college", "hospital", "mall", "airport", "stadium", "convention"))
+    default_radius = 250.0 if large_venue else 150.0
+    source = (data.get("source") or "External Map").strip()
+    contact_bits = [b for b in (
+        f"Phone: {data['phone']}" if data.get("phone") else "",
+        f"Website: {data['website']}" if data.get("website") else "",
+    ) if b]
+    desc = f"Imported from {source}. Indoor floor plans and graph paths must be configured before publishing."
+    if contact_bits:
+        desc += " " + " | ".join(contact_bits)
+    if external_id:
+        desc += f" [ext_ref:{external_id.lower()}]"
+
+    sb = get_supabase_admin()
+    code = _generate_unique_building_code(sb, name)
+    now = _utc_now()
+    res = (
+        sb.table("buildings")
+        .insert(
+            {
+                "name": name,
+                "code": code,
+                "organization": (data.get("organization") or name).strip(),
+                "address": (data.get("address") or "").strip(),
+                "city": (data.get("city") or "").strip(),
+                "district": (data.get("district") or "").strip(),
+                "state": (data.get("state") or "").strip(),
+                "country": (data.get("country") or "India").strip(),
+                "postal_code": (data.get("postal_code") or "").strip(),
+                "category": category,
+                "description": desc,
+                "accessibility_notes": (data.get("accessibility_notes") or "").strip(),
+                "latitude": round(lat, 6),
+                "longitude": round(lon, 6),
+                "outdoor_radius_m": default_radius,
+                "is_demo": 0,
+                "status": "draft",
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        .execute()
+    )
+    new_id = res.data[0]["id"]
+
+    ensure_location_and_category_registered(
+        country_name=(data.get("country") or "India").strip(),
+        state_name=(data.get("state") or "").strip(),
+        city_name=(data.get("city") or "").strip(),
+        category_name=category,
+        latitude=lat,
+        longitude=lon,
+    )
+
+    return jsonify(
+        {
+            "ok": True,
+            "id": new_id,
+            "code": code,
+            "status": "draft",
+            "message": f"Imported '{name}' as a draft. Next: add floors, upload floor plans, mark rooms/lifts, and connect paths.",
+        }
+    ), 201
+
+
+@admin_bp.route("/buildings/<int:building_id>/quick-place", methods=["POST"])
+@admin_required
+def api_admin_quick_place(building_id: int):
+    """Single-click visual map placement: creates a navigation node and optional linked room together."""
+    data = get_json_body()
+    try:
+        floor_id = int(data.get("floor_id"))
+        svg_x = float(data.get("svg_x"))
+        svg_y = float(data.get("svg_y"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "floor_id, svg_x, and svg_y are required."}), 400
+
+    kind = (data.get("kind") or "corridor").strip().lower()
+    label = (data.get("label") or kind.title()).strip()
+    sb = get_supabase_admin()
+    f_rows = sb.table("floors").select("id, building_id").eq("id", floor_id).limit(1).execute().data
+    if not f_rows or f_rows[0]["building_id"] != building_id:
+        return jsonify({"ok": False, "error": "Floor does not belong to this building."}), 400
+
+    node_type = kind if kind in ("corridor", "room", "entrance", "exit", "stairs", "lift", "landmark", "junction") else "room"
+    now = _utc_now()
+    n_res = (
+        sb.table("navigation_nodes")
+        .insert(
+            {
+                "floor_id": floor_id,
+                "label": label,
+                "node_type": node_type,
+                "svg_x": round(svg_x, 1),
+                "svg_y": round(svg_y, 1),
+                "accessible": 0 if node_type == "stairs" else 1,
+                "created_at": now,
+            }
+        )
+        .execute()
+    )
+    node_id = n_res.data[0]["id"]
+    room_id = None
+
+    create_room = kind not in ("corridor", "junction") and bool(data.get("create_room", True))
+    if create_room:
+        rtype = kind if kind in ("department", "room", "facility", "entrance", "exit", "restroom", "lab", "office", "auditorium", "library", "stairs", "lift", "reception") else "room"
+        r_res = (
+            sb.table("rooms")
+            .insert(
+                {
+                    "building_id": building_id,
+                    "floor_id": floor_id,
+                    "node_id": node_id,
+                    "name": label,
+                    "code": (data.get("code") or "").strip(),
+                    "room_type": rtype,
+                    "description": (data.get("description") or "").strip(),
+                    "svg_x": max(0.0, round(svg_x - 55, 1)),
+                    "svg_y": max(0.0, round(svg_y - 35, 1)),
+                    "width": 110.0,
+                    "height": 70.0,
+                    "is_accessible": 0 if rtype == "stairs" else 1,
+                    "keywords": label.lower(),
+                    "created_at": now,
+                }
+            )
+            .execute()
+        )
+        room_id = r_res.data[0]["id"]
+
+    return jsonify({"ok": True, "node_id": node_id, "room_id": room_id, "label": label}), 201
+
+
+@admin_bp.route("/floors/<int:floor_id>/auto-connect", methods=["POST"])
+@admin_required
+def api_admin_auto_connect_floor(floor_id: int):
+    """
+    Draft graph assistant: chains corridor/junction nodes along the floor and connects
+    each unlinked room/entrance/lift/stairs node to its nearest corridor node.
+    Distance uses the floor's real `scale_meters_per_unit`. Requires admin validation before publish.
+    """
+    import math as _math
+
+    sb = get_supabase_admin()
+    f_rows = sb.table("floors").select("*").eq("id", floor_id).limit(1).execute().data
+    if not f_rows:
+        return jsonify({"ok": False, "error": "Floor not found."}), 404
+    floor = f_rows[0]
+    scale = float(floor.get("scale_meters_per_unit") or 0.08)
+    nodes, edges = get_building_graph(floor["building_id"])
+    f_nodes = [n for n in nodes if n["floor_id"] == floor_id]
+    if len(f_nodes) < 2:
+        return jsonify({"ok": False, "error": "Place at least 2 nodes on this floor before auto-connecting."}), 400
+
+    existing_pairs = set()
+    for e in edges:
+        existing_pairs.add((e["from_node_id"], e["to_node_id"]))
+        existing_pairs.add((e["to_node_id"], e["from_node_id"]))
+
+    corridors = sorted(
+        [n for n in f_nodes if n["node_type"] in ("corridor", "junction")],
+        key=lambda n: (float(n["svg_x"]), float(n["svg_y"])),
+    )
+    created = 0
+    now = _utc_now()
+
+    def _add_edge(a, b, etype="corridor", acc=1):
+        nonlocal created
+        if a["id"] == b["id"] or (a["id"], b["id"]) in existing_pairs:
+            return
+        px = _math.hypot(float(a["svg_x"]) - float(b["svg_x"]), float(a["svg_y"]) - float(b["svg_y"]))
+        dist_m = round(max(1.0, px * scale), 2)
+        sb.table("navigation_edges").insert(
+            {
+                "from_node_id": a["id"],
+                "to_node_id": b["id"],
+                "distance_m": dist_m,
+                "edge_type": etype,
+                "is_accessible": acc,
+                "is_blocked": 0,
+                "block_reason": "",
+                "bidirectional": 1,
+                "created_at": now,
+            }
+        ).execute()
+        existing_pairs.add((a["id"], b["id"]))
+        existing_pairs.add((b["id"], a["id"]))
+        created += 1
+
+    # Chain corridor nodes sequentially
+    for a, b in zip(corridors, corridors[1:]):
+        _add_edge(a, b, "corridor", 1)
+
+    # Connect every non-corridor node to nearest corridor (or nearest other node if no corridors yet)
+    targets = corridors if corridors else f_nodes
+    for n in f_nodes:
+        if n["node_type"] in ("corridor", "junction"):
+            continue
+        candidates = [t for t in targets if t["id"] != n["id"]]
+        if not candidates:
+            continue
+        nearest = min(
+            candidates,
+            key=lambda t: _math.hypot(float(n["svg_x"]) - float(t["svg_x"]), float(n["svg_y"]) - float(t["svg_y"])),
+        )
+        _add_edge(n, nearest, "corridor", 1)
+
+    return jsonify(
+        {
+            "ok": True,
+            "created_edges": created,
+            "validation": validate_building_graph(floor["building_id"]),
+            "message": f"Created {created} draft edge(s) on {floor['label']}. Review the map and validate connections before publishing.",
+        }
+    )
+
+
+@admin_bp.route("/buildings/<int:building_id>/auto-connect-lifts", methods=["POST"])
+@admin_required
+def api_admin_auto_connect_lifts(building_id: int):
+    """Connect matching `lift` (accessible) and `stairs` (non-accessible) nodes across consecutive floors."""
+    sb = get_supabase_admin()
+    nodes, edges = get_building_graph(building_id)
+    if not nodes:
+        return jsonify({"ok": False, "error": "Add floor nodes before connecting lifts and stairs."}), 400
+
+    existing_pairs = set()
+    for e in edges:
+        existing_pairs.add((e["from_node_id"], e["to_node_id"]))
+        existing_pairs.add((e["to_node_id"], e["from_node_id"]))
+
+    created = 0
+    now = _utc_now()
+    for vtype, acc, dist in (("lift", 1, 4.5), ("stairs", 0, 5.0)):
+        by_floor: dict[int, list[dict]] = {}
+        for n in nodes:
+            if n.get("node_type") == vtype:
+                by_floor.setdefault(int(n["floor_number"]), []).append(n)
+        sorted_floors = sorted(by_floor.keys())
+        for fa, fb in zip(sorted_floors, sorted_floors[1:]):
+            # Pair first lift/stairs node on consecutive floors (sorted by label)
+            na = sorted(by_floor[fa], key=lambda x: x["label"])[0]
+            nb = sorted(by_floor[fb], key=lambda x: x["label"])[0]
+            if (na["id"], nb["id"]) in existing_pairs:
+                continue
+            sb.table("navigation_edges").insert(
+                {
+                    "from_node_id": na["id"],
+                    "to_node_id": nb["id"],
+                    "distance_m": dist,
+                    "edge_type": vtype,
+                    "is_accessible": acc,
+                    "is_blocked": 0,
+                    "block_reason": "",
+                    "bidirectional": 1,
+                    "created_at": now,
+                }
+            ).execute()
+            existing_pairs.add((na["id"], nb["id"]))
+            existing_pairs.add((nb["id"], na["id"]))
+            created += 1
+
+    return jsonify(
+        {
+            "ok": True,
+            "created_edges": created,
+            "validation": validate_building_graph(building_id),
+            "message": f"Created {created} vertical lift/stairs connection(s). Review and validate before publishing.",
+        }
+    )
+
+
 # ---------------- Buildings ----------------
 @admin_bp.route("/buildings", methods=["POST"])
 @admin_required

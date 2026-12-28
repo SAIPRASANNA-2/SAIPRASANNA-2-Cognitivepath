@@ -441,7 +441,171 @@
     });
   }
 
+  async function runAdminDiscover(opts = {}) {
+    const statusEl = document.getElementById("adm-discover-status");
+    const listEl = document.getElementById("adm-discover-results");
+    if (!statusEl || !listEl) return;
+    const q = (document.getElementById("adm-discover-q")?.value || "").trim();
+    const cat = document.getElementById("adm-discover-cat")?.value || "Hospitals and Clinics";
+
+    const params = new URLSearchParams({ category: cat, radius_m: "5000" });
+    if (opts.lat !== undefined && opts.lon !== undefined) {
+      params.set("lat", String(opts.lat));
+      params.set("lon", String(opts.lon));
+    } else if (q) {
+      params.set("q", q);
+    } else {
+      CP.toast("Enter a building name/address or click Use My GPS.", "warn");
+      return;
+    }
+
+    statusEl.style.display = "block";
+    statusEl.textContent = "Searching real buildings…";
+    listEl.innerHTML = "";
+    const res = await CP.apiFetch(`/api/admin/buildings/discover?${params.toString()}`);
+    if (!res.ok) {
+      statusEl.textContent = res.data.error || "Discovery failed.";
+      return;
+    }
+    const items = res.data.results || [];
+    statusEl.textContent = items.length
+      ? `Found ${items.length} real building(s). Click Import Building to add as a Draft.`
+      : (res.data.message || "No matching real buildings found.");
+    if (!items.length) return;
+
+    listEl.innerHTML = items.map((it, idx) => {
+      const distTxt = it.distance_m !== null && it.distance_m !== undefined
+        ? (it.distance_m >= 1000 ? `${(it.distance_m / 1000).toFixed(2)} km` : `${Math.round(it.distance_m)} m`)
+        : (it.distance_km !== null && it.distance_km !== undefined ? `${it.distance_km} km` : "");
+      return `
+        <div class="indoor-picker-item" style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;cursor:default;">
+          <div style="flex:1;min-width:200px;">
+            <strong style="font-size:0.93rem;">${CP.escapeHtml(it.name)}</strong>
+            <span class="badge badge-navy" style="margin-left:6px;font-size:0.65rem;padding:2px 7px;">${CP.escapeHtml(it.category)}</span>
+            ${distTxt ? `<span class="badge badge-grey" style="margin-left:4px;font-size:0.65rem;padding:2px 7px;">${CP.escapeHtml(distTxt)}</span>` : ""}
+            <div class="text-xs text-muted" style="margin-top:2px;">${CP.escapeHtml(it.address || [it.city, it.state, it.country].filter(Boolean).join(", "))}</div>
+            <div class="text-xs mono text-muted">${it.lat}, ${it.lon} · ${CP.escapeHtml(it.source)}</div>
+          </div>
+          ${it.already_imported
+            ? `<button type="button" class="btn btn-outline btn-sm" data-manage-existing="${it.existing_building_id}">Already Imported · Manage</button>`
+            : `<button type="button" class="btn btn-primary btn-sm" data-import-idx="${idx}">Import Building</button>`}
+        </div>
+      `;
+    }).join("");
+
+    listEl.querySelectorAll("[data-manage-existing]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.buildingId = Number(btn.dataset.manageExisting);
+        document.getElementById("admin-building-filter").value = String(state.buildingId);
+        loadOverview();
+      });
+    });
+    listEl.querySelectorAll("[data-import-idx]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const picked = items[Number(btn.dataset.importIdx)];
+        btn.disabled = true;
+        btn.textContent = "Importing…";
+        const ir = await CP.apiFetch("/api/admin/buildings/import", { method: "POST", body: picked });
+        if (ir.ok) {
+          CP.toast(ir.data.message || "Building imported as draft!");
+          state.buildingId = ir.data.id;
+          await loadReferenceData();
+          await loadOverview();
+          document.getElementById("admin-building-filter").value = String(ir.data.id);
+          runAdminDiscover(opts);
+        } else {
+          CP.toast(ir.data.error || "Import failed.", "error");
+          btn.disabled = false;
+          btn.textContent = "Import Building";
+        }
+      });
+    });
+  }
+
   function bindForms() {
+    document.querySelectorAll("[data-wizard-tab]").forEach((b) => {
+      b.addEventListener("click", () => {
+        const targetBtn = document.querySelector(`.tab-btn[data-tab="${b.dataset.wizardTab}"]`);
+        if (targetBtn) targetBtn.click();
+      });
+    });
+    const wizPubBtn = document.getElementById("wizard-publish-btn");
+    if (wizPubBtn) {
+      wizPubBtn.addEventListener("click", async () => {
+        if (!state.buildingId) { CP.toast("Select or import a building first.", "warn"); return; }
+        const vRes = await CP.apiFetch(`/api/admin/buildings/${state.buildingId}/validate`);
+        if (!vRes.ok) { CP.toast(vRes.data.error || "Validation failed.", "error"); return; }
+        const v = vRes.data.validation;
+        if (!v.ready_to_publish) {
+          CP.toast(`Not ready to publish yet: ${(v.warnings || ["Check floors, rooms, and paths."])[0]}`, "warn");
+          const banner = document.getElementById("graph-health-banner");
+          if (banner) {
+            banner.className = "alert alert-warn mb-3";
+            banner.style.display = "flex";
+            banner.innerHTML = `<div><strong>Pre-Publish Validation Issues:</strong> ${(v.warnings || []).map(CP.escapeHtml).join(" · ")}</div>`;
+          }
+          return;
+        }
+        const pub = await CP.apiFetch(`/api/admin/buildings/${state.buildingId}`, {
+          method: "PUT",
+          body: { status: "active", strict_publish: true },
+        });
+        if (pub.ok) {
+          CP.toast("Building validated & published live!");
+          loadOverview();
+        } else {
+          CP.toast(pub.data.error || "Publish failed.", "error");
+        }
+      });
+    }
+
+    const discForm = document.getElementById("form-adm-discover");
+    if (discForm) {
+      discForm.addEventListener("submit", (e) => {
+        e.preventDefault();
+        runAdminDiscover();
+      });
+    }
+    const discGpsBtn = document.getElementById("btn-adm-discover-gps");
+    if (discGpsBtn) {
+      discGpsBtn.addEventListener("click", () => {
+        if (!navigator.geolocation) { CP.toast("Geolocation unavailable in this browser.", "warn"); return; }
+        discGpsBtn.disabled = true;
+        discGpsBtn.textContent = "Locating…";
+        navigator.geolocation.getCurrentPosition(
+          (pos) => {
+            discGpsBtn.disabled = false;
+            discGpsBtn.textContent = "📍 Use My GPS (Nearby)";
+            runAdminDiscover({ lat: pos.coords.latitude, lon: pos.coords.longitude });
+          },
+          (err) => {
+            discGpsBtn.disabled = false;
+            discGpsBtn.textContent = "📍 Use My GPS (Nearby)";
+            CP.toast(`GPS failed: ${err.message}`, "warn");
+          },
+          { enableHighAccuracy: true, timeout: 10000 }
+        );
+      });
+    }
+
+    const autoFloorBtn = document.getElementById("btn-auto-connect-floor");
+    if (autoFloorBtn) {
+      autoFloorBtn.addEventListener("click", async () => {
+        if (!state.previewFloorId) { CP.toast("Select a floor tab first.", "warn"); return; }
+        const res = await CP.apiFetch(`/api/admin/floors/${state.previewFloorId}/auto-connect`, { method: "POST", body: {} });
+        if (res.ok) { CP.toast(res.data.message); loadOverview(); }
+        else CP.toast(res.data.error || "Auto-connect failed.", "error");
+      });
+    }
+    const autoLiftsBtn = document.getElementById("btn-auto-connect-lifts");
+    if (autoLiftsBtn) {
+      autoLiftsBtn.addEventListener("click", async () => {
+        if (!state.buildingId) { CP.toast("Select a building first.", "warn"); return; }
+        const res = await CP.apiFetch(`/api/admin/buildings/${state.buildingId}/auto-connect-lifts`, { method: "POST", body: {} });
+        if (res.ok) { CP.toast(res.data.message); loadOverview(); }
+        else CP.toast(res.data.error || "Auto-connect lifts failed.", "error");
+      });
+    }
     const posFloorSel = document.getElementById("pos-floor-select");
     if (posFloorSel) posFloorSel.addEventListener("change", () => loadFloorPositioning(Number(posFloorSel.value)));
     const bleForm = document.getElementById("form-ble-beacon");
@@ -658,13 +822,31 @@
     bindForms();
     adminMap = CPMap(document.getElementById("adm-map-svg"), document.getElementById("adm-map-viewport"), {
       showGraphNodes: true,
-      onMapClick: ({ x, y }) => {
+      onMapClick: async ({ x, y }) => {
         document.getElementById("node-x").value = x;
         document.getElementById("node-y").value = y;
         const bx = document.getElementById("ble-x"); const by = document.getElementById("ble-y");
         const wx = document.getElementById("wifi-x"); const wy = document.getElementById("wifi-y");
         if (bx) bx.value = x; if (by) by.value = y;
         if (wx) wx.value = x; if (wy) wy.value = y;
+
+        const mode = document.getElementById("adm-map-mode")?.value || "pick";
+        if (mode !== "pick" && state.buildingId && state.previewFloorId) {
+          const customLabel = (document.getElementById("adm-quick-label")?.value || "").trim();
+          const label = customLabel || `${mode.charAt(0).toUpperCase() + mode.slice(1)} (${x}, ${y})`;
+          const res = await CP.apiFetch(`/api/admin/buildings/${state.buildingId}/quick-place`, {
+            method: "POST",
+            body: { floor_id: state.previewFloorId, kind: mode, label, svg_x: x, svg_y: y, create_room: mode !== "corridor" },
+          });
+          if (res.ok) {
+            CP.toast(`Placed ${mode}: ${label}`);
+            if (document.getElementById("adm-quick-label")) document.getElementById("adm-quick-label").value = "";
+            loadOverview();
+          } else {
+            CP.toast(res.data.error || "Could not place item.", "error");
+          }
+          return;
+        }
         document.getElementById("adm-click-coords").textContent = `Picked coordinate: svg_x = ${x}, svg_y = ${y} (copied into Add Node & Positioning forms).`;
       },
     });
