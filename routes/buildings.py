@@ -6,6 +6,7 @@ from flask import Blueprint, jsonify, request, session
 
 from models.building import (
     get_building,
+    get_indoor_catalog_status,
     get_user_favorites,
     list_building_categories,
     list_building_facets,
@@ -76,7 +77,12 @@ def api_buildings():
         include_demo=include_demo,
         include_draft=include_draft,
     )
-    return jsonify({"ok": True, "buildings": buildings, "facets": list_building_facets()})
+    return jsonify({
+        "ok": True,
+        "buildings": buildings,
+        "facets": list_building_facets(),
+        "indoor_status": get_indoor_catalog_status(),
+    })
 
 
 @buildings_bp.route("/buildings/discover", methods=["GET"])
@@ -110,7 +116,12 @@ def api_discover_buildings():
                 b["distance_m"] = None
                 b["within_campus_radius"] = False
         buildings.sort(key=lambda b: (b["distance_m"] is None, b["distance_m"] or 0.0, b["name"]))
-    return jsonify({"ok": True, "buildings": buildings, "facets": list_building_facets()})
+    return jsonify({
+        "ok": True,
+        "buildings": buildings,
+        "facets": list_building_facets(),
+        "indoor_status": get_indoor_catalog_status(),
+    })
 
 
 @buildings_bp.route("/buildings/<int:building_id>", methods=["GET"])

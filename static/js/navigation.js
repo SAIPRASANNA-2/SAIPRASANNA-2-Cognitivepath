@@ -1980,9 +1980,24 @@
     if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].style.display = "block";
     map.clear(
       state.buildings.length === 0
-        ? "No published indoor map yet. Click Try Demo Indoor Navigation above."
+        ? "No real building has been published yet. Register a building in Admin Studio or use Outdoor Navigation."
         : "Select a building to view its indoor floor plan."
     );
+  }
+
+  function renderIndoorCatalogSummary(status) {
+    const el = document.getElementById("indoor-catalog-summary");
+    if (!el || !status) return;
+    const pub = Number(status.published_real_count || 0);
+    const draft = Number(status.draft_real_count || 0);
+    const reqs = Number(status.pending_request_count || 0);
+    const demo = Number(status.demo_available_count || 0);
+    const parts = [`${pub} published`];
+    if (draft > 0) parts.push(`${draft} draft`);
+    if (reqs > 0) parts.push(`${reqs} pending request${reqs === 1 ? "" : "s"}`);
+    if (demo > 0 && pub === 0) parts.push(`${demo} sample`);
+    el.className = `badge ${pub > 0 ? "badge-teal" : "badge-amber"}`;
+    el.textContent = parts.join(" · ");
   }
 
   async function loadBuildings(opts = {}) {
@@ -2010,10 +2025,11 @@
       return;
     }
     state.buildings = res.data.buildings || [];
+    renderIndoorCatalogSummary(res.data.indoor_status);
 
     const emptyLabel = state.buildings.length
       ? "Select a building"
-      : (isAdmin ? "No live buildings imported yet — try Demo Mode" : "No published indoor map yet — try Demo Mode");
+      : (isAdmin ? "No real buildings published — open Admin Studio" : "No published real buildings yet");
     els["nav-building"].innerHTML =
       `<option value="">${emptyLabel}</option>` +
       state.buildings.map(
@@ -2065,8 +2081,8 @@
     }
     if (els["indoor-loc-headline"]) {
       els["indoor-loc-headline"].textContent = state.buildings.length
-        ? "Scan a QR code or select a building to begin"
-        : "No published indoor map yet — try Demo Mode or scan a QR code";
+        ? "Select a building or scan a QR marker to start"
+        : "Register a building to enable real indoor maps";
     }
     if (els["indoor-ext-count"] && els["indoor-ext-count"].textContent.trim() === "Checking GPS…") {
       els["indoor-ext-count"].className = "badge badge-grey";
@@ -2190,7 +2206,16 @@
     const res = await CP.apiFetch(`/api/floors/${floorId}/map`);
     if (res.ok) {
       try { localStorage.setItem(cacheKey, JSON.stringify(res.data)); } catch (_) {}
-      map.setFloorData(res.data);
+      const ms = res.data && res.data.map_status;
+      if (ms && !ms.map_ready) {
+        map.clear(
+          init.is_admin
+            ? "This floor has no floor plan image, rooms, or nodes yet. Open Admin Studio to add them."
+            : "Floor plan details for this floor have not been added yet."
+        );
+      } else {
+        map.setFloorData(res.data);
+      }
     } else {
       // Offline fallback: display previously cached floor map if internet is down
       try {

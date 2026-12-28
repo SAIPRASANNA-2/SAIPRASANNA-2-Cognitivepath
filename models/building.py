@@ -85,9 +85,52 @@ def list_buildings(
         r["room_count"] = room_counts.get(bid, 0)
         r["landmark_count"] = lm_counts.get(bid, 0)
         r["node_count"] = node_counts.get(bid, 0)
+        r["has_indoor_map"] = bool(r["floor_count"] > 0 and (r["room_count"] > 0 or r["node_count"] > 0))
+        r["is_ready_for_navigation"] = bool(
+            (r.get("status") or "").lower() == "active"
+            and r["floor_count"] > 0
+            and r["node_count"] > 0
+        )
 
     rows.sort(key=lambda r: (int(bool(r.get("is_demo"))), (r.get("name") or "").lower()))
     return rows
+
+
+def get_indoor_catalog_status() -> dict:
+    """Return honest live Supabase counts for real vs draft vs demo indoor buildings."""
+    sb = get_supabase_admin()
+    try:
+        bldgs = sb.table("buildings").select("id, status, is_demo").execute().data or []
+    except Exception:
+        bldgs = []
+    published_real = sum(
+        1 for b in bldgs if not b.get("is_demo") and (b.get("status") or "").lower() == "active"
+    )
+    draft_real = sum(
+        1 for b in bldgs if not b.get("is_demo") and (b.get("status") or "").lower() == "draft"
+    )
+    demo_active = sum(
+        1 for b in bldgs if b.get("is_demo") and (b.get("status") or "").lower() == "active"
+    )
+    try:
+        req_rows = (
+            sb.table("building_requests")
+            .select("id")
+            .eq("status", "pending")
+            .execute()
+            .data
+            or []
+        )
+        pending_requests = len(req_rows)
+    except Exception:
+        pending_requests = 0
+
+    return {
+        "published_real_count": published_real,
+        "draft_real_count": draft_real,
+        "pending_request_count": pending_requests,
+        "demo_available_count": demo_active,
+    }
 
 
 def list_countries():

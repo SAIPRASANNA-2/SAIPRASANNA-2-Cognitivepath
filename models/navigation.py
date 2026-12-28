@@ -108,6 +108,15 @@ def get_floor_map_payload(floor_id: int):
         "landmarks": [dict(l) for l in landmarks],
         "nodes": [dict(n) for n in nodes],
         "edges": edges_out,
+        "map_status": {
+            "has_floor_plan_image": bool(floor_raw.get("map_image_path")),
+            "has_vector_rooms": len(rooms) > 0,
+            "has_nav_graph": len(nodes) > 0 and len(edges_out) > 0,
+            "room_count": len(rooms),
+            "node_count": len(nodes),
+            "edge_count": len(edges_out),
+            "map_ready": bool(floor_raw.get("map_image_path") or rooms or nodes),
+        },
     }
 
 

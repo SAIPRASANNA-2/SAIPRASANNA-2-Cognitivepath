@@ -192,11 +192,11 @@
       <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
         <div>
           <h2 class="card-title" style="font-size:1.45rem;margin:0;">Indoor Navigation</h2>
-          <p class="text-sm text-muted" style="margin:4px 0 0;">Real indoor maps appear automatically once published. Use Demo Mode below to preview multi-floor accessible navigation.</p>
+          <p class="text-sm text-muted" style="margin:4px 0 0;">Select a published building, set your starting point (QR scan or manual), choose a destination, and follow step-by-step directions.</p>
         </div>
         <div class="flex flex-wrap items-center gap-2">
-          <button id="btn-launch-demo-indoor" class="btn btn-primary" type="button">▶ Try Demo Indoor Navigation</button>
-          <span id="nav-source-badge" class="badge badge-danger"><span class="badge-dot"></span>Indoor Location Unavailable</span>
+          <button id="btn-launch-demo-indoor" class="btn btn-outline btn-sm" type="button" title="Preview a clearly labelled sample building (separate from real navigation)">Preview Sample (Demo)</button>
+          <span id="nav-source-badge" class="badge badge-grey"><span class="badge-dot"></span>No Start Selected</span>
         </div>
       </div>
       <!-- Clear Demo Mode Banner (ONLY visible when Demo Mode is active) -->
@@ -455,14 +455,30 @@
 
       <!-- Right Column: Indoor Floor Map (PRIMARY) + Live Guidance + Collapsible Nearby Discovery -->
       <div class="nav-map-col">
-        <!-- Clear No-Indoor-Map Empty State Banner (shown when no building/map is loaded) -->
-        <section id="indoor-empty-map-callout" class="card card-compact mb-3" style="display:none;border-color:var(--pink);">
-          <div class="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <strong style="font-size:1.1rem;color:var(--text-primary);">No building has a published indoor map yet</strong>
-              <p class="text-sm text-muted" style="margin:4px 0 0;">Try our clearly labelled sample multi-floor building to preview step-by-step indoor guidance, lifts, stairs, voice instructions, and QR scanning.</p>
+        <!-- Practical Building Setup & Status Card (shown only when 0 published real buildings exist) -->
+        <section id="indoor-empty-map-callout" class="card card-compact mb-3" style="display:none;border-color:var(--border-strong);">
+          <div>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <strong style="font-size:1.08rem;color:var(--text-primary);">Real Indoor Maps Not Published Yet</strong>
+              <span id="indoor-catalog-summary" class="badge badge-grey">Checking database…</span>
             </div>
-            <button id="btn-empty-try-demo" class="btn btn-primary btn-lg" type="button">▶ Try Demo Indoor Navigation</button>
+            <p class="text-sm text-muted" style="margin:0 0 10px;line-height:1.5;">
+              Indoor maps load from verified building records in Supabase. To enable real indoor navigation for your building:
+            </p>
+            <ol class="text-xs text-muted" style="margin:0 0 12px 18px;padding:0;line-height:1.6;">
+              <li>Register or import the building with accurate GPS coordinates.</li>
+              <li>Add its floors and upload actual floor plans (or map vector rooms).</li>
+              <li>Place rooms, entrances, lifts, stairs, connected paths, and optional QR markers.</li>
+              <li>Validate the route graph and publish the building as <strong>Active</strong>.</li>
+            </ol>
+            <div class="flex flex-wrap gap-2">
+              <a class="btn btn-primary btn-sm" href="/onboard">Request Building Setup</a>
+              {% if current_user and current_user.role == 'admin' %}
+              <a class="btn btn-navy btn-sm" href="/admin">Open Admin Studio</a>
+              {% endif %}
+              <a class="btn btn-outline btn-sm" href="/navigation?mode=outdoor">Use Outdoor Navigation</a>
+              <button id="btn-empty-try-demo" class="btn btn-ghost btn-sm" type="button">Preview Sample Layout (Demo)</button>
+            </div>
           </div>
         </section>
 
@@ -639,7 +655,7 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228p"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228q"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},
