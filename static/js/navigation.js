@@ -75,18 +75,19 @@
     state.destSearchQuery = "";
     state.destCategoryFilter = "all";
     state.destFloorFilter = "all";
-    state.pdrAnchor = null;
     state.demoModeActive = false;
 
     [
       "nav-building", "nav-building-meta", "nav-start", "nav-end", "nav-accessible",
+      "btn-launch-demo-indoor", "demo-mode-banner", "btn-demo-multifloor", "btn-demo-wrong-turn", "btn-exit-demo-indoor",
       "indoor-building-search", "indoor-building-list", "indoor-bldg-count",
-      "indoor-start-card", "indoor-manual-fallback", "indoor-qr-details", "indoor-gps-readout", "start-verified-badge",
+      "indoor-start-card", "indoor-manual-fallback", "start-verified-badge",
       "position-confidence-pill", "btn-toggle-live-tracking",
       "indoor-loc-headline", "indoor-loc-method", "cur-bldg-label", "cur-floor-label", "cur-room-label",
-      "btn-start-opt-qr", "btn-start-opt-manual", "btn-start-opt-detect",
-      "indoor-detect-status", "indoor-dest-search", "indoor-geo-dest-results", "indoor-dest-floor-filters", "indoor-dest-filters", "indoor-dest-list",
-      "indoor-floor-map-card",
+      "btn-start-opt-qr", "btn-start-opt-detect",
+      "indoor-detect-status", "indoor-dest-search", "indoor-dest-floor-filters", "indoor-dest-filters", "indoor-dest-list",
+      "indoor-ext-search", "indoor-ext-cat", "indoor-ext-count", "indoor-ext-status", "indoor-ext-list", "btn-indoor-find-nearby",
+      "indoor-nearby-card", "indoor-empty-map-callout", "btn-empty-try-demo", "indoor-floor-map-card", "indoor-discovery-map", "btn-back-to-discovery",
       "btn-need-help-top", "ctrl-need-help", "help-sos-modal", "help-share-location", "help-contact-box",
       "help-alert-result", "btn-help-scan-qr", "btn-help-send-alert", "btn-help-repeat-step", "btn-help-guide-back", "btn-help-close",
       "btn-voice-dest-search", "indoor-voice-search-note", "indoor-fav-wrap", "indoor-fav-list",
@@ -585,16 +586,13 @@
     els["nav-source-badge"].className = `badge ${CP.sourceBadgeClass(source)}`;
     els["nav-source-badge"].innerHTML = `<span class="badge-dot"></span>${CP.escapeHtml(source)}`;
     if (els["start-verified-badge"]) {
+      const isDemo = source === "Simulated Demo Position";
       const ok = source === "Camera Landmark Identified" || source === "BLE Beacon Detected" || source === "Wi-Fi Position Detected" || source === "Wi-Fi RTT Detected";
       const manual = source === "Manually Selected";
-      const gpsEst = source === "GPS Building Entrance Estimate";
-      const pdrEst = source === "Motion Estimate (Anchored)";
-      els["start-verified-badge"].className = `badge ${(manual || gpsEst || pdrEst) ? "badge-amber" : (ok ? "badge-teal" : "badge-grey")}`;
-      els["start-verified-badge"].textContent = gpsEst
-        ? "Entrance Estimate"
-        : (pdrEst
-          ? "Motion Estimate"
-          : (ok ? (source === "Camera Landmark Identified" ? "QR Verified" : "Auto Verified") : (manual ? "Manual Start" : "Not Verified")));
+      els["start-verified-badge"].className = `badge ${isDemo ? "badge-amber" : (ok ? "badge-teal" : (manual ? "badge-amber" : "badge-grey"))}`;
+      els["start-verified-badge"].textContent = isDemo
+        ? "DEMO · Simulated"
+        : (ok ? (source === "Camera Landmark Identified" ? "QR Verified" : "Auto Verified") : (manual ? "Manual Start" : "Not Verified"));
     }
     updateCurrentIndoorSummary();
     updateFlowStrip();
@@ -637,9 +635,7 @@
       }
     }
     if (els["indoor-loc-method"]) {
-      els["indoor-loc-method"].textContent = state.startSource === "Indoor Location Unavailable"
-        ? (state.lastGpsCoords ? "GPS Ready" : "Waiting")
-        : state.startSource;
+      els["indoor-loc-method"].textContent = state.startSource === "Indoor Location Unavailable" ? "Waiting" : state.startSource;
     }
     if (els["indoor-loc-headline"]) {
       if (headlineOverride) {
@@ -890,117 +886,156 @@
     return null;
   }
 
-  /* ---------------- Clear All Old / Stale Local Navigation Data ---------------- */
-  function clearAllStaleNavigationData() {
-    CP.clearLastPosition();
-    try {
-      localStorage.removeItem(INDOOR_STATE_KEY);
-      localStorage.removeItem(INDOOR_CACHE_KEY);
-      const toRemove = [];
-      for (let i = 0; i < localStorage.length; i++) {
-        const k = localStorage.key(i);
-        if (k && (k.startsWith("cp_floor_map_") || k.startsWith("cp_indoor_") || k === "cp_last_position")) {
-          toRemove.push(k);
-        }
+  /* ---------------- Clearly Labelled DEMO MODE (Real Supabase Sample Graph) ---------------- */
+  async function launchDemoIndoorNavigation(opts = {}) {
+    state.demoModeActive = true;
+    if (els["demo-mode-banner"]) els["demo-mode-banner"].style.display = "flex";
+    if (els["indoor-empty-map-callout"]) els["indoor-empty-map-callout"].style.display = "none";
+    if (els["btn-launch-demo-indoor"]) {
+      els["btn-launch-demo-indoor"].textContent = "Demo Active";
+      els["btn-launch-demo-indoor"].className = "btn btn-amber";
+    }
+    if (els["indoor-detect-status"]) els["indoor-detect-status"].style.display = "none";
+
+    // Fetch real existing sample building & navigation graph from Supabase (explicit include_demo=1 ONLY in Demo Mode)
+    const res = await CP.apiFetch("/api/buildings?include_demo=1");
+    if (!res.ok) {
+      CP.toast("Could not load demo building right now.", "error");
+      return;
+    }
+    const demoBuildings = (res.data.buildings || []).filter((b) => Boolean(b.is_demo));
+    if (!demoBuildings.length) {
+      CP.toast("No demo building found in database.", "warn");
+      return;
+    }
+    const requestedBid = opts.buildingId ? Number(opts.buildingId) : null;
+    const preferred =
+      (requestedBid && demoBuildings.find((b) => b.id === requestedBid)) ||
+      demoBuildings.find((b) => String(b.code || "").toUpperCase() === "ACAD-DEMO") ||
+      demoBuildings[0];
+    state.buildings = demoBuildings;
+    els["nav-building"].innerHTML =
+      `<option value="">Select a demo building</option>` +
+      demoBuildings.map((b) => `<option value="${b.id}">${CP.escapeHtml(b.name)} [DEMO]</option>`).join("");
+    els["nav-building"].value = String(preferred.id);
+
+    await onBuildingChange({ endNodeId: opts.endNodeId || "" });
+
+    // Pick a sensible simulated starting point (Main Entrance / Reception on Ground Floor)
+    const groundFloor = state.floors.find((f) => Number(f.floor_number) === 0) || state.floors[0];
+    const startRoom = state.rooms.find(
+      (r) => groundFloor && r.floor_id === groundFloor.id && ["entrance", "reception"].includes(String(r.room_type || "").toLowerCase())
+    ) || state.rooms.find((r) => groundFloor && r.floor_id === groundFloor.id) || state.rooms[0];
+
+    if (startRoom && startRoom.node_id) {
+      els["nav-start"].value = String(startRoom.node_id);
+      state.currentNodeId = Number(startRoom.node_id);
+      setSourceBadge("Simulated Demo Position");
+      setPositionConfidence("approximate", null);
+      if (els["position-confidence-pill"]) {
+        els["position-confidence-pill"].className = "badge badge-amber";
+        els["position-confidence-pill"].textContent = "DEMO DATA · Simulated Start";
       }
-      toRemove.forEach((k) => localStorage.removeItem(k));
-      sessionStorage.removeItem("cp_selected_location");
-      sessionStorage.removeItem("cp_selected_destination");
-    } catch (_) {}
+      if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].style.display = "block";
+      await loadFloorMap(startRoom.floor_id);
+      if (map && map.focusOnNode) map.focusOnNode(startRoom.node_id, 1.15);
+      renderDestinationPicker();
+      updateCurrentIndoorSummary(`DEMO: ${startRoom.name} · ${startRoom.floor_label}`);
+      updateFlowStrip();
+
+      const savedEndId = opts.endNodeId && state.rooms.some((r) => String(r.node_id) === String(opts.endNodeId))
+        ? String(opts.endNodeId)
+        : "";
+      const targetRoom = savedEndId
+        ? state.rooms.find((r) => String(r.node_id) === savedEndId)
+        : (state.rooms.find(
+            (r) => r.node_id && r.node_id !== startRoom.node_id && r.floor_id !== startRoom.floor_id && !["stairs", "lift"].includes(String(r.room_type || "").toLowerCase())
+          ) || state.rooms.find((r) => r.node_id && r.node_id !== startRoom.node_id));
+
+      if (targetRoom) {
+        if (els["nav-accessible"]) els["nav-accessible"].checked = opts.accessible !== undefined ? Boolean(opts.accessible) : true;
+        els["nav-end"].value = String(targetRoom.node_id);
+        renderDestinationPicker();
+        saveIndoorSelection();
+        await calculateRoute();
+      }
+      saveIndoorSelection();
+      if (!opts.silent) {
+        const floorCard = els["indoor-floor-map-card"];
+        if (floorCard) floorCard.scrollIntoView({ behavior: "smooth", block: "start" });
+        CP.toast(`DEMO MODE loaded: ${preferred.name}. Simulated start at ${startRoom.name}.`);
+      }
+    }
   }
 
-  /* ---------------- Real-World GPS -> Any Destination Search ---------------- */
-  let geoDestTimer = null;
-  async function searchRealWorldDestination(query) {
-    const box = els["indoor-geo-dest-results"];
-    if (!box) return;
-    const q = (query || "").trim();
-    if (q.length < 2) {
-      box.style.display = "none";
-      box.innerHTML = "";
+  async function demoRunMultiFloorViaLift() {
+    if (!state.demoModeActive) {
+      await launchDemoIndoorNavigation();
       return;
     }
-    box.style.display = "block";
-    box.innerHTML = `<div class="search-item" style="cursor:default;"><span class="text-xs text-muted">Searching real destinations for "${CP.escapeHtml(q)}"…</span></div>`;
-    if (!state.lastGpsCoords && navigator.geolocation) {
-      const freshCoords = await new Promise((resolve) => {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => resolve({
-            latitude: pos.coords.latitude,
-            longitude: pos.coords.longitude,
-            accuracy: pos.coords.accuracy,
-          }),
-          () => resolve(null),
-          { enableHighAccuracy: true, timeout: 4000, maximumAge: 15000 }
-        );
-      });
-      if (freshCoords) {
-        state.lastGpsCoords = freshCoords;
-        renderGpsReadout("", freshCoords.accuracy, null);
-        updateCurrentIndoorSummary();
-      }
-    }
-    const params = new URLSearchParams({ q, limit: "10" });
-    if (state.lastGpsCoords) {
-      params.set("lat", String(state.lastGpsCoords.latitude));
-      params.set("lon", String(state.lastGpsCoords.longitude));
-    }
-    const res = await CP.apiFetch(`/api/geo/destination-search?${params.toString()}`);
-    if (!res.ok) {
-      box.innerHTML = `<div class="search-item" style="cursor:default;"><span class="text-xs text-muted">Could not search right now. Check your internet connection.</span></div>`;
+    const groundFloor = state.floors.find((f) => Number(f.floor_number) === 0) || state.floors[0];
+    const startRoom = state.rooms.find(
+      (r) => groundFloor && r.floor_id === groundFloor.id && ["entrance", "reception"].includes(String(r.room_type || "").toLowerCase())
+    ) || state.rooms[0];
+    const upperRoom = state.rooms.find(
+      (r) => groundFloor && r.floor_id !== groundFloor.id && !["stairs", "lift"].includes(String(r.room_type || "").toLowerCase())
+    );
+    if (!startRoom || !upperRoom) {
+      CP.toast("No multi-floor room pair found in demo building.", "warn");
       return;
     }
-    const results = (res.data && res.data.results) || [];
-    if (!results.length) {
-      const emptyMsg = (res.data && res.data.message) || `No matching places found for "${q}".`;
-      box.innerHTML = `<div class="search-item" style="cursor:default;"><span class="text-xs text-muted">${CP.escapeHtml(emptyMsg)}</span></div>`;
+    els["nav-start"].value = String(startRoom.node_id);
+    els["nav-end"].value = String(upperRoom.node_id);
+    if (els["nav-accessible"]) els["nav-accessible"].checked = true;
+    state.currentNodeId = Number(startRoom.node_id);
+    setSourceBadge("Simulated Demo Position");
+    await calculateRoute();
+    CP.toast(`DEMO multi-floor route via elevator: ${startRoom.name} → ${upperRoom.name} (${upperRoom.floor_label}).`);
+    if (state.activeRoute) {
+      speak(`Demo route ready via lift from ${startRoom.name} to ${upperRoom.name} on ${upperRoom.floor_label}.`, { force: true });
+    }
+  }
+
+  async function demoSimulateWrongTurn() {
+    if (!state.demoModeActive || !state.activeRoute) {
+      CP.toast("Launch Demo Indoor Navigation and calculate a route first.", "warn");
       return;
     }
-    box.innerHTML = results.map((d, idx) => {
-      const dist = d.distance_km !== null && d.distance_km !== undefined ? ` · ${d.distance_km} km` : "";
-      const isReg = Boolean(d.is_registered && d.building_id);
-      return `
-        <button type="button" class="search-item" data-gdest-idx="${idx}">
-          <div>
-            <strong>${CP.escapeHtml(d.name)}</strong>
-            <small>${CP.escapeHtml(d.category || "Place")}${dist}${d.address ? " · " + CP.escapeHtml(d.address) : ""}</small>
-          </div>
-          <span class="badge ${isReg ? "badge-teal" : "badge-navy"}" style="font-size:0.66rem;">
-            ${isReg ? "Indoor Map" : "Navigate"}
-          </span>
-        </button>
-      `;
-    }).join("");
-    box.querySelectorAll("[data-gdest-idx]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const picked = results[Number(btn.dataset.gdestIdx)];
-        box.style.display = "none";
-        if (picked.is_registered && picked.building_id) {
-          els["nav-building"].value = String(picked.building_id);
-          await onBuildingChange();
-          CP.toast(`Opened indoor map for ${picked.name}.`);
-          return;
-        }
-        // Navigate directly from the user's freshly detected GPS location -> selected destination!
-        const destParams = new URLSearchParams({
-          mode: "outdoor",
-          dest_name: picked.name || "",
-          dest_category: picked.category || "",
-          dest_address: picked.address || "",
-          dest_lat: picked.lat !== null && picked.lat !== undefined ? String(picked.lat) : "",
-          dest_lon: picked.lon !== null && picked.lon !== undefined ? String(picked.lon) : "",
-        });
-        if (picked.city) destParams.set("dest_city", picked.city);
-        if (picked.state) destParams.set("dest_state", picked.state);
-        if (picked.country) destParams.set("dest_country", picked.country);
-        if (state.lastGpsCoords) {
-          destParams.set("start_lat", String(state.lastGpsCoords.latitude));
-          destParams.set("start_lon", String(state.lastGpsCoords.longitude));
-          destParams.set("start_name", (els["indoor-gps-readout"] && els["indoor-gps-readout"].textContent.trim()) || "Current GPS Location");
-        }
-        window.location.href = `/navigation?${destParams.toString()}`;
-      });
-    });
+    const routeSet = new Set(state.activeRoute.node_ids || []);
+    const offRouteRoom = state.rooms.find(
+      (r) => r.node_id && !routeSet.has(r.node_id) && r.node_id !== Number(els["nav-end"].value)
+    ) || state.rooms.find((r) => r.node_id && r.node_id !== state.currentNodeId && r.node_id !== Number(els["nav-end"].value));
+    if (!offRouteRoom) {
+      CP.toast("No alternate room available to simulate a wrong turn.", "warn");
+      return;
+    }
+    const fakeLm = {
+      name: `${offRouteRoom.name} (Simulated)`,
+      building_id: Number(els["nav-building"].value),
+      building_name: state.buildings.find((b) => b.id === Number(els["nav-building"].value))?.name || "Demo Building",
+      floor_id: offRouteRoom.floor_id,
+      floor_label: offRouteRoom.floor_label,
+      node_id: offRouteRoom.node_id,
+    };
+    await applyConfirmedLandmark(fakeLm, "Camera Landmark Identified", { skipPersist: true });
+    setSourceBadge("Simulated Demo Position");
+    if (els["position-confidence-pill"]) {
+      els["position-confidence-pill"].className = "badge badge-amber";
+      els["position-confidence-pill"].textContent = "DEMO DATA · Wrong-Turn Test";
+    }
+  }
+
+  async function exitDemoIndoorNavigation() {
+    state.demoModeActive = false;
+    clearIndoorSelection();
+    if (els["demo-mode-banner"]) els["demo-mode-banner"].style.display = "none";
+    if (els["btn-launch-demo-indoor"]) {
+      els["btn-launch-demo-indoor"].textContent = "▶ Try Demo Indoor Navigation";
+      els["btn-launch-demo-indoor"].className = "btn btn-primary";
+    }
+    cancelSpeech();
+    await loadBuildings();
+    CP.toast("Exited Demo Mode — back to Real Indoor Navigation.");
   }
 
   /* ---------------- Cognitive Accessibility: Favourites, Voice Search & Calm Help/SOS ---------------- */
@@ -1071,9 +1106,6 @@
           state.destSearchQuery = spoken.trim();
           renderDestinationPicker();
           if (note) note.textContent = `Heard: "${spoken.trim()}"`;
-          if (!els["nav-building"].value || !state.rooms.length) {
-            searchRealWorldDestination(spoken.trim());
-          }
         }
       };
       rec.onerror = () => {
@@ -1332,79 +1364,13 @@
   }
 
   function focusQrScanner() {
-    if (els["indoor-qr-details"]) els["indoor-qr-details"].open = true;
-    const camPanel = els["indoor-qr-details"] || document.getElementById("camera-panel");
+    if (els["btn-start-opt-qr"]) els["btn-start-opt-qr"].classList.add("active");
+    if (els["btn-start-opt-detect"]) els["btn-start-opt-detect"].classList.remove("active");
+    const camPanel = document.getElementById("camera-panel");
     if (camPanel) camPanel.scrollIntoView({ behavior: "smooth", block: "center" });
     if (!state.cameraStream) {
       startCamera(null);
     }
-  }
-
-  function focusManualStart() {
-    if (els["indoor-manual-fallback"]) els["indoor-manual-fallback"].open = true;
-    const target = els["indoor-manual-fallback"] || els["nav-building"];
-    if (target) target.scrollIntoView({ behavior: "smooth", block: "center" });
-    if (els["nav-building"] && !els["nav-building"].value) els["nav-building"].focus();
-    else if (els["nav-start"]) els["nav-start"].focus();
-  }
-
-  function renderGpsReadout(placeLabel, accuracyM, matchedBuilding) {
-    const el = els["indoor-gps-readout"];
-    if (!el) return;
-    const parts = [];
-    if (placeLabel) parts.push(`GPS Area: ${placeLabel}`);
-    if (accuracyM !== null && accuracyM !== undefined && Number.isFinite(Number(accuracyM))) {
-      parts.push(`±${Math.round(Number(accuracyM))} m`);
-    }
-    if (matchedBuilding && matchedBuilding.name) {
-      parts.push(`Building matched: ${matchedBuilding.name}`);
-    }
-    if (parts.length) {
-      el.textContent = parts.join(" · ");
-      el.style.display = "block";
-    } else {
-      el.style.display = "none";
-      el.textContent = "";
-    }
-  }
-
-  async function useGroundFloorEntranceAsStart() {
-    if (!state.rooms.length) {
-      CP.toast("No building floor plan loaded yet.", "warn");
-      return;
-    }
-    const groundFloor = state.floors.find((f) => Number(f.floor_number) === 0) || state.floors[0];
-    const entrance =
-      state.rooms.find(
-        (r) => groundFloor && r.floor_id === groundFloor.id && ["entrance", "reception"].includes(String(r.room_type || "").toLowerCase())
-      ) ||
-      state.rooms.find((r) => groundFloor && r.floor_id === groundFloor.id) ||
-      state.rooms[0];
-    if (!entrance || !entrance.node_id) {
-      CP.toast("No ground-floor entrance node found for this building.", "warn");
-      return;
-    }
-    els["nav-start"].value = String(entrance.node_id);
-    state.currentNodeId = Number(entrance.node_id);
-    state.pdrAnchor = {
-      floor_id: entrance.floor_id,
-      node_id: Number(entrance.node_id),
-      x: Number(entrance.svg_x || 0),
-      y: Number(entrance.svg_y || 0),
-      confidence: 0.55,
-      steps: 0,
-    };
-    setSourceBadge("GPS Building Entrance Estimate");
-    setPositionConfidence("approximate", 0.55);
-    await loadFloorMap(entrance.floor_id);
-    if (map && map.focusOnNode) map.focusOnNode(entrance.node_id, 1.25);
-    renderDestinationPicker();
-    updateCurrentIndoorSummary(`${entrance.name} · ${entrance.floor_label} (Entrance Estimate)`);
-    updateFlowStrip();
-    if (els["nav-end"].value && els["nav-end"].value !== String(entrance.node_id)) {
-      await calculateRoute();
-    }
-    CP.toast(`Starting from ${entrance.name} (GPS Building Entrance Estimate). Scan a QR code if you are on another floor.`);
   }
 
   async function tryWebBluetoothScan() {
@@ -1486,22 +1452,6 @@
   let liveTrackTimer = null;
   let liveTrackActive = false;
   let liveGpsWatchId = null;
-  let pdrHeadingDeg = 0;
-  let pdrLastStepAt = 0;
-  let pdrMotionHandler = null;
-  let pdrOrientHandler = null;
-
-  function recordPdrAnchor(floorId, x, y, confidence, nodeId = null) {
-    if (!floorId || !Number.isFinite(Number(x)) || !Number.isFinite(Number(y))) return;
-    state.pdrAnchor = {
-      floor_id: Number(floorId),
-      node_id: nodeId !== null ? Number(nodeId) : null,
-      x: Number(x),
-      y: Number(y),
-      confidence: Number(confidence || 0.7),
-      steps: 0,
-    };
-  }
 
   async function pushIndoorPositionUpdate(signals) {
     const bid = Number(els["nav-building"] && els["nav-building"].value || 0);
@@ -1513,73 +1463,10 @@
       ble_beacons: signals.ble_beacons || [],
       wifi_aps: signals.wifi_aps || [],
       wifi_rtt: signals.wifi_rtt || [],
-      include_demo: false,
     };
-    if (signals.visual_image_data) body.visual_image_data = signals.visual_image_data;
-    if (signals.pdr_motion) body.pdr_motion = signals.pdr_motion;
     const res = await CP.apiFetch("/api/locations/indoor-position/update", { method: "POST", body });
     if (res.ok && res.data) {
       await applyLiveIndoorFix(res.data, { isUpdate: true });
-      if (res.data.indoor_identified && res.data.source_label !== "Motion Estimate (Anchored)") {
-        recordPdrAnchor(res.data.floor_id, res.data.estimated_x, res.data.estimated_y, res.data.confidence_score, res.data.node_id);
-      }
-    }
-  }
-
-  async function startPdrMotionListeners() {
-    if (typeof window === "undefined") return;
-    if (typeof DeviceMotionEvent !== "undefined" && typeof DeviceMotionEvent.requestPermission === "function") {
-      try {
-        const perm = await DeviceMotionEvent.requestPermission();
-        if (perm !== "granted") return;
-      } catch (_) {
-        return;
-      }
-    }
-    pdrOrientHandler = (ev) => {
-      if (typeof ev.webkitCompassHeading === "number") {
-        pdrHeadingDeg = ev.webkitCompassHeading;
-      } else if (typeof ev.alpha === "number") {
-        pdrHeadingDeg = (360 - ev.alpha) % 360;
-      }
-    };
-    pdrMotionHandler = (ev) => {
-      if (!liveTrackActive || document.hidden || !state.pdrAnchor) return;
-      const acc = ev.accelerationIncludingGravity;
-      if (!acc || acc.x === null || acc.y === null || acc.z === null) return;
-      const mag = Math.hypot(acc.x, acc.y, acc.z);
-      const now = Date.now();
-      // Simple conservative step peak detection with 380 ms refractory period
-      if (mag > 12.2 && now - pdrLastStepAt > 380) {
-        pdrLastStepAt = now;
-        state.pdrAnchor.steps = (state.pdrAnchor.steps || 0) + 1;
-        if (state.pdrAnchor.steps % 5 === 0) {
-          pushIndoorPositionUpdate({
-            pdr_motion: {
-              anchor_floor_id: state.pdrAnchor.floor_id,
-              anchor_x: state.pdrAnchor.x,
-              anchor_y: state.pdrAnchor.y,
-              anchor_confidence: state.pdrAnchor.confidence,
-              steps: state.pdrAnchor.steps,
-              heading_deg: pdrHeadingDeg,
-              stride_m: 0.68,
-            },
-          });
-        }
-      }
-    };
-    window.addEventListener("deviceorientation", pdrOrientHandler);
-    window.addEventListener("devicemotion", pdrMotionHandler);
-  }
-
-  function stopPdrMotionListeners() {
-    if (pdrOrientHandler) {
-      window.removeEventListener("deviceorientation", pdrOrientHandler);
-      pdrOrientHandler = null;
-    }
-    if (pdrMotionHandler) {
-      window.removeEventListener("devicemotion", pdrMotionHandler);
-      pdrMotionHandler = null;
     }
   }
 
@@ -1595,21 +1482,12 @@
     // 1. Listen for real-time RTLS / companion-app / gateway positioning events
     window.addEventListener("cp:indoor-position", handleExternalPositionEvent);
 
-    // 2. Listen for anchored DeviceMotion / DeviceOrientation PDR updates after any verified anchor
-    startPdrMotionListeners();
-
-    // 3. Continuously watch GPS proximity to detect entering a registered building & load its floor plans
+    // 2. Continuously watch GPS proximity to detect entering a registered building & load its floor plans
     if (navigator.geolocation) {
       try {
         liveGpsWatchId = navigator.geolocation.watchPosition(
           async (pos) => {
             if (!liveTrackActive || document.hidden) return;
-            state.lastGpsCoords = {
-              latitude: pos.coords.latitude,
-              longitude: pos.coords.longitude,
-              accuracy: pos.coords.accuracy,
-            };
-            renderGpsReadout("", pos.coords.accuracy, null);
             const currentBid = Number(els["nav-building"] && els["nav-building"].value || 0) || null;
             if (!currentBid) {
               const res = await CP.apiFetch("/api/locations/indoor-detect", {
@@ -1618,14 +1496,12 @@
                   latitude: pos.coords.latitude,
                   longitude: pos.coords.longitude,
                   accuracy: pos.coords.accuracy,
-                  include_demo: Boolean(state.demoModeActive),
                 },
               });
               if (res.ok && res.data && res.data.matched_building && res.data.matched_building.building_id) {
                 const mb = res.data.matched_building;
                 els["nav-building"].value = String(mb.building_id);
                 await onBuildingChange();
-                renderGpsReadout(res.data.place_label || "", pos.coords.accuracy, mb);
                 updateCurrentIndoorSummary(`Inside ${mb.name} — floor plan loaded`);
                 CP.toast(`Detected building: ${mb.name}. Floor plan loaded.`);
               }
@@ -1637,7 +1513,7 @@
       } catch (_) {}
     }
 
-    // 4. Poll Web Bluetooth passive BLE advertisements gently when supported
+    // 3. Poll Web Bluetooth passive BLE advertisements gently when supported
     liveTrackTimer = setInterval(async () => {
       if (!liveTrackActive || document.hidden) return;
       const ble = await tryWebBluetoothScan();
@@ -1648,15 +1524,14 @@
     const hasBuilding = Boolean(els["nav-building"] && els["nav-building"].value);
     CP.toast(
       hasBuilding
-        ? "Live tracking active — watching GPS, BLE beacons, and anchored step motion."
-        : "Live tracking active — watching GPS to detect your building automatically."
+        ? "Live tracking active — listening for BLE beacons & positioning bridge events."
+        : "Live tracking active — watching GPS for nearby registered buildings and BLE beacons."
     );
   }
 
   function stopContinuousIndoorTracking() {
     liveTrackActive = false;
     window.removeEventListener("cp:indoor-position", handleExternalPositionEvent);
-    stopPdrMotionListeners();
     if (liveGpsWatchId !== null && navigator.geolocation) {
       try { navigator.geolocation.clearWatch(liveGpsWatchId); } catch (_) {}
       liveGpsWatchId = null;
@@ -1678,19 +1553,245 @@
     pushIndoorPositionUpdate(ev.detail);
   }
 
+  let discoveryMap = null;
+  let discoveryMapPromise = null;
+
+  async function ensureDiscoveryMap() {
+    const el = els["indoor-discovery-map"];
+    if (!el || !window.CP_MAP) return null;
+    if (discoveryMap) {
+      discoveryMap.invalidateSize();
+      return discoveryMap;
+    }
+    if (!discoveryMapPromise) {
+      discoveryMapPromise = window.CP_MAP.create("indoor-discovery-map", {
+        center: [20.5937, 78.9629],
+        zoom: 5,
+      });
+    }
+    discoveryMap = await discoveryMapPromise;
+    if (discoveryMap) discoveryMap.invalidateSize();
+    return discoveryMap;
+  }
+
+  async function discoverNearbyExternalBuildings(opts = {}) {
+    const q = (els["indoor-ext-search"]?.value || "").trim();
+    const cat = els["indoor-ext-cat"]?.value || "All";
+    const statusEl = els["indoor-ext-status"];
+    const countEl = els["indoor-ext-count"];
+    const listEl = els["indoor-ext-list"];
+    const btn = els["btn-indoor-find-nearby"];
+    if (!statusEl || !listEl) return;
+
+    if (btn) { btn.disabled = true; btn.textContent = "Searching…"; }
+    statusEl.style.display = "block";
+    statusEl.textContent = q
+      ? `Searching real buildings matching "${q}"…`
+      : "Finding real nearby buildings around your GPS location…";
+    listEl.innerHTML = "";
+
+    let coords = opts.coords || state.lastGpsCoords || null;
+    if (!coords && navigator.geolocation) {
+      coords = await new Promise((resolve) => {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude, accuracy: pos.coords.accuracy }),
+          () => resolve(null),
+          { enableHighAccuracy: true, timeout: 8000, maximumAge: 15000 }
+        );
+      });
+      if (coords) state.lastGpsCoords = coords;
+    }
+
+    let res;
+    if (q) {
+      const p = new URLSearchParams({ q, limit: "15" });
+      if (coords) { p.set("lat", String(coords.latitude)); p.set("lon", String(coords.longitude)); }
+      res = await CP.apiFetch(`/api/geo/destination-search?${p.toString()}`);
+    } else if (coords) {
+      const p = new URLSearchParams({
+        lat: String(coords.latitude),
+        lon: String(coords.longitude),
+        category: cat,
+        radius_m: "5000",
+        limit: "20",
+      });
+      res = await CP.apiFetch(`/api/geo/nearby?${p.toString()}`);
+    } else {
+      if (btn) { btn.disabled = false; btn.textContent = "Find Nearby Buildings"; }
+      statusEl.textContent = "Allow browser location access or search any building name/area above.";
+      if (countEl) { countEl.className = "badge badge-grey"; countEl.textContent = "GPS needed"; }
+      return;
+    }
+
+    if (btn) { btn.disabled = false; btn.textContent = "Find Nearby Buildings"; }
+    if (!res.ok) {
+      statusEl.textContent = (res.data && res.data.error) || "Could not search nearby buildings right now.";
+      if (countEl) { countEl.className = "badge badge-danger"; countEl.textContent = "Error"; }
+      return;
+    }
+
+    const items = q
+      ? (res.data.results || [])
+      : ([...(res.data.registered_buildings || []), ...(res.data.nearby_places || [])]);
+    if (countEl) {
+      countEl.className = `badge ${items.length ? "badge-teal" : "badge-grey"}`;
+      countEl.textContent = `${items.length} real building${items.length === 1 ? "" : "s"}`;
+    }
+    if (!items.length) {
+      statusEl.textContent = (res.data && res.data.message) || "No real buildings found in this area. Try another category or search term.";
+      return;
+    }
+    statusEl.textContent = `Showing ${items.length} real building(s) — buildings with indoor maps and outdoor-only buildings are clearly separated.`;
+    const isAdmin = Boolean(init.is_admin);
+
+    // Plot real GPS marker + discovered nearby buildings on interactive discovery map!
+    const dmap = await ensureDiscoveryMap();
+    if (dmap) {
+      dmap.clearPrefix("ind:");
+      const bounds = [];
+      if (coords) {
+        bounds.push([coords.latitude, coords.longitude]);
+        dmap.setMarker("ind:me", {
+          lat: coords.latitude,
+          lon: coords.longitude,
+          radius: 9,
+          color: "#D52B75",
+          strokeColor: "#FFFFFF",
+          strokeWeight: 3,
+          fillOpacity: 1,
+          title: "Your Current GPS Location",
+          popupHtml: "<strong>Your Location</strong><br/>Live browser GPS",
+        });
+      }
+      items.forEach((it, idx) => {
+        if (it.lat === null || it.lat === undefined || it.lon === null || it.lon === undefined) return;
+        const isReg = Boolean(it.is_registered && it.building_id);
+        bounds.push([it.lat, it.lon]);
+        dmap.setMarker(`ind:${idx}`, {
+          lat: it.lat,
+          lon: it.lon,
+          radius: 7.5,
+          color: isReg ? "#1F756D" : "#A72BAE",
+          strokeColor: "#FFFFFF",
+          strokeWeight: 2,
+          fillOpacity: 0.95,
+          title: it.name,
+          popupHtml: `<strong>${CP.escapeHtml(it.name)}</strong><br/><span>${CP.escapeHtml(it.category || "Building")}</span><br/><small>${isReg ? "Indoor map available" : "No indoor map yet — outdoor directions available"}</small>`,
+        });
+      });
+      if (bounds.length >= 2) dmap.fitBounds(bounds, 35);
+      else if (bounds.length === 1) dmap.setView(bounds[0], 15);
+    }
+
+    listEl.innerHTML = items.map((it, idx) => {
+      const isReg = Boolean(it.is_registered && it.building_id);
+      const distTxt = it.distance_m !== null && it.distance_m !== undefined
+        ? (it.distance_m >= 1000 ? `${(it.distance_m / 1000).toFixed(2)} km` : `${Math.round(it.distance_m)} m`)
+        : (it.distance_km !== null && it.distance_km !== undefined ? `${it.distance_km} km` : "");
+      const ob = new URLSearchParams({
+        name: it.name || "",
+        address: it.address || "",
+        district: it.district || "",
+        city: it.city || "",
+        state: it.state || "",
+        country: it.country || "",
+        category: it.category || "",
+        lat: it.lat !== null && it.lat !== undefined ? String(it.lat) : "",
+        lon: it.lon !== null && it.lon !== undefined ? String(it.lon) : "",
+        external_id: it.id || it.external_id || "",
+        source: it.source || "",
+      });
+      const outParams = new URLSearchParams({
+        mode: "outdoor",
+        dest_name: it.name || "",
+        dest_lat: it.lat !== null && it.lat !== undefined ? String(it.lat) : "",
+        dest_lon: it.lon !== null && it.lon !== undefined ? String(it.lon) : "",
+        dest_category: it.category || "",
+        dest_address: it.address || "",
+      });
+      const actionBtn = isReg
+        ? `<button type="button" class="btn btn-primary btn-sm" data-ext-open-reg="${it.building_id}">Open Indoor Map</button>`
+        : (isAdmin
+          ? `<button type="button" class="btn btn-primary btn-sm" data-ext-import="${idx}">Import Building</button>`
+          : `<a class="btn btn-outline btn-sm" href="/onboard?${ob.toString()}">Request Indoor Setup</a>`);
+      const outBtn = (it.lat !== null && it.lat !== undefined && it.lon !== null && it.lon !== undefined)
+        ? `<a class="btn btn-outline btn-sm" href="/navigation?${outParams.toString()}">Outdoor Route →</a>`
+        : "";
+      return `
+        <article class="feature-card" style="padding:13px;display:flex;flex-direction:column;justify-content:space-between;gap:8px;">
+          <div>
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-1">
+              <span class="badge ${isReg ? "badge-teal" : "badge-amber"}" style="font-size:0.62rem;padding:2px 6px;">${isReg ? "Indoor Map Ready" : "No Indoor Map Yet"}</span>
+              ${distTxt ? `<span class="badge badge-grey" style="font-size:0.62rem;padding:2px 6px;">${CP.escapeHtml(distTxt)}</span>` : ""}
+            </div>
+            <strong style="font-size:0.9rem;color:var(--text-primary);display:block;">${CP.escapeHtml(it.name)}</strong>
+            <div class="text-xs text-muted">${CP.escapeHtml(it.category || "Building")}${it.address ? " · " + CP.escapeHtml(it.address) : ""}</div>
+          </div>
+          <div class="flex flex-wrap gap-2">${actionBtn}${outBtn}</div>
+        </article>
+      `;
+    }).join("");
+
+    listEl.querySelectorAll("[data-ext-open-reg]").forEach((obBtn) => {
+      obBtn.addEventListener("click", async () => {
+        els["nav-building"].value = obBtn.dataset.extOpenReg;
+        if (els["indoor-nearby-card"]) els["indoor-nearby-card"].open = false;
+        await onBuildingChange();
+        if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].scrollIntoView({ behavior: "smooth", block: "start" });
+      });
+    });
+    listEl.querySelectorAll("[data-ext-import]").forEach((impBtn) => {
+      impBtn.addEventListener("click", async () => {
+        const picked = items[Number(impBtn.dataset.extImport)];
+        impBtn.disabled = true;
+        impBtn.textContent = "Importing…";
+        const ir = await CP.apiFetch("/api/admin/buildings/import", {
+          method: "POST",
+          body: {
+            external_id: picked.id || picked.external_id || "",
+            name: picked.name,
+            category: picked.category,
+            address: picked.address,
+            city: picked.city || "",
+            district: picked.district || "",
+            state: picked.state || "",
+            country: picked.country || "India",
+            lat: picked.lat,
+            lon: picked.lon,
+            source: picked.source || "External Map",
+          },
+        });
+        if (ir.ok) {
+          CP.toast(`Imported '${picked.name}'! Open Admin Studio for one-time floor plan setup.`);
+          await loadBuildings();
+          els["nav-building"].value = String(ir.data.id);
+          await onBuildingChange();
+          impBtn.textContent = "Imported · Open Admin";
+          impBtn.onclick = () => { window.location.href = "/admin"; };
+          impBtn.disabled = false;
+        } else {
+          CP.toast(ir.data.error || "Import failed.", "error");
+          impBtn.disabled = false;
+          impBtn.textContent = "Import Building";
+        }
+      });
+    });
+  }
+
   async function checkIndoorPositioningAvailability(opts = {}) {
     const silent = Boolean(opts.silent);
+    if (!silent) {
+      if (els["btn-start-opt-detect"]) els["btn-start-opt-detect"].classList.add("active");
+      if (els["btn-start-opt-qr"]) els["btn-start-opt-qr"].classList.remove("active");
+    }
     const statusBox = els["indoor-detect-status"];
     if (!silent && statusBox) {
       statusBox.className = "alert alert-info text-xs mt-3";
       statusBox.style.display = "flex";
-      statusBox.textContent = "Detecting your current location using GPS and indoor signals…";
-    }
-    if (els["indoor-loc-headline"] && !silent) {
-      els["indoor-loc-headline"].textContent = "Detecting your current GPS location…";
+      statusBox.textContent = "Detecting building, floor, and indoor positioning signals (BLE / Wi-Fi)…";
     }
 
-    // Step 1: Real browser GPS to identify your area & enclosing registered building
+    // Step 1: Attempt GPS strictly to identify an enclosing registered building
     let coords = null;
     if (navigator.geolocation) {
       coords = await new Promise((resolve) => {
@@ -1701,29 +1802,27 @@
             accuracy: pos.coords.accuracy,
           }),
           () => resolve(null),
-          { enableHighAccuracy: true, timeout: silent ? 7000 : 10000, maximumAge: 10000 }
+          { enableHighAccuracy: true, timeout: silent ? 5000 : 8000, maximumAge: 10000 }
         );
       });
-      if (coords) {
-        state.lastGpsCoords = coords;
-        renderGpsReadout("", coords.accuracy, null);
-      }
+      if (coords) state.lastGpsCoords = coords;
     }
 
-    if (state.demoModeActive && silent) return;
-
-    // Step 2: Check BLE (only on explicit user click) + active camera frame (visual anchor)
+    // Don't leave #indoor-detect-status stuck forever if GPS prompt hangs
+    if (!silent && !coords && statusBox) {
+      statusBox.className = "alert alert-warn text-xs mt-3";
+      statusBox.style.display = "flex";
+    }
+    if (state.demoModeActive) return;
+    // Step 2: Only trigger interactive BLE scan when user clicked Auto-Detect directly
     const bleSightings = (!silent) ? await tryWebBluetoothScan() : [];
-    const visualDataUrl = state.cameraStream ? grabScaledFrameDataUrl(640, 0.78) : null;
 
     const currentBid = Number(els["nav-building"] && els["nav-building"].value || 0) || null;
     const payload = {
       building_id: currentBid,
       ...(coords || {}),
       ble_beacons: bleSightings,
-      include_demo: false,
     };
-    if (visualDataUrl) payload.visual_image_data = visualDataUrl;
 
     const res = await CP.apiFetch("/api/locations/indoor-detect", { method: "POST", body: payload });
     if (!res.ok) {
@@ -1731,74 +1830,60 @@
       if (!silent && statusBox) {
         statusBox.className = "alert alert-warn text-xs mt-3";
         statusBox.style.display = "flex";
-        statusBox.textContent = "Could not check current location right now. You can scan a QR code or select manually.";
+        statusBox.textContent = "Could not check indoor positioning right now. Install/configure BLE beacons or use manual/QR fallback.";
       }
       return;
     }
 
     const d = res.data || {};
-    renderGpsReadout(d.place_label || "", d.gps_accuracy_m, d.matched_building);
-
     if (d.indoor_identified && d.node_id && d.building_id) {
       await applyLiveIndoorFix(d, { isUpdate: false });
-      recordPdrAnchor(d.floor_id, d.estimated_x, d.estimated_y, d.confidence_score, d.node_id);
       if (statusBox) {
         statusBox.className = "alert alert-info text-xs mt-3";
         statusBox.style.display = "flex";
         statusBox.textContent = d.message;
       }
-      if (!silent) CP.toast(d.message);
+      CP.toast(d.message);
       return;
     }
 
     setPositionConfidence(d.position_confidence || "unavailable", d.confidence_score || null);
 
-    // Auto-select the BUILDING only if GPS confirms user is inside its radius
+    // Auto-select the BUILDING only if GPS confirms user is inside its campus radius (loads floor plans immediately!)
     if (!currentBid && d.matched_building && d.matched_building.building_id) {
       const mb = d.matched_building;
       els["nav-building"].value = String(mb.building_id);
       await onBuildingChange();
-      updateCurrentIndoorSummary(`Inside ${mb.name} (GPS ±${Math.round(d.gps_accuracy_m || 0)} m)`);
+      updateCurrentIndoorSummary(`Inside ${mb.name} — floor plan loaded (exact room unavailable)`);
     } else if (d.failure_reason === "no_buildings_registered" || d.failure_reason === "outside_building_radius") {
+      // Honest indoor state — NEVER auto-hijack Indoor mode with an outdoor GPS map!
       updateCurrentIndoorSummary(
-        d.place_label
-          ? `GPS found: ${d.place_label}`
-          : (coords ? `GPS detected (±${Math.round(coords.accuracy)} m)` : "No published indoor map here")
+        d.failure_reason === "no_buildings_registered"
+          ? "No published indoor map yet — scan a QR code or try Demo Mode"
+          : (d.place_label ? `Outside registered indoor buildings (${d.place_label})` : "Outside registered indoor buildings")
       );
+      if (els["indoor-empty-map-callout"] && !currentBid) els["indoor-empty-map-callout"].style.display = "block";
       if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].style.display = "block";
     } else if (d.failure_reason === "gps_unavailable") {
-      updateCurrentIndoorSummary("Allow location access to detect your current location");
+      updateCurrentIndoorSummary("Indoor location unknown — scan a QR code or select a room");
     }
 
-    if (els["start-verified-badge"] && !d.indoor_identified) {
-      if (d.matched_building) {
-        els["start-verified-badge"].className = "badge badge-amber";
-        els["start-verified-badge"].textContent = "Building Matched (GPS)";
-      } else if (d.place_label || coords) {
-        els["start-verified-badge"].className = "badge badge-teal";
-        els["start-verified-badge"].textContent = "GPS Detected";
-      } else {
-        els["start-verified-badge"].className = "badge badge-grey";
-        els["start-verified-badge"].textContent = "Location Needed";
-      }
-    }
-
-    if (statusBox && (!silent || coords || d.matched_building || d.failure_reason === "gps_unavailable")) {
-      const hasLoadedBldg = Boolean(els["nav-building"] && els["nav-building"].value && state.rooms.length);
+    if (statusBox) {
       const isNoBuildings = d.failure_reason === "no_buildings_registered";
       const isGpsOff = d.failure_reason === "gps_unavailable";
-      const title = d.matched_building
-        ? `Inside ${d.matched_building.name} — Confirm Floor/Room`
+      const title = isNoBuildings
+        ? "No Live Indoor Map Published"
         : (isGpsOff
-          ? "Turn On Location Permission"
-          : (isNoBuildings
-            ? (d.place_label ? `Current location: ${d.place_label}` : "Current GPS Location Detected")
-            : "Current GPS Location Detected"));
-      const explain = d.matched_building
-        ? "GPS matched your building, but cannot detect your exact indoor floor or room. Choose Ground Floor Entrance, Scan QR, or Enter Manually."
-        : (isNoBuildings
-          ? "Your current location is ready. Search any destination below to get directions."
-          : (d.message || ""));
+          ? "Location Permission Needed for Auto-Detect"
+          : (d.failure_reason === "outside_building_radius"
+            ? "No Registered Indoor Building Here"
+            : "Building Found — Indoor Positioning Unavailable"));
+      const areaMeta = d.place_label
+        ? `<div class="text-xs" style="margin-top:3px;opacity:0.9;">Detected area: <strong>${CP.escapeHtml(d.place_label)}</strong>${d.gps_accuracy_m !== null ? ` (±${Math.round(d.gps_accuracy_m)} m)` : ""}</div>`
+        : "";
+      const friendlyMsg = isNoBuildings
+        ? "Scan a building QR code, or tap Try Demo Indoor Navigation to explore a sample multi-floor building."
+        : (d.message || "");
       const nearbyHtml = (!d.matched_building && Array.isArray(d.nearby_buildings) && d.nearby_buildings.length)
         ? `<div class="flex flex-wrap gap-2 mt-2">` +
           d.nearby_buildings.slice(0, 3).map((nb) => {
@@ -1807,16 +1892,17 @@
           }).join("") +
           `</div>`
         : "";
-      statusBox.className = "alert alert-info text-xs mt-3";
+      statusBox.className = "alert alert-warn text-xs mt-3";
       statusBox.style.display = "flex";
       statusBox.innerHTML =
         `<div><strong>${CP.escapeHtml(title)}</strong></div>` +
-        `<div style="margin-top:4px;">${CP.escapeHtml(explain)}</div>` +
+        areaMeta +
+        `<div style="margin-top:4px;">${CP.escapeHtml(friendlyMsg)}</div>` +
         nearbyHtml +
         `<div class="flex flex-wrap gap-2 mt-2">` +
-        (hasLoadedBldg ? `<button type="button" class="btn btn-primary btn-sm" id="fallback-use-entrance-btn">Use Ground Floor Entrance (GPS Estimate)</button>` : "") +
-        `<button type="button" class="btn btn-outline btn-sm" id="fallback-scan-qr-btn">Scan QR</button>` +
-        `<button type="button" class="btn btn-outline btn-sm" id="fallback-manual-start-btn">Enter Manually</button>` +
+        `<button type="button" class="btn btn-primary btn-sm" id="fallback-scan-qr-btn">Scan QR Code</button>` +
+        `<button type="button" class="btn btn-outline btn-sm" id="fallback-manual-start-btn">Select Room Manually</button>` +
+        (isNoBuildings ? `<button type="button" class="btn btn-amber btn-sm" id="fallback-demo-btn">▶ Try Demo Mode</button>` : "") +
         `</div>`;
       statusBox.querySelectorAll("[data-nearby-load]").forEach((nbBtn) => {
         nbBtn.addEventListener("click", async () => {
@@ -1824,12 +1910,15 @@
           await onBuildingChange();
         });
       });
-      const entBtn = document.getElementById("fallback-use-entrance-btn");
       const scanBtn = document.getElementById("fallback-scan-qr-btn");
       const manBtn = document.getElementById("fallback-manual-start-btn");
-      if (entBtn) entBtn.addEventListener("click", useGroundFloorEntranceAsStart);
+      const demoBtn = document.getElementById("fallback-demo-btn");
       if (scanBtn) scanBtn.addEventListener("click", focusQrScanner);
-      if (manBtn) manBtn.addEventListener("click", focusManualStart);
+      if (manBtn) manBtn.addEventListener("click", () => {
+        if (els["indoor-manual-fallback"]) els["indoor-manual-fallback"].open = true;
+        if (els["nav-start"]) els["nav-start"].focus();
+      });
+      if (demoBtn) demoBtn.addEventListener("click", () => launchDemoIndoorNavigation());
     }
   }
 
@@ -1856,7 +1945,6 @@
     state.rooms = [];
     state.currentFloorId = null;
     state.currentNodeId = null;
-    state.pdrAnchor = null;
     state.activeRoute = null;
     state.primaryRoute = null;
     state.alternatives = [];
@@ -1886,19 +1974,28 @@
     renderDestinationPicker();
     updateCurrentIndoorSummary();
     updateFlowStrip();
+    if (els["indoor-empty-map-callout"]) {
+      els["indoor-empty-map-callout"].style.display = state.buildings.length === 0 ? "block" : "none";
+    }
     if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].style.display = "block";
-    map.clear("No published indoor map yet for this area. Detect your location and search any destination.");
+    map.clear(
+      state.buildings.length === 0
+        ? "No published indoor map yet. Click Try Demo Indoor Navigation above."
+        : "Select a building to view its indoor floor plan."
+    );
   }
 
   async function loadBuildings(opts = {}) {
-    // Always clear ALL old / previous cached locations, destinations, and maps!
-    clearAllStaleNavigationData();
+    // Always clear any stale current-location reading left over from previous sessions
+    // (we ONLY restore the user's selected DESTINATION, never a guessed current location!)
+    CP.clearLastPosition();
 
     // Respect ?mode=outdoor: do NOT fight Outdoor Navigation over GPS permissions on load
     const qp = new URLSearchParams(window.location.search);
     const startingInOutdoor = !opts.forceIndoor && qp.get("mode") === "outdoor";
 
-    // Regular users see published (active) real buildings only. NEVER load demo data!
+    // Regular users see published (active) real buildings only.
+    // Signed-in admins also see their imported draft buildings so they can preview setup immediately.
     const isAdmin = Boolean(init.is_admin);
     const res = await CP.apiFetch(`/api/buildings?include_demo=0${isAdmin ? "&include_draft=1" : ""}`);
     if (!res.ok) {
@@ -1907,16 +2004,16 @@
         els["indoor-detect-status"].className = "alert alert-warn text-xs mt-3";
         els["indoor-detect-status"].style.display = "flex";
         els["indoor-detect-status"].textContent = res.status === 0
-          ? "No internet connection right now."
-          : "Could not load indoor buildings right now.";
+          ? "No internet connection. Previously opened indoor maps remain available in Demo or cached mode."
+          : "Could not load indoor buildings right now. You can try Demo Mode or retry.";
       }
       return;
     }
-    state.buildings = (res.data.buildings || []).filter((b) => !b.is_demo);
+    state.buildings = res.data.buildings || [];
 
     const emptyLabel = state.buildings.length
       ? "Select a building"
-      : "No published indoor buildings available yet";
+      : (isAdmin ? "No live buildings imported yet — try Demo Mode" : "No published indoor map yet — try Demo Mode");
     els["nav-building"].innerHTML =
       `<option value="">${emptyLabel}</option>` +
       state.buildings.map(
@@ -1939,11 +2036,41 @@
       return;
     }
 
-    // Default: completely clean empty state (NO old cached location or destination!), then run fresh GPS detection!
+    // Restore remembered destination (and active demo session) cleanly on page reload!
+    const saved = loadIndoorSelection();
+    if (saved && saved.demo_mode && !startingInOutdoor) {
+      await launchDemoIndoorNavigation({
+        buildingId: saved.building_id,
+        endNodeId: saved.end_node_id,
+        accessible: saved.accessible,
+        silent: true,
+      });
+      return;
+    }
+    if (saved && saved.building_id && state.buildings.some((b) => b.id === Number(saved.building_id))) {
+      if (els["nav-accessible"] && typeof saved.accessible === "boolean") {
+        els["nav-accessible"].checked = saved.accessible;
+      }
+      els["nav-building"].value = String(saved.building_id);
+      await onBuildingChange({ endNodeId: saved.end_node_id || "" });
+      return;
+    }
+
+    // Default: clean empty Indoor state (NO auto outdoor GPS map hijack!)
     els["nav-building"].value = "";
     showEmptyIndoorState();
-    if (!startingInOutdoor) {
-      checkIndoorPositioningAvailability({ silent: true });
+    if (!startingInOutdoor && els["start-verified-badge"]) {
+      els["start-verified-badge"].className = "badge badge-grey";
+      els["start-verified-badge"].textContent = "Scan QR to Start";
+    }
+    if (els["indoor-loc-headline"]) {
+      els["indoor-loc-headline"].textContent = state.buildings.length
+        ? "Scan a QR code or select a building to begin"
+        : "No published indoor map yet — try Demo Mode or scan a QR code";
+    }
+    if (els["indoor-ext-count"] && els["indoor-ext-count"].textContent.trim() === "Checking GPS…") {
+      els["indoor-ext-count"].className = "badge badge-grey";
+      els["indoor-ext-count"].textContent = "Optional";
     }
   }
 
@@ -1999,6 +2126,7 @@
     updateCurrentIndoorSummary();
     updateFlowStrip();
 
+    if (els["indoor-empty-map-callout"]) els["indoor-empty-map-callout"].style.display = "none";
     if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].style.display = "block";
     if (opts.floorId) {
       await loadFloorMap(opts.floorId);
@@ -2006,6 +2134,9 @@
       await loadFloorMap(state.floors[0].id);
     } else {
       // Selected building exists (e.g. freshly imported draft) but has no uploaded floor plan yet!
+      if (els["indoor-empty-map-callout"] && !init.is_admin) {
+        els["indoor-empty-map-callout"].style.display = "block";
+      }
       map.clear(
         init.is_admin
           ? "No floor plans uploaded yet. Open Admin Studio to finish one-time setup."
@@ -2127,12 +2258,7 @@
     const accessibleOnly = els["nav-accessible"].checked;
 
     if (!bid || !sId || !eId) {
-      const typedDest = els["indoor-dest-search"] ? els["indoor-dest-search"].value.trim() : "";
-      if (!bid && typedDest.length >= 2) {
-        await searchRealWorldDestination(typedDest);
-        return;
-      }
-      els["route-error"].textContent = !bid ? "Search and select a destination first." : (!sId ? "Scan a QR code or select your current location." : "Select a destination.");
+      els["route-error"].textContent = !bid ? "Select a building first." : (!sId ? "Scan a QR code or select your current location." : "Select a destination.");
       els["route-error"].style.display = "flex";
       return;
     }
@@ -2955,13 +3081,32 @@
       window.CP_ALERTS.recordActivity();
     }
 
-    // Never load demo buildings into real navigation.
+    // CRITICAL FIX: If the scanned QR belongs to a building not yet loaded in #nav-building
+    // (for example, a registered DEMO QR code scanned before clicking Demo Mode), load that building first!
     if (lm.building_id && !state.buildings.some((b) => b.id === Number(lm.building_id))) {
-      CP.toast("This QR code does not belong to a published live building.", "warn");
-      return;
+      const bRes = await CP.apiFetch("/api/buildings?include_demo=1");
+      if (bRes.ok && Array.isArray(bRes.data.buildings)) {
+        const matchedBldg = bRes.data.buildings.find((b) => b.id === Number(lm.building_id));
+        if (matchedBldg) {
+          state.buildings = [...state.buildings, matchedBldg];
+          const isDemoBldg = Boolean(matchedBldg.is_demo);
+          if (isDemoBldg) {
+            state.demoModeActive = true;
+            if (els["demo-mode-banner"]) els["demo-mode-banner"].style.display = "flex";
+            if (els["btn-launch-demo-indoor"]) {
+              els["btn-launch-demo-indoor"].textContent = "Demo Active";
+              els["btn-launch-demo-indoor"].className = "btn btn-amber";
+            }
+          }
+          els["nav-building"].innerHTML =
+            `<option value="">Select a building</option>` +
+            state.buildings.map((b) => `<option value="${b.id}">${CP.escapeHtml(b.name)}${b.is_demo ? " [DEMO]" : ""}</option>`).join("");
+        }
+      }
     }
 
-    setSourceBadge(source);
+    const effectiveSource = state.demoModeActive && !skipPersist ? "Simulated Demo Position" : source;
+    setSourceBadge(effectiveSource);
     state.currentNodeId = lm.node_id;
     // Save fresh QR/landmark verification (4h TTL) ONLY for real non-demo scans
     if (!skipPersist && !state.demoModeActive && source === "Camera Landmark Identified" && lm.node_id && lm.building_id) {
@@ -2977,9 +3122,6 @@
       });
     }
 
-    if (lm.node_id && lm.floor_id) {
-      recordPdrAnchor(lm.floor_id, lm.svg_x, lm.svg_y, 0.95, lm.node_id);
-    }
     if (lm.building_id && lm.building_id !== currentBuildingId) {
       els["nav-building"].value = String(lm.building_id);
       await onBuildingChange({ startNodeId: lm.node_id, floorId: lm.floor_id, endNodeId: savedEnd });
@@ -3120,8 +3262,7 @@
       if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) return;
       if (!state.activeRoute) return;
       if (e.key === "r" || e.key === "R") {
-        const curStep = state.activeRoute.steps[state.stepIndex];
-        speak(curStep.simple_instruction || curStep.instruction, { force: true });
+        speak(state.activeRoute.steps[state.stepIndex].instruction, { force: true });
       } else if (e.key === "n" || e.key === "N") {
         goToStep(state.stepIndex + 1, true);
       } else if (e.key === "p" || e.key === "P") {
@@ -3142,6 +3283,31 @@
     setSourceBadge(state.startSource);
     initVoiceEngine();
 
+    if (els["btn-back-to-discovery"]) {
+      els["btn-back-to-discovery"].addEventListener("click", () => {
+        if (els["indoor-nearby-card"]) els["indoor-nearby-card"].style.display = "block";
+        if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].style.display = "none";
+        if (discoveryMap) discoveryMap.invalidateSize();
+      });
+    }
+    if (els["btn-indoor-find-nearby"]) {
+      els["btn-indoor-find-nearby"].addEventListener("click", () => discoverNearbyExternalBuildings());
+    }
+    if (els["indoor-ext-cat"]) {
+      els["indoor-ext-cat"].addEventListener("change", () => {
+        if (state.lastGpsCoords || (els["indoor-ext-search"] && els["indoor-ext-search"].value.trim())) {
+          discoverNearbyExternalBuildings();
+        }
+      });
+    }
+    if (els["indoor-ext-search"]) {
+      els["indoor-ext-search"].addEventListener("keydown", (e) => {
+        if (e.key === "Enter") {
+          e.preventDefault();
+          discoverNearbyExternalBuildings();
+        }
+      });
+    }
     if (els["indoor-building-search"]) {
       els["indoor-building-search"].addEventListener("input", (e) => {
         state.buildingSearchQuery = e.target.value;
@@ -3150,9 +3316,6 @@
     }
     if (els["btn-start-opt-qr"]) {
       els["btn-start-opt-qr"].addEventListener("click", focusQrScanner);
-    }
-    if (els["btn-start-opt-manual"]) {
-      els["btn-start-opt-manual"].addEventListener("click", focusManualStart);
     }
     if (els["btn-start-opt-detect"]) {
       els["btn-start-opt-detect"].addEventListener("click", () => checkIndoorPositioningAvailability({ silent: false }));
@@ -3166,27 +3329,8 @@
     window.addEventListener("pagehide", stopContinuousIndoorTracking);
     if (els["indoor-dest-search"]) {
       els["indoor-dest-search"].addEventListener("input", (e) => {
-        if (els["indoor-voice-search-note"]) {
-          els["indoor-voice-search-note"].style.display = "none";
-          els["indoor-voice-search-note"].textContent = "";
-        }
         state.destSearchQuery = e.target.value;
         renderDestinationPicker();
-        clearTimeout(geoDestTimer);
-        if (!els["nav-building"].value || !state.rooms.length) {
-          geoDestTimer = setTimeout(() => searchRealWorldDestination(e.target.value), 320);
-        } else if (els["indoor-geo-dest-results"]) {
-          els["indoor-geo-dest-results"].style.display = "none";
-        }
-      });
-      els["indoor-dest-search"].addEventListener("keydown", (e) => {
-        if (e.key === "Enter") {
-          e.preventDefault();
-          clearTimeout(geoDestTimer);
-          if (!els["nav-building"].value || !state.rooms.length) {
-            searchRealWorldDestination(e.target.value);
-          }
-        }
       });
     }
     if (els["ctrl-rescan-qr"]) {
@@ -3359,6 +3503,11 @@
 
     window.CP_VOICE_SPEAK = speak;
     window.CP_VOICE_CANCEL = cancelSpeech;
+    if (els["btn-launch-demo-indoor"]) els["btn-launch-demo-indoor"].addEventListener("click", () => launchDemoIndoorNavigation());
+    if (els["btn-empty-try-demo"]) els["btn-empty-try-demo"].addEventListener("click", () => launchDemoIndoorNavigation());
+    if (els["btn-demo-multifloor"]) els["btn-demo-multifloor"].addEventListener("click", demoRunMultiFloorViaLift);
+    if (els["btn-demo-wrong-turn"]) els["btn-demo-wrong-turn"].addEventListener("click", demoSimulateWrongTurn);
+    if (els["btn-exit-demo-indoor"]) els["btn-exit-demo-indoor"].addEventListener("click", exitDemoIndoorNavigation);
 
     if (els["btn-need-help-top"]) els["btn-need-help-top"].addEventListener("click", openHelpModal);
     if (els["ctrl-need-help"]) els["ctrl-need-help"].addEventListener("click", openHelpModal);
@@ -3389,12 +3538,20 @@
       els["btn-voice-dest-search"].addEventListener("click", startVoiceDestinationSearch);
     }
 
-    // Stop indoor tracking cleanly when switching to Outdoor mode
+    // Re-sync Indoor view smoothly when user switches from ?mode=outdoor to Indoor tab
     window.CP_ON_MODE_CHANGE = (mode) => {
-      if (mode !== "indoor") {
+      if (mode === "indoor") {
+        const saved = loadIndoorSelection();
+        if (!state.demoModeActive && !els["nav-building"].value && saved && saved.demo_mode) {
+          launchDemoIndoorNavigation({
+            buildingId: saved.building_id,
+            endNodeId: saved.end_node_id,
+            accessible: saved.accessible,
+            silent: true,
+          });
+        }
+      } else {
         stopContinuousIndoorTracking();
-      } else if (!state.lastGpsCoords && !els["nav-building"].value) {
-        checkIndoorPositioningAvailability({ silent: true });
       }
     };
 

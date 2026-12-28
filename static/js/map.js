@@ -102,14 +102,14 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
 
   function roomColors(roomType) {
     switch (roomType) {
-      case "lift": return { fill: "#EFF6FF", stroke: "#2563EB", text: "#1E3A8A" };
-      case "stairs": return { fill: "#F1F5F9", stroke: "#64748B", text: "#1E293B" };
+      case "lift": return { fill: "#3B1E4F", stroke: "#E28BE8", text: "#F8E8FF" };
+      case "stairs": return { fill: "#2E243C", stroke: "#9B86B0", text: "#E8DCEF" };
       case "entrance":
-      case "exit": return { fill: "#0F766E", stroke: "#0F766E", text: "#FFFFFF" };
-      case "library": return { fill: "#F0FDF4", stroke: "#16A34A", text: "#14532D" };
-      case "restroom": return { fill: "#F8FAFC", stroke: "#64748B", text: "#334155" };
-      case "reception": return { fill: "#FEF3C7", stroke: "#D97706", text: "#78350F" };
-      default: return { fill: "#FFFFFF", stroke: "#CBD5E1", text: "#0F172A" };
+      case "exit": return { fill: "#D52B75", stroke: "#FFFFFF", text: "#FFFFFF" };
+      case "library": return { fill: "#281D45", stroke: "#C84ED0", text: "#F1E6FA" };
+      case "restroom": return { fill: "#22203B", stroke: "#7C6FA6", text: "#E8DCEF" };
+      case "reception": return { fill: "#3D1D3B", stroke: "#E63E88", text: "#FFFFFF" };
+      default: return { fill: "#241936", stroke: "#654477", text: "#FFFFFF" };
     }
   }
 
@@ -122,18 +122,18 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
     svgEl.setAttribute("viewBox", `0 0 ${viewW} ${viewH}`);
 
     const defs = el("defs");
-    // Subtle light architectural grid
+    // Subtle blueprint dot grid
     const pattern = el("pattern", { id: "cp-grid", width: "40", height: "40", patternUnits: "userSpaceOnUse" });
-    pattern.appendChild(el("path", { d: "M 40 0 L 0 0 0 40", fill: "none", stroke: "rgba(15,23,42,0.05)", "stroke-width": "1" }));
+    pattern.appendChild(el("path", { d: "M 40 0 L 0 0 0 40", fill: "none", stroke: "rgba(232,220,239,0.06)", "stroke-width": "1" }));
     defs.appendChild(pattern);
 
     const arrow = el("marker", { id: "cp-arrow", viewBox: "0 0 10 10", refX: "6", refY: "5", markerWidth: "5", markerHeight: "5", orient: "auto-start-reverse" });
-    arrow.appendChild(el("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: "#2563EB" }));
+    arrow.appendChild(el("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: "#D52B75" }));
     defs.appendChild(arrow);
     svgEl.appendChild(defs);
 
     const layer = el("g", { id: "cp-map-layer" });
-    layer.appendChild(el("rect", { x: 0, y: 0, width: viewW, height: viewH, fill: "#F8FAFC" }));
+    layer.appendChild(el("rect", { x: 0, y: 0, width: viewW, height: viewH, fill: "#171022" }));
     layer.appendChild(el("rect", { x: 0, y: 0, width: viewW, height: viewH, fill: "url(#cp-grid)" }));
 
     // Uploaded custom floor plan image if configured
@@ -142,18 +142,18 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
         href: payload.floor.map_image_path,
         x: 0, y: 0, width: viewW, height: viewH,
         preserveAspectRatio: "xMidYMid meet",
-        opacity: 0.96,
+        opacity: 0.92,
       }));
     } else {
       // Architectural outer floor shell
       layer.appendChild(el("rect", {
-        x: 34, y: 34, width: viewW - 68, height: viewH - 68, rx: 16,
-        fill: "#FFFFFF", stroke: "#CBD5E1", "stroke-width": 2.5,
+        x: 34, y: 34, width: viewW - 68, height: viewH - 68, rx: 18,
+        fill: "#1E142D", stroke: "#654477", "stroke-width": 2.5,
       }));
       // Soft corridor band along central spine
       layer.appendChild(el("rect", {
         x: 62, y: 240, width: viewW - 124, height: 150, rx: 10,
-        fill: "#F1F5F9", stroke: "#E2E8F0", "stroke-width": 1.2,
+        fill: "#2A1C3E", stroke: "rgba(232,220,239,0.12)", "stroke-width": 1.2,
       }));
     }
 
@@ -168,8 +168,8 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
 
       let stroke = c.stroke;
       let sw = 1.6;
-      if (isEnd) { stroke = "#DC2626"; sw = 3.5; }
-      else if (isStart) { stroke = "#0F766E"; sw = 3.5; }
+      if (isEnd) { stroke = "#A72BAE"; sw = 3.5; }
+      else if (isStart) { stroke = "#E8DCEF"; sw = 3.5; }
 
       g.appendChild(el("rect", {
         x: r.svg_x, y: r.svg_y, width: r.width, height: r.height, rx: 10,
@@ -196,9 +196,9 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
       }
 
       if (r.room_type === "lift") {
-        g.appendChild(el("text", { x: cx, y: Number(r.svg_y) + 20, "text-anchor": "middle", "font-size": 9.5, "font-weight": 700, fill: "#1D4ED8" }, "♿ ELEVATOR"));
+        g.appendChild(el("text", { x: cx, y: Number(r.svg_y) + 20, "text-anchor": "middle", "font-size": 9.5, "font-weight": 700, fill: "#E28BE8" }, "♿ ELEVATOR"));
       } else if (r.room_type === "stairs") {
-        g.appendChild(el("text", { x: cx, y: Number(r.svg_y) + 20, "text-anchor": "middle", "font-size": 9.5, "font-weight": 700, fill: "#475569" }, "STAIRS"));
+        g.appendChild(el("text", { x: cx, y: Number(r.svg_y) + 20, "text-anchor": "middle", "font-size": 9.5, "font-weight": 700, fill: "#C5B4D4" }, "STAIRS"));
       }
 
       if (onRoomClick) {
@@ -232,7 +232,7 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
       } else {
         layer.appendChild(el("line", {
           x1: e.x1, y1: e.y1, x2: e.x2, y2: e.y2,
-          stroke: showGraphNodes ? "rgba(37,99,235,0.48)" : "rgba(100,116,139,0.28)",
+          stroke: showGraphNodes ? "rgba(232,220,239,0.52)" : "rgba(232,220,239,0.18)",
           "stroke-width": showGraphNodes ? 2.5 : 2,
           "stroke-linecap": "round",
         }));
@@ -244,11 +244,11 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
     floorSegs.forEach((s) => {
       layer.appendChild(el("line", {
         x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2,
-        stroke: "#2563EB", "stroke-width": 12, "stroke-linecap": "round", opacity: 0.22,
+        stroke: "#D52B75", "stroke-width": 12, "stroke-linecap": "round", opacity: 0.28,
       }));
       layer.appendChild(el("line", {
         x1: s.x1, y1: s.y1, x2: s.x2, y2: s.y2,
-        stroke: "#2563EB", "stroke-width": 4.8, "stroke-linecap": "round",
+        stroke: "#FF4D9A", "stroke-width": 4.8, "stroke-linecap": "round",
         class: "route-path-anim",
       }));
       // Draw a crisp midpoint chevron arrow showing travel direction
@@ -262,8 +262,8 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
         layer.appendChild(el("path", {
           d: "M -6 -5 L 5 0 L -6 5 Z",
           fill: "#FFFFFF",
-          stroke: "#1D4ED8",
-          "stroke-width": 1.3,
+          stroke: "#D52B75",
+          "stroke-width": 1.2,
           transform: `translate(${mx}, ${my}) rotate(${angle})`,
         }));
       }
@@ -273,7 +273,7 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
     routeSegments.forEach((s) => {
       if (s.from_floor_id === currentFloorId && s.to_floor_id !== currentFloorId) {
         const badgeText = s.edge_type === "lift" ? "LIFT ↕" : "STAIRS ↕";
-        layer.appendChild(el("rect", { x: s.x1 - 34, y: s.y1 - 34, width: 68, height: 22, rx: 11, fill: "#2563EB" }));
+        layer.appendChild(el("rect", { x: s.x1 - 34, y: s.y1 - 34, width: 68, height: 22, rx: 11, fill: "#D52B75" }));
         layer.appendChild(el("text", { x: s.x1, y: s.y1 - 19, "text-anchor": "middle", "font-size": 10, "font-weight": 800, fill: "#FFFFFF" }, badgeText));
       }
     });
@@ -281,8 +281,8 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
     // 4. Registered Landmarks / QR Markers
     (payload.landmarks || []).forEach((lm) => {
       const g = el("g");
-      g.appendChild(el("circle", { cx: lm.svg_x, cy: lm.svg_y, r: 9.5, fill: "#EFF6FF", stroke: "#2563EB", "stroke-width": 2 }));
-      g.appendChild(el("text", { x: lm.svg_x, y: Number(lm.svg_y) + 3, "text-anchor": "middle", "font-size": 8.5, "font-weight": 800, fill: "#1D4ED8" }, lm.qr_code_value ? "QR" : "L"));
+      g.appendChild(el("circle", { cx: lm.svg_x, cy: lm.svg_y, r: 9.5, fill: "#3A1D4D", stroke: "#D52B75", "stroke-width": 2 }));
+      g.appendChild(el("text", { x: lm.svg_x, y: Number(lm.svg_y) + 3, "text-anchor": "middle", "font-size": 8.5, "font-weight": 800, fill: "#FFFFFF" }, lm.qr_code_value ? "QR" : "L"));
       g.appendChild(el("title", {}, `${lm.name}${lm.qr_code_value ? " · " + lm.qr_code_value : ""}`));
       layer.appendChild(g);
     });
@@ -290,9 +290,9 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
     // 5. Optional Admin Graph Nodes overlay
     if (showGraphNodes) {
       (payload.nodes || []).forEach((n) => {
-        const nodeColor = n.node_type === "lift" ? "#2563EB" : n.node_type === "stairs" ? "#64748B" : "#0F766E";
+        const nodeColor = n.node_type === "lift" ? "#E28BE8" : n.node_type === "stairs" ? "#B9A3C7" : "#D52B75";
         layer.appendChild(el("circle", { cx: n.svg_x, cy: n.svg_y, r: 6, fill: nodeColor, stroke: "#fff", "stroke-width": 1.6 }));
-        layer.appendChild(el("text", { x: n.svg_x, y: Number(n.svg_y) - 10, "text-anchor": "middle", "font-size": 9, "font-weight": 700, fill: "#0F172A" }, `#${n.id} ${n.label}`));
+        layer.appendChild(el("text", { x: n.svg_x, y: Number(n.svg_y) - 10, "text-anchor": "middle", "font-size": 9, "font-weight": 700, fill: "#E8DCEF" }, `#${n.id} ${n.label}`));
       });
     }
 
@@ -302,14 +302,14 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
 
     if (startNodeId && nodeIndex[startNodeId]) {
       const sn = nodeIndex[startNodeId];
-      layer.appendChild(el("circle", { cx: sn.svg_x, cy: sn.svg_y, r: 10.5, fill: "#0F766E", stroke: "#FFFFFF", "stroke-width": 3 }));
-      layer.appendChild(el("text", { x: sn.svg_x, y: Number(sn.svg_y) + 4, "text-anchor": "middle", "font-size": 10, "font-weight": 800, fill: "#FFFFFF" }, "S"));
+      layer.appendChild(el("circle", { cx: sn.svg_x, cy: sn.svg_y, r: 10.5, fill: "#E8DCEF", stroke: "#171022", "stroke-width": 3 }));
+      layer.appendChild(el("text", { x: sn.svg_x, y: Number(sn.svg_y) + 4, "text-anchor": "middle", "font-size": 10, "font-weight": 800, fill: "#171022" }, "S"));
     }
 
     if (endNodeId && nodeIndex[endNodeId]) {
       const en = nodeIndex[endNodeId];
-      layer.appendChild(el("circle", { cx: en.svg_x, cy: en.svg_y, r: 15, fill: "#DC2626", opacity: 0.28, class: "pulse-ring" }));
-      layer.appendChild(el("circle", { cx: en.svg_x, cy: en.svg_y, r: 11.5, fill: "#DC2626", stroke: "#FFFFFF", "stroke-width": 2.5 }));
+      layer.appendChild(el("circle", { cx: en.svg_x, cy: en.svg_y, r: 15, fill: "#A72BAE", opacity: 0.42, class: "pulse-ring" }));
+      layer.appendChild(el("circle", { cx: en.svg_x, cy: en.svg_y, r: 11.5, fill: "#A72BAE", stroke: "#E8DCEF", "stroke-width": 2.5 }));
       layer.appendChild(el("text", { x: en.svg_x, y: Number(en.svg_y) + 4, "text-anchor": "middle", "font-size": 10.5, "font-weight": 800, fill: "#FFFFFF" }, "D"));
     }
 
@@ -319,11 +319,11 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
       const pillW = 92;
       const pillX = Math.max(8, Math.min(viewW - pillW - 8, Number(cn.svg_x) - pillW / 2));
       const pillY = Number(cn.svg_y) > 64 ? Number(cn.svg_y) - 42 : Number(cn.svg_y) + 20;
-      layer.appendChild(el("circle", { cx: cn.svg_x, cy: cn.svg_y, r: 19, fill: "#2563EB", opacity: 0.25, class: "pulse-ring" }));
-      layer.appendChild(el("circle", { cx: cn.svg_x, cy: cn.svg_y, r: 9.5, fill: "#FFFFFF", stroke: "#2563EB", "stroke-width": 3.5 }));
+      layer.appendChild(el("circle", { cx: cn.svg_x, cy: cn.svg_y, r: 19, fill: "#D52B75", opacity: 0.34, class: "pulse-ring" }));
+      layer.appendChild(el("circle", { cx: cn.svg_x, cy: cn.svg_y, r: 9.5, fill: "#FFFFFF", stroke: "#D52B75", "stroke-width": 3.5 }));
       layer.appendChild(el("rect", {
         x: pillX, y: pillY, width: pillW, height: 20, rx: 10,
-        fill: "#2563EB", stroke: "#FFFFFF", "stroke-width": 1.4,
+        fill: "#D52B75", stroke: "#FFFFFF", "stroke-width": 1.4,
       }));
       layer.appendChild(el("text", {
         x: pillX + pillW / 2, y: pillY + 13.5, "text-anchor": "middle",
@@ -333,7 +333,7 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
 
     // Floor label watermark
     layer.appendChild(el("text", {
-      x: 52, y: viewH - 48, "font-size": 12, "font-weight": 700, fill: "#475569",
+      x: 52, y: viewH - 48, "font-size": 12, "font-weight": 700, fill: "rgba(232,220,239,0.65)",
     }, `${payload.floor.building_name} · ${payload.floor.label} (Scale: ${payload.floor.scale_meters_per_unit} m/unit)`));
 
     svgEl.appendChild(layer);
@@ -349,13 +349,13 @@ window.CPMap = function (svgEl, viewportEl, options = {}) {
     currentNodeId = null;
     svgEl.setAttribute("viewBox", "0 0 1000 620");
     svgEl.innerHTML = "";
-    svgEl.appendChild(el("rect", { x: 0, y: 0, width: 1000, height: 620, fill: "#F8FAFC" }));
+    svgEl.appendChild(el("rect", { x: 0, y: 0, width: 1000, height: 620, fill: "#171022" }));
     svgEl.appendChild(el("rect", {
       x: 40, y: 40, width: 920, height: 540, rx: 16,
-      fill: "#FFFFFF", stroke: "#CBD5E1", "stroke-width": 2, "stroke-dasharray": "8 8",
+      fill: "#1E142D", stroke: "rgba(232,220,239,0.22)", "stroke-width": 2, "stroke-dasharray": "8 8",
     }));
     svgEl.appendChild(el("text", {
-      x: 500, y: 315, "text-anchor": "middle", "font-size": 19, "font-weight": 600, fill: "#475569",
+      x: 500, y: 315, "text-anchor": "middle", "font-size": 20, "font-weight": 700, fill: "#B9A3C7",
     }, message));
   }
 
