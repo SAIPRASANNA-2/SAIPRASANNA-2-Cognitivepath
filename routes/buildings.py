@@ -63,6 +63,7 @@ def api_buildings():
     city = request.args.get("city", "", type=str)
     category = request.args.get("category", "", type=str)
     include_demo = request.args.get("include_demo", "0") == "1"
+    include_draft = request.args.get("include_draft", "0") == "1"
     buildings = list_buildings(
         search=q,
         city=city,
@@ -71,6 +72,7 @@ def api_buildings():
         state=state,
         include_archived=False,
         include_demo=include_demo,
+        include_draft=include_draft,
     )
     return jsonify({"ok": True, "buildings": buildings, "facets": list_building_facets()})
 

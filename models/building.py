@@ -19,11 +19,14 @@ def list_buildings(
     state: str = "",
     include_archived: bool = False,
     include_demo: bool = True,
+    include_draft: bool = True,
 ):
     sb = get_supabase_admin()
     q = sb.table("buildings").select("*")
     if not include_archived:
         q = q.neq("status", "archived")
+    if not include_draft:
+        q = q.eq("status", "active")
     if not include_demo:
         q = q.eq("is_demo", 0)
     if country.strip():

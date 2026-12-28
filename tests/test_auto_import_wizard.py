@@ -33,6 +33,10 @@ class _FakeTable:
         self._insert_row = dict(row)
         return self
 
+    def update(self, row):
+        self._update_row = dict(row)
+        return self
+
     def execute(self):
         rows = self.store.setdefault(self.name, [])
         if self._insert_row is not None:
@@ -46,6 +50,10 @@ class _FakeTable:
                 out = [r for r in out if str(r.get(col, "")).lower() == val]
             elif op == "eq":
                 out = [r for r in out if r.get(col) == val]
+        if getattr(self, "_update_row", None) is not None:
+            for r in out:
+                r.update(self._update_row)
+            return type("R", (), {"data": list(out), "count": len(out)})()
         if self._limit is not None:
             out = out[: self._limit]
         return type("R", (), {"data": list(out), "count": len(out)})()
@@ -159,6 +167,76 @@ class AutoImportWizardTests(unittest.TestCase):
             lift_edge = sb.store["navigation_edges"][-1]
             self.assertEqual(lift_edge["edge_type"], "lift")
             self.assertEqual(lift_edge["is_accessible"], 1)
+
+    def test_kalasalingam_request_approve_floor_count_and_publish_gate(self):
+        self._login_admin()
+        req_row = {
+            "id": 1,
+            "building_name": "Kalasalingam Academy of Research and Education",
+            "organization": "",
+            "category": "Colleges and Universities",
+            "city": "",
+            "district": "",
+            "state": "",
+            "country": "India",
+            "address": "university in Krishnankoil, Tamil Nadu",
+            "floors_estimate": 6,
+            "notes": "[coords:9.5743,77.6761] [ext_ref:wikidata:Q10996442] [source:Wikidata]",
+            "status": "pending",
+        }
+        sb = _FakeSupabase({"building_requests": [req_row], "buildings": [], "floors": [], "rooms": [], "landmarks": []})
+        with patch("routes.admin.get_supabase_admin", return_value=sb), \
+             patch("routes.admin.list_buildings", side_effect=lambda **_kw: sb.store["buildings"]), \
+             patch("routes.admin.list_floors", side_effect=lambda bid=None: [f for f in sb.store["floors"] if bid is None or f["building_id"] == bid]), \
+             patch("routes.admin.list_rooms", side_effect=lambda bid=None: [r for r in sb.store["rooms"] if bid is None or r["building_id"] == bid]), \
+             patch("routes.admin.list_landmarks", side_effect=lambda bid=None: [l for l in sb.store["landmarks"] if bid is None or l["building_id"] == bid]), \
+             patch("routes.admin.ensure_location_and_category_registered", return_value=None), \
+             patch("routes.admin.validate_building_graph", return_value={"healthy": True, "warnings": []}):
+            # 1. Approve & import request #1 (draft, exact coords, no duplicate)
+            r_imp = self.client.post("/api/admin/building-requests/1/import-and-setup", json={})
+            self.assertEqual(r_imp.status_code, 201)
+            bid = r_imp.get_json()["building_id"]
+            self.assertEqual(r_imp.get_json()["floors_estimate"], 6)
+            self.assertEqual(sb.store["building_requests"][0]["status"], "approved")
+            self.assertEqual(sb.store["buildings"][0]["status"], "draft")
+            self.assertEqual(sb.store["buildings"][0]["latitude"], 9.5743)
+            self.assertEqual(sb.store["buildings"][0]["longitude"], 77.6761)
+
+            # 2. Re-approving same request MUST NOT create a duplicate building
+            r_dup = self.client.post("/api/admin/building-requests/1/import-and-setup", json={})
+            self.assertEqual(r_dup.status_code, 200)
+            self.assertTrue(r_dup.get_json()["already_existed"])
+            self.assertEqual(r_dup.get_json()["building_id"], bid)
+            self.assertEqual(len(sb.store["buildings"]), 1)
+
+            # 3. Admin corrects floor count (4 instead of 6 or 2) -> creates 4 empty floors (0..3)
+            r_fl = self.client.post(f"/api/admin/buildings/{bid}/init-floors", json={"floor_count": 4, "start_level": 0})
+            self.assertEqual(r_fl.status_code, 201)
+            self.assertEqual(r_fl.get_json()["created_count"], 4)
+            self.assertEqual([f["floor_number"] for f in sb.store["floors"]], [0, 1, 2, 3])
+
+            # 4. Validate MUST block publish until floor plans are uploaded & rooms added
+            r_val = self.client.get(f"/api/admin/buildings/{bid}/validate")
+            self.assertEqual(r_val.status_code, 200)
+            self.assertFalse(r_val.get_json()["validation"]["ready_to_publish"])
+            self.assertEqual(len(r_val.get_json()["validation"]["floors_without_map_image"]), 4)
+
+            r_pub_blocked = self.client.put(f"/api/admin/buildings/{bid}", json={"status": "active", "strict_publish": True})
+            self.assertEqual(r_pub_blocked.status_code, 422)
+
+            # 5. Once floor plans uploaded & room added, publish succeeds!
+            for f in sb.store["floors"]:
+                f["map_image_path"] = f"/static/maps/floor_{f['floor_number']}.png"
+            sb.store["rooms"].append({"id": 1, "building_id": bid, "floor_id": sb.store["floors"][0]["id"], "node_id": 1, "name": "Library"})
+            r_pub_ok = self.client.put(f"/api/admin/buildings/{bid}", json={"status": "active", "strict_publish": True})
+            self.assertEqual(r_pub_ok.status_code, 200)
+            self.assertEqual(sb.store["buildings"][0]["status"], "active")
+
+        # 6. Public /api/buildings defaults to include_draft=False (only published active buildings)
+        with patch("routes.buildings.list_buildings", return_value=[]) as mock_lb, \
+             patch("routes.buildings.list_building_facets", return_value={}):
+            self.client.get("/api/buildings")
+            self.assertFalse(mock_lb.call_args.kwargs.get("include_draft"))
 
 
 if __name__ == "__main__":

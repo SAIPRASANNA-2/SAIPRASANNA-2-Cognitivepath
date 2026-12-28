@@ -319,19 +319,30 @@
       reqBody.innerHTML = requests.map((rq) => {
         const loc = [rq.city, rq.state, rq.country].filter(Boolean).join(", ");
         const cls = rq.status === "approved" ? "badge-teal" : rq.status === "declined" ? "badge-danger" : rq.status === "reviewed" ? "badge-navy" : "badge-amber";
+        const statusLabel = rq.status === "declined" ? "rejected" : rq.status;
+        const rawNotes = String(rq.notes || "");
+        const mCoords = rawNotes.match(/\[coords:([^\]]+)\]/);
+        const mRef = rawNotes.match(/\[ext_ref:([^\]]+)\]/);
+        const mSrc = rawNotes.match(/\[source:([^\]]+)\]/);
+        const cleanNotes = rawNotes.replace(/\[(coords|ext_ref|source):[^\]]+\]/g, "").trim();
+        const badges = [
+          mCoords ? `<span class="badge badge-navy" style="font-size:0.62rem;">GPS ${CP.escapeHtml(mCoords[1])}</span>` : "",
+          mSrc ? `<span class="badge badge-grey" style="font-size:0.62rem;">${CP.escapeHtml(mSrc[1])}</span>` : "",
+          mRef ? `<span class="mono text-xs text-muted">${CP.escapeHtml(mRef[1])}</span>` : "",
+        ].filter(Boolean).join(" ");
         return `
           <tr>
             <td><strong>${CP.escapeHtml(rq.building_name)}</strong><br/><span class="text-xs text-muted">${CP.escapeHtml(rq.organization || "—")}</span></td>
-            <td class="text-xs">${CP.escapeHtml(loc || rq.address || "—")}</td>
+            <td class="text-xs">${CP.escapeHtml(loc || rq.address || "—")}${rq.address && loc ? `<br/><span class="text-muted">${CP.escapeHtml(rq.address)}</span>` : ""}</td>
             <td>${CP.escapeHtml(rq.category)}</td>
-            <td>${rq.floors_estimate}</td>
+            <td class="mono">${rq.floors_estimate}</td>
             <td class="text-xs"><strong>${CP.escapeHtml(rq.contact_name)}</strong><br/>${CP.escapeHtml(rq.contact_email)}</td>
-            <td class="text-xs text-muted">${CP.escapeHtml(rq.notes || "—")}</td>
-            <td><span class="badge ${cls}">${CP.escapeHtml(rq.status)}</span></td>
+            <td class="text-xs">${badges}${cleanNotes ? `<div>${CP.escapeHtml(cleanNotes)}</div>` : ""}</td>
+            <td><span class="badge ${cls}">${CP.escapeHtml(statusLabel)}</span></td>
             <td>
-              <div class="flex gap-2">
-                <button type="button" class="btn btn-primary btn-sm" data-req-setup="${rq.id}">Approve &amp; Setup</button>
-                <button type="button" class="btn btn-outline btn-sm" data-req-status="declined" data-req-id="${rq.id}">Decline</button>
+              <div class="flex flex-wrap gap-2">
+                <button type="button" class="btn btn-primary btn-sm" data-req-setup="${rq.id}" data-req-floors="${rq.floors_estimate || ""}">${rq.status === "approved" ? "Open Setup" : "Approve &amp; Setup"}</button>
+                ${rq.status !== "declined" ? `<button type="button" class="btn btn-outline btn-sm" data-req-status="declined" data-req-id="${rq.id}">Reject</button>` : ""}
               </div>
             </td>
           </tr>
@@ -351,6 +362,10 @@
             await loadReferenceData();
             await loadOverview();
             document.getElementById("admin-building-filter").value = String(sr.data.building_id);
+            const initEl = document.getElementById("init-floor-count");
+            if (initEl && (sr.data.floors_estimate || btn.dataset.reqFloors)) {
+              initEl.value = String(sr.data.floors_estimate || btn.dataset.reqFloors);
+            }
             const bTab = document.querySelector('.tab-btn[data-tab="buildings"]');
             if (bTab) bTab.click();
           } else {
@@ -781,6 +796,18 @@
         loadOverview();
       } else CP.toast(res.data.error || "Failed to add building.", "error");
     });
+
+    const initFloorsForm = document.getElementById("form-init-floors");
+    if (initFloorsForm) {
+      initFloorsForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        if (!state.buildingId) { CP.toast("Select or import a building first.", "warn"); return; }
+        const body = formToJson(e.target);
+        const res = await CP.apiFetch(`/api/admin/buildings/${state.buildingId}/init-floors`, { method: "POST", body });
+        if (res.ok) { CP.toast(res.data.message); loadOverview(); }
+        else CP.toast(res.data.error || "Failed to initialize floors.", "error");
+      });
+    }
 
     document.getElementById("form-floor").addEventListener("submit", async (e) => {
       e.preventDefault();

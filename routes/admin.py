@@ -581,14 +581,26 @@ def api_update_building(building_id: int):
     validation = validate_building_graph(building_id)
     strict_publish = bool(data.get("strict_publish", False))
     transitioning_to_active = status == "active" and (row.get("status") or "").lower() != "active"
-    if transitioning_to_active and strict_publish and not validation["healthy"]:
-        return jsonify(
-            {
-                "ok": False,
-                "error": "Cannot publish building until floor connections and navigation paths are valid.",
-                "validation": validation,
-            }
-        ), 422
+    if transitioning_to_active and strict_publish:
+        fl_rows = list_floors(building_id)
+        rm_rows = list_rooms(building_id)
+        missing_maps = [f["label"] for f in fl_rows if not f.get("map_image_path")]
+        if not fl_rows or not rm_rows or missing_maps or not validation["healthy"]:
+            extra = list(validation.get("warnings") or [])
+            if not fl_rows:
+                extra.append("Add at least one floor before publishing.")
+            if not rm_rows:
+                extra.append("Add at least one room/destination before publishing.")
+            if missing_maps:
+                extra.append(f"Upload floor plans for: {', '.join(missing_maps)}.")
+            validation["warnings"] = extra
+            return jsonify(
+                {
+                    "ok": False,
+                    "error": "Cannot publish building until floor plans and navigation paths are validated.",
+                    "validation": validation,
+                }
+            ), 422
 
     try:
         sb.table("buildings").update(
@@ -644,12 +656,15 @@ def api_validate_building(building_id: int):
 
     unlinked_rooms = [r["name"] for r in rooms if not r.get("node_id")]
     floors_without_rooms = [f["label"] for f in floors if not any(r["floor_id"] == f["id"] for r in rooms)]
+    floors_without_map_image = [f["label"] for f in floors if not f.get("map_image_path")]
     qr_landmarks = [lm for lm in lms if lm.get("qr_code_value")]
     unlinked_qr = [lm["name"] for lm in qr_landmarks if not lm.get("node_id")]
 
     extra_warnings = list(validation.get("warnings") or [])
     if not floors:
         extra_warnings.append("No floors have been added to this building.")
+    if floors_without_map_image:
+        extra_warnings.append(f"Upload actual floor plan image(s) for: {', '.join(floors_without_map_image)}.")
     if floors_without_rooms:
         extra_warnings.append(f"Floor(s) without rooms/destinations: {', '.join(floors_without_rooms)}.")
     if unlinked_rooms:
@@ -662,15 +677,65 @@ def api_validate_building(building_id: int):
     validation["room_count"] = len(rooms)
     validation["unlinked_rooms"] = unlinked_rooms
     validation["floors_without_rooms"] = floors_without_rooms
+    validation["floors_without_map_image"] = floors_without_map_image
     validation["qr_landmark_count"] = len(qr_landmarks)
     validation["unlinked_qr_landmarks"] = unlinked_qr
     validation["ready_to_publish"] = (
         bool(validation.get("healthy"))
         and len(floors) > 0
+        and len(floors_without_map_image) == 0
         and len(unlinked_qr) == 0
         and len(rooms) > 0
     )
     return jsonify({"ok": True, "building": b_rows[0], "validation": validation})
+
+
+@admin_bp.route("/buildings/<int:building_id>/init-floors", methods=["POST"])
+@admin_required
+def api_init_building_floors(building_id: int):
+    """Create missing empty floor records (never fake rooms/plans) for the admin-verified floor count."""
+    data = get_json_body()
+    try:
+        floor_count = int(data.get("floor_count"))
+        start_level = int(data.get("start_level", 0))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Provide a valid integer floor_count."}), 400
+    if not (1 <= floor_count <= 50):
+        return jsonify({"ok": False, "error": "floor_count must be between 1 and 50."}), 400
+
+    sb = get_supabase_admin()
+    if not sb.table("buildings").select("id").eq("id", building_id).limit(1).execute().data:
+        return jsonify({"ok": False, "error": "Building not found."}), 404
+
+    existing_nums = {int(f["floor_number"]) for f in list_floors(building_id)}
+    label_words = {
+        0: "Ground Floor", 1: "First Floor", 2: "Second Floor", 3: "Third Floor",
+        4: "Fourth Floor", 5: "Fifth Floor", 6: "Sixth Floor", 7: "Seventh Floor",
+        8: "Eighth Floor", 9: "Ninth Floor", 10: "Tenth Floor",
+    }
+    created = []
+    now = _utc_now()
+    for lvl in range(start_level, start_level + floor_count):
+        if lvl in existing_nums:
+            continue
+        label = label_words.get(lvl, f"Floor {lvl}" if lvl > 0 else f"Basement {abs(lvl)}")
+        ins = sb.table("floors").insert({
+            "building_id": building_id,
+            "floor_number": lvl,
+            "label": label,
+            "map_width": 1000.0,
+            "map_height": 620.0,
+            "scale_meters_per_unit": 0.08,
+            "calibration_json": json.dumps({"calibrated": False}),
+            "created_at": now,
+        }).execute()
+        created.append(ins.data[0])
+    return jsonify({
+        "ok": True,
+        "created_count": len(created),
+        "floors": list_floors(building_id),
+        "message": f"Created {len(created)} empty floor record(s). Upload the actual floor plan image for each floor next.",
+    }), 201
 
 
 @admin_bp.route("/buildings/<int:building_id>", methods=["DELETE"])
@@ -1390,7 +1455,23 @@ def api_import_building_from_request(req_id: int):
             "message": f"'{dup['name']}' is already imported — opening guided setup.",
         })
 
+    # Optional city/state/floor_count corrections supplied by the reviewing admin
+    req_body = get_json_body() if request.data else {}
+    corrected_floors = None
+    if req_body.get("floor_count") not in (None, ""):
+        try:
+            corrected_floors = max(1, min(50, int(req_body["floor_count"])))
+        except (TypeError, ValueError):
+            corrected_floors = None
+    else:
+        try:
+            corrected_floors = max(1, min(50, int(rq.get("floors_estimate") or 1)))
+        except (TypeError, ValueError):
+            corrected_floors = None
+
     name = (rq.get("building_name") or "").strip()
+    city = (req_body.get("city") or rq.get("city") or "").strip()
+    state = (req_body.get("state") or rq.get("state") or "").strip()
     category = (rq.get("category") or "Other").strip()
     large_venue = any(k in category.lower() for k in ("university", "college", "hospital", "mall", "airport", "stadium", "convention"))
     code = _generate_unique_building_code(sb, name)
@@ -1404,9 +1485,9 @@ def api_import_building_from_request(req_id: int):
         "code": code,
         "organization": (rq.get("organization") or name).strip(),
         "address": (rq.get("address") or "").strip(),
-        "city": (rq.get("city") or "").strip(),
+        "city": city,
         "district": (rq.get("district") or "").strip(),
-        "state": (rq.get("state") or "").strip(),
+        "state": state,
         "country": (rq.get("country") or "India").strip(),
         "postal_code": "",
         "category": category,
@@ -1424,8 +1505,8 @@ def api_import_building_from_request(req_id: int):
     sb.table("building_requests").update({"status": "approved"}).eq("id", req_id).execute()
     ensure_location_and_category_registered(
         country_name=(rq.get("country") or "India").strip(),
-        state_name=(rq.get("state") or "").strip(),
-        city_name=(rq.get("city") or "").strip(),
+        state_name=state,
+        city_name=city,
         category_name=category,
         latitude=lat,
         longitude=lon,
@@ -1433,8 +1514,9 @@ def api_import_building_from_request(req_id: int):
     return jsonify({
         "ok": True,
         "building_id": new_id,
+        "floors_estimate": corrected_floors,
         "already_existed": False,
-        "message": f"Imported '{name}' as Draft — add floors & upload floor plans next.",
+        "message": f"Imported '{name}' as Draft — confirm the actual floor count ({corrected_floors or 'enter count'}) and upload floor plans next.",
     }), 201
 
 
