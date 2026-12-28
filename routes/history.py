@@ -4,7 +4,7 @@ from datetime import datetime, timezone
 
 from flask import Blueprint, jsonify, request, session
 
-from routes.helpers import get_json_body, login_required
+from routes.helpers import get_json_body, is_current_user_admin, login_required
 from services.analytics_service import get_analytics_summary
 from services.supabase_client import get_supabase_admin
 
@@ -49,7 +49,7 @@ def api_delete_history(session_id: int):
     if not q.data:
         return jsonify({"ok": False, "error": "Session not found."}), 404
     row = q.data[0]
-    if str(row["user_id"]) != str(session["user_id"]) and session.get("user_role") != "admin":
+    if str(row["user_id"]) != str(session["user_id"]) and not is_current_user_admin():
         return jsonify({"ok": False, "error": "Session not found."}), 404
     sb.table("navigation_sessions").delete().eq("id", int(session_id)).execute()
     return jsonify({"ok": True, "deleted": session_id})
@@ -59,7 +59,7 @@ def api_delete_history(session_id: int):
 @login_required
 def api_analytics():
     scope = request.args.get("scope", "user")
-    if scope == "global" and session.get("user_role") == "admin":
+    if scope == "global" and is_current_user_admin():
         data = get_analytics_summary(user_id=None)
     else:
         data = get_analytics_summary(user_id=str(session["user_id"]))

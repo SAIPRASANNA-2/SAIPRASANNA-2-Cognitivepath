@@ -5,7 +5,7 @@ import uuid
 from functools import wraps
 from pathlib import Path
 
-from flask import current_app, jsonify, redirect, request, session, url_for
+from flask import current_app, g, jsonify, redirect, request, session, url_for
 from werkzeug.utils import secure_filename
 
 
@@ -55,13 +55,47 @@ def is_api_request() -> bool:
     return request.path.startswith("/api/") or request.accept_mimetypes.best == "application/json"
 
 
+def get_live_current_user():
+    """Fetch the signed-in user's live profile from Supabase (cached per request on `g`).
+
+    Also synchronizes `session['user_role']` so both role promotions and demotions take
+    effect immediately instead of staying stuck on a stale session cookie. Fails closed.
+    """
+    if "user_id" not in session:
+        return None
+    if hasattr(g, "_cp_live_user"):
+        return g._cp_live_user
+    user = None
+    try:
+        from models.user import find_user_by_id
+
+        user = find_user_by_id(session["user_id"])
+    except Exception:
+        user = None
+    if user:
+        role = user.get("role") or "user"
+        if session.get("user_role") != role:
+            session["user_role"] = role
+        if user.get("full_name") and session.get("user_name") != user.get("full_name"):
+            session["user_name"] = user.get("full_name")
+    g._cp_live_user = user
+    return user
+
+
+def is_current_user_admin() -> bool:
+    """Authoritative admin check backed by the live Supabase profile role."""
+    user = get_live_current_user()
+    return bool(user and user.get("role") == "admin")
+
+
 def login_required(fn):
     @wraps(fn)
     def wrapper(*args, **kwargs):
         if "user_id" not in session:
             if is_api_request():
                 return jsonify({"ok": False, "error": "Authentication required."}), 401
-            return redirect(url_for("pages.login_page", next=request.path))
+            next_target = request.full_path.rstrip("?")
+            return redirect(url_for("pages.login_page", next=next_target))
         return fn(*args, **kwargs)
 
     return wrapper
@@ -73,8 +107,9 @@ def admin_required(fn):
         if "user_id" not in session:
             if is_api_request():
                 return jsonify({"ok": False, "error": "Authentication required."}), 401
-            return redirect(url_for("pages.login_page", next=request.path))
-        if session.get("user_role") != "admin":
+            next_target = request.full_path.rstrip("?")
+            return redirect(url_for("pages.login_page", next=next_target))
+        if not is_current_user_admin():
             if is_api_request():
                 return jsonify({"ok": False, "error": "Administrator access required."}), 403
             return redirect(url_for("pages.dashboard_page"))

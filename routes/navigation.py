@@ -6,7 +6,7 @@ from datetime import datetime, timezone
 from flask import Blueprint, jsonify, session
 
 from models.navigation import get_building_graph
-from routes.helpers import get_json_body, login_required
+from routes.helpers import get_json_body, is_current_user_admin, login_required
 from services.route_service import calculate_routes
 from services.supabase_client import get_supabase_admin
 
@@ -29,7 +29,7 @@ def _load_owned_session(session_id: int):
     if not res.data:
         return None
     row = dict(res.data[0])
-    if str(row["user_id"]) != str(session["user_id"]) and session.get("user_role") != "admin":
+    if str(row["user_id"]) != str(session["user_id"]) and not is_current_user_admin():
         return None
     b = row.pop("buildings", None) or {}
     row["building_name"] = b.get("name") or "" if isinstance(b, dict) else ""

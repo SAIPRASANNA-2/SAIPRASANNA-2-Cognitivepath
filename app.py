@@ -12,7 +12,7 @@ from routes.admin import admin_bp
 from routes.alerts import alerts_bp
 from routes.auth import auth_bp
 from routes.buildings import buildings_bp
-from routes.helpers import admin_required, get_csrf_token, inspect_csrf, is_api_request, login_required
+from routes.helpers import admin_required, get_csrf_token, get_live_current_user, inspect_csrf, is_api_request, login_required
 from routes.history import history_bp
 from routes.locations import locations_bp
 from routes.navigation import navigation_bp
@@ -241,12 +241,7 @@ def create_app(test_config: dict | None = None) -> Flask:
 
     @app.context_processor
     def _inject_globals():
-        current_user = None
-        if "user_id" in session:
-            try:
-                current_user = find_user_by_id(session["user_id"])
-            except Exception:
-                current_user = None
+        current_user = get_live_current_user()
         demo_banner = False
         try:
             demo_banner = get_setting("demo_mode_banner", "0") == "1"

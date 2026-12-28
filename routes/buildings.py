@@ -19,7 +19,7 @@ from models.building import (
 )
 from models.landmark import list_landmarks
 from models.navigation import get_floor_map_payload
-from routes.helpers import get_json_body, login_required, validate_email
+from routes.helpers import get_json_body, is_current_user_admin, login_required, validate_email
 from services.location_service import haversine_meters
 from services.supabase_client import get_supabase_admin
 
@@ -65,7 +65,7 @@ def api_buildings():
     category = request.args.get("category", "", type=str)
     include_demo = request.args.get("include_demo", "0") == "1"
     # Only authenticated admins may view unpublished draft buildings on /api/buildings
-    is_admin_user = session.get("user_role") == "admin"
+    is_admin_user = is_current_user_admin()
     include_draft = is_admin_user and request.args.get("include_draft", "0") == "1"
     buildings = list_buildings(
         search=q,
@@ -96,7 +96,7 @@ def api_discover_buildings():
     lat = request.args.get("lat", type=float)
     lon = request.args.get("lon", type=float)
     include_demo = request.args.get("include_demo", "0") == "1"
-    is_admin_user = session.get("user_role") == "admin"
+    is_admin_user = is_current_user_admin()
     include_draft = is_admin_user and request.args.get("include_draft", "0") == "1"
 
     buildings = list_buildings(

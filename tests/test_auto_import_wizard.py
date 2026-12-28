@@ -73,6 +73,17 @@ class AutoImportWizardTests(unittest.TestCase):
         self.client = self.app.test_client()
 
     def _login_admin(self):
+        p = patch(
+            "models.user.find_user_by_id",
+            return_value={
+                "id": "admin-uuid-1",
+                "full_name": "Test Admin",
+                "email": "admin@test.local",
+                "role": "admin",
+            },
+        )
+        p.start()
+        self.addCleanup(p.stop)
         with self.client.session_transaction() as sess:
             sess["user_id"] = "admin-uuid-1"
             sess["user_role"] = "admin"
