@@ -2122,6 +2122,16 @@ NEARBY_CATEGORY_ALLOWED = {
 }
 
 _HOSPITAL_EXCLUDE_TERMS = ("blood bank", "director of health", "health department", "medical store", "chemist", "pharmacy", "veterinary", "animal hospital")
+_RELIGIOUS_EXCLUDE_RE = re.compile(
+    r"\b(?:store\s*room|machine\s*shop|auditorium|manimandabam|hostel|parking|canteen|mess|"
+    r"mech\s*lab|chemical\s*lab|physics\s*lab|computer\s*lab|lab|laboratory|workshop|"
+    r"classroom|seminar\s*hall|staff\s*room|department|power\s*house|substation)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_religious_mistag(raw_name: str) -> bool:
+    return bool(_RELIGIOUS_EXCLUDE_RE.search(raw_name or ""))
 
 
 def _matches_nearby_category(it: dict, category: str, raw_name: str) -> bool:
@@ -2143,7 +2153,7 @@ def _matches_nearby_category(it: dict, category: str, raw_name: str) -> bool:
         if any(bad in low_name for bad in _BANK_EXCLUDE_TERMS):
             return False
     if category == "Religious Buildings":
-        if any(bad in low_name for bad in ("store room", "machine shop", "auditorium", "manimandabam", "hostel", "parking", "canteen")):
+        if _is_religious_mistag(low_name):
             return False
 
     if not category or category in ("All", "Other", "Other Buildings"):
@@ -2335,12 +2345,14 @@ def _photon_bbox_search(lat: float, lon: float, radius_m: int, terms: tuple, cat
     return found, status
 
 
-def _recompute_and_filter_nearby(items: list[dict], lat: float, lon: float, radius_m: int, ref_district: str = "", limit: int = 25) -> list[dict]:
-    """Always recompute exact Haversine distance from user's exact GPS, exclude > radius_m, dedupe spatially, and sort nearest-first."""
+def _recompute_and_filter_nearby(items: list[dict], lat: float, lon: float, radius_m: int, ref_district: str = "", limit: int = 25, category: str = "") -> list[dict]:
+    """Always recompute exact Haversine distance from user's exact GPS, exclude > radius_m, drop OSM mistags, dedupe spatially, and sort nearest-first."""
     in_rad = []
     ref_d_low = (ref_district or "").strip().lower()
     for raw in items:
         if raw.get("lat") is None or raw.get("lon") is None:
+            continue
+        if (category == "Religious Buildings" or raw.get("category") == "Religious Buildings") and _is_religious_mistag(raw.get("name") or ""):
             continue
         plat, plon = float(raw["lat"]), float(raw["lon"])
         dkm = _haversine_km(lat, lon, plat, plon)
@@ -2527,7 +2539,7 @@ def search_nearby_places(
     ckey = _recompute_cache_key_nearby(lat, lon, radius_m, terms, category)
     cached, cached_src = (None, None) if refresh else _get_cached(ckey)
     if cached:
-        filtered = _recompute_and_filter_nearby(cached, lat, lon, radius_m, ref_district=ref_district, limit=limit)
+        filtered = _recompute_and_filter_nearby(cached, lat, lon, radius_m, ref_district=ref_district, limit=limit, category=category)
         filtered = _enrich_missing_addresses(filtered, category=category, max_live=0)
         return {
             "ok": True,
@@ -2682,6 +2694,8 @@ def search_nearby_places(
             sources_used.append("Wikidata")
             discovered.extend(wd_near)
 
+    if category == "Religious Buildings":
+        discovered = [d for d in discovered if not _is_religious_mistag(d.get("name") or "")]
     discovered = _spatial_dedupe_items(discovered)
     discovered.sort(key=lambda x: (x["distance_m"], (x.get("name") or "").lower()))
     source_str = " + ".join(dict.fromkeys(sources_used))
@@ -2696,7 +2710,7 @@ def search_nearby_places(
     elif "rate_limited" in provider_statuses:
         stale_data, stale_src = _get_cached_stale(ckey)
         if stale_data:
-            filtered = _recompute_and_filter_nearby(stale_data, lat, lon, radius_m, ref_district=ref_district, limit=limit)
+            filtered = _recompute_and_filter_nearby(stale_data, lat, lon, radius_m, ref_district=ref_district, limit=limit, category=category)
             return {
                 "ok": True,
                 "registered_buildings": registered,
@@ -2712,7 +2726,7 @@ def search_nearby_places(
     else:
         stale_data, stale_src = _get_cached_stale(ckey)
         if stale_data:
-            filtered = _recompute_and_filter_nearby(stale_data, lat, lon, radius_m, ref_district=ref_district, limit=limit)
+            filtered = _recompute_and_filter_nearby(stale_data, lat, lon, radius_m, ref_district=ref_district, limit=limit, category=category)
             return {
                 "ok": True,
                 "registered_buildings": registered,
@@ -2727,7 +2741,7 @@ def search_nearby_places(
         status = "unavailable"
         err_msg = "Live map services are temporarily unavailable. Please try again in a moment."
 
-    final_places = _recompute_and_filter_nearby(discovered, lat, lon, radius_m, ref_district=ref_district, limit=limit)
+    final_places = _recompute_and_filter_nearby(discovered, lat, lon, radius_m, ref_district=ref_district, limit=limit, category=category)
     final_places = _enrich_missing_addresses(final_places, category=category, max_live=2 if category != "Hospitals and Clinics" else 4)
     sparse_note = ""
     if status == "ok" and len(final_places) <= 2 and not err_msg:
