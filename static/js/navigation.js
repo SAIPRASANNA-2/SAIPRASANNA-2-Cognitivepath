@@ -78,6 +78,7 @@
       "nav-building", "nav-building-meta", "nav-start", "nav-end", "nav-accessible",
       "indoor-building-search", "indoor-building-list", "indoor-bldg-count",
       "indoor-start-card", "indoor-manual-fallback", "start-verified-badge",
+      "position-confidence-pill", "btn-toggle-live-tracking",
       "indoor-loc-headline", "indoor-loc-method", "cur-bldg-label", "cur-floor-label", "cur-room-label",
       "btn-start-opt-qr", "btn-start-opt-detect",
       "indoor-detect-status", "indoor-dest-search", "indoor-dest-floor-filters", "indoor-dest-filters", "indoor-dest-list",
@@ -576,15 +577,32 @@
     els["nav-source-badge"].className = `badge ${CP.sourceBadgeClass(source)}`;
     els["nav-source-badge"].innerHTML = `<span class="badge-dot"></span>${CP.escapeHtml(source)}`;
     if (els["start-verified-badge"]) {
-      const ok = source === "Camera Landmark Identified" || source === "BLE Beacon Detected";
+      const ok = source === "Camera Landmark Identified" || source === "BLE Beacon Detected" || source === "Wi-Fi Position Detected" || source === "Wi-Fi RTT Detected";
       const manual = source === "Manually Selected";
       els["start-verified-badge"].className = `badge ${ok ? "badge-teal" : (manual ? "badge-amber" : "badge-grey")}`;
-      els["start-verified-badge"].textContent = source === "BLE Beacon Detected"
-        ? "BLE Verified"
-        : (source === "Camera Landmark Identified" ? "QR Verified" : (manual ? "Manual Start" : "Not Verified"));
+      els["start-verified-badge"].textContent = ok
+        ? (source === "Camera Landmark Identified" ? "QR Verified" : "Auto Verified")
+        : (manual ? "Manual Start" : "Not Verified");
     }
     updateCurrentIndoorSummary();
     updateFlowStrip();
+  }
+
+  function setPositionConfidence(level, score = null) {
+    state.positionConfidence = level || "unavailable";
+    const pill = els["position-confidence-pill"];
+    if (!pill) return;
+    const pct = score !== null && Number.isFinite(Number(score)) ? ` (${Math.round(Number(score) * 100)}%)` : "";
+    if (level === "accurate") {
+      pill.className = "badge badge-teal";
+      pill.textContent = `Confidence: Accurate${pct}`;
+    } else if (level === "approximate") {
+      pill.className = "badge badge-amber";
+      pill.textContent = `Confidence: Approximate${pct}`;
+    } else {
+      pill.className = "badge badge-grey";
+      pill.textContent = "Confidence: Unavailable";
+    }
   }
 
   function updateCurrentIndoorSummary(headlineOverride = "") {
@@ -871,6 +889,144 @@
     }
   }
 
+  async function tryWebBluetoothScan() {
+    if (typeof navigator === "undefined" || !navigator.bluetooth) return [];
+    const isSecure = window.isSecureContext || location.hostname === "localhost" || location.hostname === "127.0.0.1";
+    if (!isSecure) return [];
+    // Prefer real passive BLE advertisement scanning where supported (Chromium Android/Desktop)
+    if (typeof navigator.bluetooth.requestLEScan === "function") {
+      try {
+        const seen = new Map();
+        const scan = await navigator.bluetooth.requestLEScan({ acceptAllAdvertisements: true });
+        await new Promise((resolve) => {
+          const onAdv = (ev) => {
+            const id = (ev.device && ev.device.id) || ev.name || "";
+            if (!id || typeof ev.rssi !== "number") return;
+            seen.set(id, { beacon_id: id, rssi: ev.rssi, tx_power: ev.txPower });
+            if (ev.device && ev.device.name) {
+              seen.set(ev.device.name, { beacon_id: ev.device.name, rssi: ev.rssi, tx_power: ev.txPower });
+            }
+          };
+          navigator.bluetooth.addEventListener("advertisementreceived", onAdv);
+          setTimeout(() => {
+            navigator.bluetooth.removeEventListener("advertisementreceived", onAdv);
+            try { scan.stop(); } catch (_) {}
+            resolve();
+          }, 2600);
+        });
+        return [...seen.values()];
+      } catch (_) {
+        return [];
+      }
+    }
+    return [];
+  }
+
+  async function applyLiveIndoorFix(fix, opts = {}) {
+    if (!fix || !fix.indoor_identified || !fix.node_id || !fix.building_id) {
+      setPositionConfidence(fix ? fix.position_confidence : "unavailable", fix ? fix.confidence_score : null);
+      return false;
+    }
+    const prevFloorId = state.currentFloorId;
+    const prevBid = Number(els["nav-building"].value || 0);
+    const savedEnd = els["nav-end"].value;
+    setPositionConfidence(fix.position_confidence, fix.confidence_score);
+    setSourceBadge(fix.source_label || "BLE Beacon Detected");
+    state.currentNodeId = Number(fix.node_id);
+
+    if (prevBid !== Number(fix.building_id)) {
+      els["nav-building"].value = String(fix.building_id);
+      await onBuildingChange({ startNodeId: fix.node_id, floorId: fix.floor_id });
+    } else {
+      els["nav-start"].value = String(fix.node_id);
+      if (fix.floor_id && fix.floor_id !== prevFloorId) {
+        await loadFloorMap(fix.floor_id);
+      } else {
+        syncMapMarkers();
+      }
+      if (savedEnd) els["nav-end"].value = savedEnd;
+    }
+    if (map && map.focusOnNode) map.focusOnNode(fix.node_id, 1.3);
+    renderDestinationPicker();
+    updateCurrentIndoorSummary(`${fix.label} · ${fix.floor_label}`);
+    updateFlowStrip();
+
+    const floorChanged = Boolean(fix.floor_changed || (prevFloorId && fix.floor_id !== prevFloorId));
+    if (opts.isUpdate && state.activeRoute && savedEnd && Number(savedEnd) !== Number(fix.node_id)) {
+      if (fix.off_route) {
+        speak(`Route deviation detected on ${fix.floor_label}. Recalculating route from ${fix.label}.`, { force: true });
+        CP.toast(`Off-route — recalculating from ${fix.label}.`, "warn");
+        await calculateRoute();
+      } else if (floorChanged) {
+        speak(`Now on ${fix.floor_label}, near ${fix.label}. Updating directions.`, { force: true });
+        await calculateRoute();
+      }
+    }
+    return true;
+  }
+
+  let liveTrackTimer = null;
+  let liveTrackActive = false;
+
+  async function pushIndoorPositionUpdate(signals) {
+    const bid = Number(els["nav-building"] && els["nav-building"].value || 0);
+    if (!bid || !signals) return;
+    const body = {
+      building_id: bid,
+      previous_floor_id: state.currentFloorId,
+      active_route_node_ids: state.activeRoute ? state.activeRoute.node_ids : [],
+      ble_beacons: signals.ble_beacons || [],
+      wifi_aps: signals.wifi_aps || [],
+      wifi_rtt: signals.wifi_rtt || [],
+    };
+    const res = await CP.apiFetch("/api/locations/indoor-position/update", { method: "POST", body });
+    if (res.ok && res.data) {
+      await applyLiveIndoorFix(res.data, { isUpdate: true });
+    }
+  }
+
+  function startContinuousIndoorTracking() {
+    if (liveTrackActive) return;
+    liveTrackActive = true;
+    const btn = els["btn-toggle-live-tracking"];
+    if (btn) {
+      btn.textContent = "Stop Live Tracking";
+      btn.setAttribute("aria-pressed", "true");
+      btn.className = "btn btn-primary btn-sm";
+    }
+    // Listen for real-time RTLS / companion-app / gateway positioning events
+    window.addEventListener("cp:indoor-position", handleExternalPositionEvent);
+    // Poll Web Bluetooth passive advertisements gently when available
+    liveTrackTimer = setInterval(async () => {
+      if (!liveTrackActive || document.hidden) return;
+      const ble = await tryWebBluetoothScan();
+      if (ble.length) {
+        await pushIndoorPositionUpdate({ ble_beacons: ble });
+      }
+    }, 6000);
+    CP.toast("Live indoor tracking listening for BLE beacons / positioning bridge events.");
+  }
+
+  function stopContinuousIndoorTracking() {
+    liveTrackActive = false;
+    window.removeEventListener("cp:indoor-position", handleExternalPositionEvent);
+    if (liveTrackTimer) {
+      clearInterval(liveTrackTimer);
+      liveTrackTimer = null;
+    }
+    const btn = els["btn-toggle-live-tracking"];
+    if (btn) {
+      btn.textContent = "Start Live Tracking";
+      btn.setAttribute("aria-pressed", "false");
+      btn.className = "btn btn-outline btn-sm";
+    }
+  }
+
+  function handleExternalPositionEvent(ev) {
+    if (!ev || !ev.detail) return;
+    pushIndoorPositionUpdate(ev.detail);
+  }
+
   async function checkIndoorPositioningAvailability(opts = {}) {
     const silent = Boolean(opts.silent);
     if (!silent) {
@@ -881,10 +1037,10 @@
     if (!silent && statusBox) {
       statusBox.className = "alert alert-info text-xs mt-3";
       statusBox.style.display = "flex";
-      statusBox.textContent = "Checking building GPS radius and indoor positioning (BLE / Wi-Fi)…";
+      statusBox.textContent = "Detecting building, floor, and indoor positioning signals (BLE / Wi-Fi)…";
     }
 
-    // Attempt a quick GPS check ONLY to identify which registered building the user is inside
+    // Step 1: Attempt GPS strictly to identify an enclosing registered building
     let coords = null;
     if (navigator.geolocation) {
       coords = await new Promise((resolve) => {
@@ -900,29 +1056,30 @@
       });
     }
 
+    // Step 2: Only trigger interactive BLE scan when user clicked Auto-Detect directly
+    const bleSightings = (!silent) ? await tryWebBluetoothScan() : [];
+
     const currentBid = Number(els["nav-building"] && els["nav-building"].value || 0) || null;
     const payload = {
       building_id: currentBid,
       ...(coords || {}),
+      ble_beacons: bleSightings,
     };
 
     const res = await CP.apiFetch("/api/locations/indoor-detect", { method: "POST", body: payload });
     if (!res.ok) {
+      setPositionConfidence("unavailable", null);
       if (!silent && statusBox) {
         statusBox.className = "alert alert-warn text-xs mt-3";
         statusBox.style.display = "flex";
-        statusBox.textContent = "Could not check indoor positioning right now. Scan a QR code or select manually.";
+        statusBox.textContent = "Could not check indoor positioning right now. Install/configure BLE beacons or use manual/QR fallback.";
       }
       return;
     }
 
     const d = res.data || {};
-    // If real BLE beacon matched an exact indoor node
     if (d.indoor_identified && d.node_id && d.building_id) {
-      els["nav-building"].value = String(d.building_id);
-      await onBuildingChange({ startNodeId: d.node_id, floorId: d.floor_id });
-      setSourceBadge("BLE Beacon Detected");
-      if (map && map.focusOnNode) map.focusOnNode(d.node_id, 1.32);
+      await applyLiveIndoorFix(d, { isUpdate: false });
       if (statusBox) {
         statusBox.className = "alert alert-info text-xs mt-3";
         statusBox.style.display = "flex";
@@ -932,30 +1089,26 @@
       return;
     }
 
-    // If GPS matched a registered building's campus radius, auto-select the BUILDING only (never fake floor/room!)
+    setPositionConfidence(d.position_confidence || "unavailable", d.confidence_score || null);
+
+    // Auto-select the BUILDING only if GPS confirms user is inside its campus radius
     if (!currentBid && d.matched_building && d.matched_building.building_id) {
       const mb = d.matched_building;
       els["nav-building"].value = String(mb.building_id);
       await onBuildingChange();
-      updateCurrentIndoorSummary(`Inside ${mb.name} — scan a QR code for your floor & room`);
+      updateCurrentIndoorSummary(`Inside ${mb.name} — indoor positioning infrastructure required`);
     }
 
     if (silent && !d.matched_building) return;
 
     if (statusBox) {
-      const hasBleApi = typeof navigator !== "undefined" && "bluetooth" in navigator;
-      const bleNote = d.has_ble_beacons_configured
-        ? `${d.ble_beacon_count} BLE beacon(s) are registered for this building.`
-        : (hasBleApi
-          ? "No BLE beacon UUIDs are registered for this building yet."
-          : "Web Bluetooth BLE positioning is unavailable in this browser.");
       statusBox.className = "alert alert-warn text-xs mt-3";
       statusBox.style.display = "flex";
       statusBox.innerHTML =
-        `<div><strong>Exact Floor &amp; Room Not Auto-Detected</strong></div>` +
-        `<div style="margin-top:4px;">${CP.escapeHtml(d.message || "")} ${CP.escapeHtml(bleNote)} Standard browsers cannot read Wi-Fi signal strengths (RSSI), and outdoor GPS is never used to guess your exact indoor floor or room.</div>` +
+        `<div><strong>Indoor Floor &amp; Room Unavailable</strong></div>` +
+        `<div style="margin-top:4px;">${CP.escapeHtml(d.message || "")}</div>` +
         `<div class="flex flex-wrap gap-2 mt-2">` +
-        `<button type="button" class="btn btn-primary btn-sm" id="fallback-scan-qr-btn">Scan QR Code Instead</button>` +
+        `<button type="button" class="btn btn-primary btn-sm" id="fallback-scan-qr-btn">Scan QR Fallback</button>` +
         `<button type="button" class="btn btn-outline btn-sm" id="fallback-manual-start-btn">Select Manually</button>` +
         `</div>`;
       const scanBtn = document.getElementById("fallback-scan-qr-btn");
@@ -2121,6 +2274,13 @@
     if (els["btn-start-opt-detect"]) {
       els["btn-start-opt-detect"].addEventListener("click", () => checkIndoorPositioningAvailability({ silent: false }));
     }
+    if (els["btn-toggle-live-tracking"]) {
+      els["btn-toggle-live-tracking"].addEventListener("click", () => {
+        if (liveTrackActive) stopContinuousIndoorTracking();
+        else startContinuousIndoorTracking();
+      });
+    }
+    window.addEventListener("pagehide", stopContinuousIndoorTracking);
     if (els["indoor-dest-search"]) {
       els["indoor-dest-search"].addEventListener("input", (e) => {
         state.destSearchQuery = e.target.value;

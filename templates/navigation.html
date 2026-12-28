@@ -238,19 +238,34 @@
           </div>
 
           <div class="start-options-grid">
-            <button id="btn-start-opt-qr" class="start-option-card" type="button">
-              <span class="start-opt-badge">Option A</span>
-              <strong>Scan QR Code</strong>
-              <span class="text-xs text-muted">Scan one nearby QR marker for exact floor &amp; position.</span>
+            <button id="btn-start-opt-detect" class="start-option-card active" type="button">
+              <span class="start-opt-badge">Automatic</span>
+              <strong>Auto-Detect Indoor Position</strong>
+              <span class="text-xs text-muted">Detect building + live BLE / Wi-Fi positioning (no QR needed).</span>
             </button>
-            <button id="btn-start-opt-detect" class="start-option-card" type="button">
-              <span class="start-opt-badge">Option B</span>
-              <strong>Detect My Location</strong>
-              <span class="text-xs text-muted">Auto-check building GPS &amp; BLE / Wi-Fi positioning.</span>
+            <button id="btn-start-opt-qr" class="start-option-card" type="button">
+              <span class="start-opt-badge">Optional Fallback</span>
+              <strong>Scan QR Code</strong>
+              <span class="text-xs text-muted">Use a registered QR marker if beacons are unavailable.</span>
             </button>
           </div>
 
+          <div class="flex flex-wrap items-center justify-between gap-2 mt-2">
+            <span id="position-confidence-pill" class="badge badge-grey">Confidence: Unavailable</span>
+            <button id="btn-toggle-live-tracking" class="btn btn-outline btn-sm" type="button" aria-pressed="false">Start Live Tracking</button>
+          </div>
+
           <div id="indoor-detect-status" class="alert alert-warn text-xs mt-3" style="display:none;flex-direction:column;margin-bottom:0;" role="status" aria-live="polite"></div>
+
+          <details class="mt-2">
+            <summary class="text-xs" style="cursor:pointer;color:var(--text-muted);font-weight:600;">Hardware &amp; Infrastructure Requirements</summary>
+            <ul class="text-xs text-muted" style="margin:6px 0 0 18px;padding:0;line-height:1.55;">
+              <li><strong>BLE Beacons:</strong> Install iBeacon/Eddystone beacons every 8–12 m and map UUIDs + floor coordinates in Admin Studio.</li>
+              <li><strong>Wi-Fi RTT / Fingerprinting:</strong> Requires an Android companion app (802.11mc) or RTLS gateway; web browsers block raw Wi-Fi RSSI scans.</li>
+              <li><strong>Compatibility:</strong> Web Bluetooth requires HTTPS and user permission (Chromium Android/Desktop; limited on iOS Safari).</li>
+              <li><strong>Accuracy:</strong> Outdoor GPS only identifies your building — never your indoor floor or room.</li>
+            </ul>
+          </details>
 
           <!-- Manual Building & Starting Point Fallback (collapsible like Outdoor's Enter Manually) -->
           <details id="indoor-manual-fallback" class="mt-3" open>
@@ -533,7 +548,7 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228d"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261228e"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},

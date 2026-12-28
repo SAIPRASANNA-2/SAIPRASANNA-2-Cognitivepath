@@ -191,15 +191,22 @@
     state.edges = gRes.ok ? gRes.data.edges : [];
 
     const floorOpts = state.floors.map((f) => `<option value="${f.id}">${CP.escapeHtml(f.label)} (L${f.floor_number})</option>`).join("");
-    ["upload-floor-select", "room-floor-select", "lm-floor-select", "node-floor-select"].forEach((id) => {
-      document.getElementById(id).innerHTML = floorOpts;
+    ["upload-floor-select", "room-floor-select", "lm-floor-select", "node-floor-select", "pos-floor-select"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = floorOpts;
     });
 
     const nodeOpts = `<option value="">— None —</option>` + state.nodes.map(
       (n) => `<option value="${n.id}">#${n.id} ${CP.escapeHtml(n.label)} (${CP.escapeHtml(n.floor_label)})</option>`
     ).join("");
-    document.getElementById("room-node-select").innerHTML = nodeOpts;
-    document.getElementById("lm-node-select").innerHTML = nodeOpts;
+    ["room-node-select", "lm-node-select", "ble-node-select", "wifi-node-select"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.innerHTML = nodeOpts;
+    });
+    if (state.floors.length) {
+      const pf = document.getElementById("pos-floor-select");
+      if (pf && pf.value) loadFloorPositioning(Number(pf.value));
+    }
     const reqNodeOpts = state.nodes.map(
       (n) => `<option value="${n.id}">#${n.id} ${CP.escapeHtml(n.label)} (${CP.escapeHtml(n.floor_label)})</option>`
     ).join("");
@@ -394,7 +401,75 @@
     document.getElementById("edit-bldg-modal").classList.add("open");
   }
 
+  async function loadFloorPositioning(floorId) {
+    const out = document.getElementById("adm-positioning-lists");
+    if (!out || !floorId) return;
+    const res = await CP.apiFetch(`/api/admin/floors/${floorId}/positioning`);
+    if (!res.ok) {
+      out.textContent = "Unable to load positioning data for this floor.";
+      return;
+    }
+    const ble = res.data.ble_beacons || [];
+    const fps = res.data.wifi_fingerprints || [];
+    let html = "";
+    if (!ble.length && !fps.length) {
+      out.innerHTML = `<div class="text-sm text-muted">No BLE beacons or Wi-Fi fingerprints configured on ${CP.escapeHtml(res.data.floor.label)} yet.</div>`;
+      return;
+    }
+    if (ble.length) {
+      html += `<div class="mb-2"><strong>BLE Beacons (${ble.length})</strong><div class="table-wrap mt-1"><table><thead><tr><th>Beacon ID</th><th>Label</th><th>(X, Y)</th><th>TX</th><th>Node</th><th></th></tr></thead><tbody>` +
+        ble.map((b) => `<tr><td class="mono text-xs">${CP.escapeHtml(b.beacon_id)}</td><td>${CP.escapeHtml(b.label)}</td><td class="mono text-xs">${b.svg_x ?? "—"}, ${b.svg_y ?? "—"}</td><td class="mono">${b.tx_power ?? -59} dBm</td><td>${b.node_id ? "#" + b.node_id : "—"}</td><td><button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-ble="${CP.escapeHtml(b.beacon_id)}">Remove</button></td></tr>`).join("") +
+        `</tbody></table></div></div>`;
+    }
+    if (fps.length) {
+      html += `<div><strong>Wi-Fi Fingerprints (${fps.length})</strong><div class="table-wrap mt-1"><table><thead><tr><th>ID</th><th>Label</th><th>(X, Y)</th><th>APs</th><th>Node</th><th></th></tr></thead><tbody>` +
+        fps.map((f) => `<tr><td class="mono text-xs">${CP.escapeHtml(f.fp_id)}</td><td>${CP.escapeHtml(f.label)}</td><td class="mono text-xs">${f.svg_x ?? "—"}, ${f.svg_y ?? "—"}</td><td>${Object.keys(f.aps || {}).length}</td><td>${f.node_id ? "#" + f.node_id : "—"}</td><td><button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-fp="${CP.escapeHtml(f.fp_id)}">Remove</button></td></tr>`).join("") +
+        `</tbody></table></div></div>`;
+    }
+    out.innerHTML = html;
+    out.querySelectorAll("[data-del-ble]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const dr = await CP.apiFetch(`/api/admin/floors/${floorId}/positioning/ble/${encodeURIComponent(btn.dataset.delBle)}`, { method: "DELETE" });
+        if (dr.ok) { CP.toast("BLE beacon removed."); loadFloorPositioning(floorId); }
+      });
+    });
+    out.querySelectorAll("[data-del-fp]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const dr = await CP.apiFetch(`/api/admin/floors/${floorId}/positioning/wifi/${encodeURIComponent(btn.dataset.delFp)}`, { method: "DELETE" });
+        if (dr.ok) { CP.toast("Wi-Fi fingerprint removed."); loadFloorPositioning(floorId); }
+      });
+    });
+  }
+
   function bindForms() {
+    const posFloorSel = document.getElementById("pos-floor-select");
+    if (posFloorSel) posFloorSel.addEventListener("change", () => loadFloorPositioning(Number(posFloorSel.value)));
+    const bleForm = document.getElementById("form-ble-beacon");
+    if (bleForm) {
+      bleForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fid = Number(document.getElementById("pos-floor-select").value);
+        const res = await CP.apiFetch(`/api/admin/floors/${fid}/positioning/ble`, { method: "POST", body: formToJson(e.target) });
+        if (res.ok) { CP.toast("BLE beacon saved."); e.target.reset(); loadFloorPositioning(fid); }
+        else CP.toast(res.data.error || "Failed to save BLE beacon.", "error");
+      });
+    }
+    const wifiForm = document.getElementById("form-wifi-fp");
+    if (wifiForm) {
+      wifiForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const fid = Number(document.getElementById("pos-floor-select").value);
+        const raw = formToJson(e.target);
+        let aps = null;
+        try { aps = JSON.parse(raw.aps_json || "{}"); } catch (_) { CP.toast("Invalid JSON in AP RSSI Map.", "error"); return; }
+        const res = await CP.apiFetch(`/api/admin/floors/${fid}/positioning/wifi`, {
+          method: "POST",
+          body: { label: raw.label, node_id: raw.node_id, svg_x: raw.svg_x, svg_y: raw.svg_y, aps },
+        });
+        if (res.ok) { CP.toast("Wi-Fi fingerprint saved."); e.target.reset(); loadFloorPositioning(fid); }
+        else CP.toast(res.data.error || "Failed to save fingerprint.", "error");
+      });
+    }
     document.getElementById("btn-bldg-use-gps").addEventListener("click", () => {
       if (!navigator.geolocation) {
         CP.toast("Geolocation unavailable in this browser.", "warn");
@@ -586,7 +661,11 @@
       onMapClick: ({ x, y }) => {
         document.getElementById("node-x").value = x;
         document.getElementById("node-y").value = y;
-        document.getElementById("adm-click-coords").textContent = `Picked coordinate: svg_x = ${x}, svg_y = ${y} (copied into Add Node form).`;
+        const bx = document.getElementById("ble-x"); const by = document.getElementById("ble-y");
+        const wx = document.getElementById("wifi-x"); const wy = document.getElementById("wifi-y");
+        if (bx) bx.value = x; if (by) by.value = y;
+        if (wx) wx.value = x; if (wy) wy.value = y;
+        document.getElementById("adm-click-coords").textContent = `Picked coordinate: svg_x = ${x}, svg_y = ${y} (copied into Add Node & Positioning forms).`;
       },
     });
     document.getElementById("admin-building-filter").addEventListener("change", (e) => {

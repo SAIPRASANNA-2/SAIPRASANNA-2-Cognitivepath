@@ -50,16 +50,13 @@ def api_eval_gps():
 @locations_bp.route("/locations/indoor-detect", methods=["POST"])
 def api_indoor_detect():
     """
-    Honest indoor current-location detection endpoint:
-      1. If real BLE beacon sightings are supplied (from Web Bluetooth or an installed gateway),
-         match against registered beacon IDs in `floors.calibration_json` (`ble_beacons`)
-         or `landmarks.qr_code_value`. ONLY returns indoor_identified=True on an exact match.
-      2. If outdoor GPS coordinates are supplied, identify whether the user is inside a
-         registered building's campus radius (`within_campus_radius`).
-         NEVER claims GPS alone identifies an exact indoor floor, room, or corridor.
+    Real multi-signal automatic indoor positioning endpoint:
+      - Uses GPS strictly to identify an enclosing registered building (`include_demo=False`).
+      - Uses real Wi-Fi RTT, BLE beacon RSSI, or Wi-Fi fingerprint measurements to estimate
+        floor, (svg_x, svg_y), nearest valid navigation node, and confidence score.
+      - NEVER fabricates indoor floor/room positions when signals are missing or weak.
     """
-    import json as _json
-    from models.building import get_building, list_floors
+    from services.indoor_positioning_service import resolve_indoor_position
 
     data = get_json_body()
     raw_bid = data.get("building_id")
@@ -70,124 +67,71 @@ def api_indoor_detect():
         except (TypeError, ValueError):
             return jsonify({"ok": False, "error": "Invalid building_id."}), 400
 
-    lat = data.get("latitude")
-    lon = data.get("longitude")
-    acc = data.get("accuracy")
-    gps_eval = None
-    matched_building = None
-
-    if lat not in (None, "") and lon not in (None, ""):
+    lat = lon = acc_f = None
+    if data.get("latitude") not in (None, "") and data.get("longitude") not in (None, ""):
         try:
-            lat_f = float(lat)
-            lon_f = float(lon)
-            acc_f = float(acc) if acc not in (None, "") else None
-            if -90.0 <= lat_f <= 90.0 and -180.0 <= lon_f <= 180.0:
-                gps_eval = evaluate_outdoor_position(lat_f, lon_f, acc_f, include_demo=False)
-                matched_building = gps_eval.get("matched_building")
-                if building_id is None and matched_building:
-                    building_id = matched_building["building_id"]
+            lat = float(data.get("latitude"))
+            lon = float(data.get("longitude"))
+            acc_f = float(data.get("accuracy")) if data.get("accuracy") not in (None, "") else None
         except (TypeError, ValueError):
-            pass
+            lat = lon = acc_f = None
 
-    # Check if building has real registered BLE beacons or QR landmarks
-    target_building = get_building(building_id) if building_id else None
-    floors = list_floors(building_id) if building_id else []
-    landmarks = list_landmarks(building_id=building_id) if building_id else []
-    qr_landmarks = [lm for lm in landmarks if lm.get("qr_code_value") and lm.get("node_id")]
+    result = resolve_indoor_position(
+        building_id=building_id,
+        latitude=lat,
+        longitude=lon,
+        accuracy_m=acc_f,
+        ble_beacons_obs=data.get("ble_beacons") if isinstance(data.get("ble_beacons"), list) else None,
+        wifi_aps_obs=data.get("wifi_aps") if isinstance(data.get("wifi_aps"), list) else None,
+        wifi_rtt_obs=data.get("wifi_rtt") if isinstance(data.get("wifi_rtt"), list) else None,
+        include_demo=False,
+    )
+    return jsonify(result)
 
-    registered_beacons = []
-    for f in floors:
-        try:
-            cal = _json.loads(f.get("calibration_json") or "{}")
-        except (TypeError, ValueError):
-            cal = {}
-        for b in (cal.get("ble_beacons") or []):
-            if isinstance(b, dict) and b.get("beacon_id") and b.get("node_id"):
-                registered_beacons.append(
-                    {
-                        "beacon_id": str(b["beacon_id"]).strip().lower(),
-                        "node_id": int(b["node_id"]),
-                        "label": str(b.get("label") or f["label"]),
-                        "floor_id": f["id"],
-                        "floor_number": f["floor_number"],
-                        "floor_label": f["label"],
-                    }
-                )
 
-    # Match real BLE sightings if provided (strongest RSSI wins)
-    sightings = data.get("ble_beacons") or []
-    best_match = None
-    best_rssi = -999
-    if isinstance(sightings, list) and registered_beacons:
-        beacon_map = {b["beacon_id"]: b for b in registered_beacons}
-        for s in sightings:
-            if not isinstance(s, dict):
-                continue
-            sid = str(s.get("beacon_id") or s.get("uuid") or s.get("id") or "").strip().lower()
-            if not sid or sid not in beacon_map:
-                continue
-            try:
-                rssi = float(s.get("rssi", -90))
-            except (TypeError, ValueError):
-                rssi = -90.0
-            if rssi > best_rssi:
-                best_rssi = rssi
-                best_match = beacon_map[sid]
+@locations_bp.route("/locations/indoor-position/update", methods=["POST"])
+def api_indoor_position_update():
+    """
+    Continuous indoor position update & route-deviation evaluation endpoint.
+    Called whenever new live BLE / Wi-Fi RTT / Wi-Fi fingerprint readings arrive.
+    """
+    from services.indoor_positioning_service import resolve_indoor_position
 
-    if best_match and target_building:
-        return jsonify(
-            {
-                "ok": True,
-                "indoor_identified": True,
-                "method": "BLE Beacon Positioning",
-                "source_label": "BLE Beacon Detected",
-                "building_id": target_building["id"],
-                "building_name": target_building["name"],
-                "floor_id": best_match["floor_id"],
-                "floor_number": best_match["floor_number"],
-                "floor_label": best_match["floor_label"],
-                "node_id": best_match["node_id"],
-                "label": best_match["label"],
-                "rssi": best_rssi,
-                "has_ble_beacons_configured": True,
-                "qr_landmarks_available": len(qr_landmarks),
-                "message": f"Indoor position detected via BLE beacon near {best_match['label']} on {best_match['floor_label']}.",
-            }
+    data = get_json_body()
+    try:
+        building_id = int(data.get("building_id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Valid building_id is required."}), 400
+
+    result = resolve_indoor_position(
+        building_id=building_id,
+        ble_beacons_obs=data.get("ble_beacons") if isinstance(data.get("ble_beacons"), list) else None,
+        wifi_aps_obs=data.get("wifi_aps") if isinstance(data.get("wifi_aps"), list) else None,
+        wifi_rtt_obs=data.get("wifi_rtt") if isinstance(data.get("wifi_rtt"), list) else None,
+        include_demo=False,
+    )
+
+    prev_floor_id = data.get("previous_floor_id")
+    route_node_ids = data.get("active_route_node_ids") or []
+    try:
+        prev_floor_int = int(prev_floor_id) if prev_floor_id not in (None, "") else None
+        route_nodes_set = {int(n) for n in route_node_ids}
+    except (TypeError, ValueError):
+        prev_floor_int = None
+        route_nodes_set = set()
+
+    if result.get("indoor_identified") and result.get("node_id") is not None:
+        result["floor_changed"] = (
+            prev_floor_int is not None and int(result["floor_id"]) != prev_floor_int
         )
-
-    if target_building and not registered_beacons:
-        reason = (
-            f"Building detected: {target_building['name']}. "
-            "No BLE beacons are configured for this building yet, and browser GPS cannot determine your exact indoor floor or room. "
-            f"{'Scan one of ' + str(len(qr_landmarks)) + ' registered QR code(s)' if qr_landmarks else 'Select your starting room/corridor manually'} to set your exact starting position."
-        )
-    elif target_building and registered_beacons and not sightings:
-        reason = (
-            f"{target_building['name']} has {len(registered_beacons)} BLE beacon(s) registered, "
-            "but no live BLE beacon signal was received from this browser."
+        result["off_route"] = (
+            bool(route_nodes_set) and int(result["node_id"]) not in route_nodes_set
         )
     else:
-        reason = (
-            "Your exact indoor floor and room could not be detected automatically. "
-            "Outdoor GPS alone cannot determine indoor location. Scan a registered QR code or select your building and starting point manually."
-        )
+        result["floor_changed"] = False
+        result["off_route"] = False
 
-    return jsonify(
-        {
-            "ok": True,
-            "indoor_identified": False,
-            "method": "Unavailable",
-            "source_label": "Indoor Location Unavailable",
-            "matched_building": matched_building,
-            "building_id": target_building["id"] if target_building else None,
-            "building_name": target_building["name"] if target_building else "",
-            "has_ble_beacons_configured": len(registered_beacons) > 0,
-            "ble_beacon_count": len(registered_beacons),
-            "qr_landmarks_available": len(qr_landmarks),
-            "gps_evaluated": bool(gps_eval),
-            "message": reason,
-        }
-    )
+    return jsonify(result)
 
 
 @locations_bp.route("/geo/status", methods=["GET"])

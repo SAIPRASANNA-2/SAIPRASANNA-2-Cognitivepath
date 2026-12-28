@@ -83,6 +83,9 @@ def api_create_session():
     if start_source not in (
         "GPS Detected",
         "Camera Landmark Identified",
+        "BLE Beacon Detected",
+        "Wi-Fi Position Detected",
+        "Wi-Fi RTT Detected",
         "Manually Selected",
         "Indoor Location Unavailable",
     ):

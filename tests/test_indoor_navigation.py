@@ -303,10 +303,12 @@ class IndoorNavigationTests(unittest.TestCase):
             "indoor_identified": False,
         }
 
-        with patch("routes.locations.evaluate_outdoor_position", return_value=fake_eval) as mock_eval, \
-             patch("models.building.get_building", return_value=fake_bldg), \
-             patch("models.building.list_floors", return_value=fake_floors), \
-             patch("routes.locations.list_landmarks", return_value=[]):
+        fake_nodes = [{"id": 305, "floor_id": 101, "floor_number": 3, "floor_label": "Third Floor", "label": "Room 305 Corridor", "svg_x": 300, "svg_y": 300}]
+        with patch("services.indoor_positioning_service.evaluate_outdoor_position", return_value=fake_eval) as mock_eval, \
+             patch("services.indoor_positioning_service.get_building", return_value=fake_bldg), \
+             patch("services.indoor_positioning_service.list_floors", return_value=fake_floors), \
+             patch("services.indoor_positioning_service.list_landmarks", return_value=[]), \
+             patch("services.indoor_positioning_service.get_building_graph", return_value=(fake_nodes, [])):
             # GPS-only MUST pass include_demo=False and return indoor_identified=False
             r1 = client.post("/api/locations/indoor-detect", json={"latitude": 9.575, "longitude": 77.681, "accuracy": 18})
             self.assertEqual(r1.status_code, 200)

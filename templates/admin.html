@@ -272,7 +272,7 @@
       </div>
     </div>
 
-    <div class="card">
+    <div class="card mb-3">
       <h2 class="card-title mb-3">Navigation Edges &amp; Blocked Path Control</h2>
       <div class="table-wrap">
         <table>
@@ -280,6 +280,48 @@
           <tbody id="adm-edges-tbody"></tbody>
         </table>
       </div>
+    </div>
+
+    <!-- Indoor Positioning Infrastructure (BLE Beacons & Wi-Fi Fingerprints) -->
+    <div class="card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Indoor Positioning Infrastructure (BLE / Wi-Fi)</h2>
+          <p class="card-subtitle">Map physical BLE beacon IDs and calibrated Wi-Fi RSSI fingerprints to floor coordinates for QR-free automatic indoor positioning.</p>
+        </div>
+        <select id="pos-floor-select" class="form-control" style="width:auto;min-width:190px;" aria-label="Floor for positioning calibration"></select>
+      </div>
+      <div class="dash-grid mb-3">
+        <form id="form-ble-beacon">
+          <h3 class="card-title text-sm mb-2">Register BLE Beacon</h3>
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">Beacon ID / UUID</label><input class="form-control" name="beacon_id" required placeholder="e.g. e2c56db5-dffb-48d2-b060" /></div>
+            <div class="form-group"><label class="form-label">Label</label><input class="form-control" name="label" placeholder="e.g. 3rd Floor Elevator Lobby" /></div>
+          </div>
+          <div class="form-row-3">
+            <div class="form-group"><label class="form-label">SVG X</label><input class="form-control" type="number" step="any" name="svg_x" id="ble-x" value="500" /></div>
+            <div class="form-group"><label class="form-label">SVG Y</label><input class="form-control" type="number" step="any" name="svg_y" id="ble-y" value="310" /></div>
+            <div class="form-group"><label class="form-label">TX Power (dBm)</label><input class="form-control" type="number" step="1" name="tx_power" value="-59" /></div>
+          </div>
+          <div class="form-group"><label class="form-label">Linked Nav Node</label><select class="form-control" name="node_id" id="ble-node-select"></select></div>
+          <button class="btn btn-primary btn-sm" type="submit">Save BLE Beacon</button>
+        </form>
+
+        <form id="form-wifi-fp">
+          <h3 class="card-title text-sm mb-2">Register Wi-Fi Fingerprint (WKNN)</h3>
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">Fingerprint Label</label><input class="form-control" name="label" required placeholder="e.g. Room 305 Corridor" /></div>
+            <div class="form-group"><label class="form-label">Linked Nav Node</label><select class="form-control" name="node_id" id="wifi-node-select"></select></div>
+          </div>
+          <div class="form-row">
+            <div class="form-group"><label class="form-label">SVG X</label><input class="form-control" type="number" step="any" name="svg_x" id="wifi-x" value="500" /></div>
+            <div class="form-group"><label class="form-label">SVG Y</label><input class="form-control" type="number" step="any" name="svg_y" id="wifi-y" value="310" /></div>
+          </div>
+          <div class="form-group"><label class="form-label">AP RSSI Map (JSON)</label><textarea class="form-control mono text-xs" name="aps_json" rows="2" required placeholder='{"aa:bb:cc:11:22:33": -58, "aa:bb:cc:44:55:66": -71}'></textarea></div>
+          <button class="btn btn-navy btn-sm" type="submit">Save Wi-Fi Fingerprint</button>
+        </form>
+      </div>
+      <div id="adm-positioning-lists" class="text-sm text-muted">Select a floor above to view configured BLE beacons and Wi-Fi fingerprints.</div>
     </div>
   </section>
 
@@ -439,6 +481,6 @@
     </form>
   </div>
 </div>
-<script src="{{ url_for('static', filename='js/map.js') }}?v=20261228b"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261228b"></script>
+<script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261228e"></script>
 {% endblock %}

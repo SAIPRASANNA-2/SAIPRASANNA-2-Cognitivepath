@@ -390,6 +390,143 @@ def api_update_floor(floor_id: int):
     return jsonify({"ok": True, "id": floor_id})
 
 
+# ---------------- Floor Indoor Positioning Infrastructure (BLE / Wi-Fi) ----------------
+def _read_floor_calibration(sb, floor_id: int):
+    rows = sb.table("floors").select("id, building_id, floor_number, label, calibration_json").eq("id", floor_id).limit(1).execute().data
+    if not rows:
+        return None, {}
+    raw = rows[0].get("calibration_json") or "{}"
+    try:
+        cal = json.loads(raw) if isinstance(raw, str) else (raw if isinstance(raw, dict) else {})
+    except (TypeError, ValueError):
+        cal = {}
+    return rows[0], cal
+
+
+@admin_bp.route("/floors/<int:floor_id>/positioning", methods=["GET"])
+@admin_required
+def api_get_floor_positioning(floor_id: int):
+    sb = get_supabase_admin()
+    floor, cal = _read_floor_calibration(sb, floor_id)
+    if not floor:
+        return jsonify({"ok": False, "error": "Floor not found."}), 404
+    return jsonify(
+        {
+            "ok": True,
+            "floor": {k: floor[k] for k in ("id", "building_id", "floor_number", "label")},
+            "ble_beacons": list(cal.get("ble_beacons") or []),
+            "wifi_fingerprints": list(cal.get("wifi_fingerprints") or []),
+            "wifi_rtt_aps": list(cal.get("wifi_rtt_aps") or []),
+        }
+    )
+
+
+@admin_bp.route("/floors/<int:floor_id>/positioning/ble", methods=["POST"])
+@admin_required
+def api_add_floor_ble_beacon(floor_id: int):
+    data = get_json_body()
+    beacon_id = (data.get("beacon_id") or "").strip().lower()
+    if len(beacon_id) < 3:
+        return jsonify({"ok": False, "error": "Beacon ID / UUID is required."}), 400
+    sb = get_supabase_admin()
+    floor, cal = _read_floor_calibration(sb, floor_id)
+    if not floor:
+        return jsonify({"ok": False, "error": "Floor not found."}), 404
+    node_id = int(data["node_id"]) if data.get("node_id") not in (None, "") else None
+    if node_id is not None and not _verify_node_in_building(sb, node_id, floor["building_id"]):
+        return jsonify({"ok": False, "error": "Linked node does not belong to this building."}), 400
+    try:
+        svg_x = float(data["svg_x"]) if data.get("svg_x") not in (None, "") else None
+        svg_y = float(data["svg_y"]) if data.get("svg_y") not in (None, "") else None
+        tx_power = float(data.get("tx_power") or -59.0)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Coordinates and TX power must be numeric."}), 400
+
+    beacons = [b for b in (cal.get("ble_beacons") or []) if str(b.get("beacon_id", "")).strip().lower() != beacon_id]
+    entry = {
+        "beacon_id": beacon_id,
+        "label": (data.get("label") or f"{floor['label']} Beacon").strip(),
+        "node_id": node_id,
+        "svg_x": svg_x,
+        "svg_y": svg_y,
+        "tx_power": tx_power,
+    }
+    beacons.append(entry)
+    cal["ble_beacons"] = beacons
+    sb.table("floors").update({"calibration_json": json.dumps(cal)}).eq("id", floor_id).execute()
+    return jsonify({"ok": True, "beacon": entry, "ble_beacons": beacons}), 201
+
+
+@admin_bp.route("/floors/<int:floor_id>/positioning/ble/<path:beacon_id>", methods=["DELETE"])
+@admin_required
+def api_delete_floor_ble_beacon(floor_id: int, beacon_id: str):
+    sb = get_supabase_admin()
+    floor, cal = _read_floor_calibration(sb, floor_id)
+    if not floor:
+        return jsonify({"ok": False, "error": "Floor not found."}), 404
+    target = beacon_id.strip().lower()
+    beacons = [b for b in (cal.get("ble_beacons") or []) if str(b.get("beacon_id", "")).strip().lower() != target]
+    cal["ble_beacons"] = beacons
+    sb.table("floors").update({"calibration_json": json.dumps(cal)}).eq("id", floor_id).execute()
+    return jsonify({"ok": True, "ble_beacons": beacons})
+
+
+@admin_bp.route("/floors/<int:floor_id>/positioning/wifi", methods=["POST"])
+@admin_required
+def api_add_floor_wifi_fingerprint(floor_id: int):
+    data = get_json_body()
+    label = (data.get("label") or "").strip()
+    aps = data.get("aps")
+    if not isinstance(aps, dict) or not aps:
+        return jsonify({"ok": False, "error": "Provide a JSON object mapping BSSID -> RSSI dBm in `aps`."}), 400
+    cleaned_aps = {}
+    for k, v in aps.items():
+        try:
+            rssi = float(v)
+        except (TypeError, ValueError):
+            continue
+        if -110.0 <= rssi <= 0.0:
+            cleaned_aps[str(k).strip().lower()] = rssi
+    if not cleaned_aps:
+        return jsonify({"ok": False, "error": "At least one valid BSSID/RSSI (-110 to 0 dBm) entry is required."}), 400
+
+    sb = get_supabase_admin()
+    floor, cal = _read_floor_calibration(sb, floor_id)
+    if not floor:
+        return jsonify({"ok": False, "error": "Floor not found."}), 404
+    node_id = int(data["node_id"]) if data.get("node_id") not in (None, "") else None
+    if node_id is not None and not _verify_node_in_building(sb, node_id, floor["building_id"]):
+        return jsonify({"ok": False, "error": "Linked node does not belong to this building."}), 400
+
+    fp_id = (data.get("fp_id") or f"fp_{len(cal.get('wifi_fingerprints') or []) + 1}").strip()
+    entry = {
+        "fp_id": fp_id,
+        "label": label or f"{floor['label']} Fingerprint {fp_id}",
+        "node_id": node_id,
+        "svg_x": float(data["svg_x"]) if data.get("svg_x") not in (None, "") else None,
+        "svg_y": float(data["svg_y"]) if data.get("svg_y") not in (None, "") else None,
+        "aps": cleaned_aps,
+    }
+    fps = [f for f in (cal.get("wifi_fingerprints") or []) if f.get("fp_id") != fp_id]
+    fps.append(entry)
+    cal["wifi_fingerprints"] = fps
+    sb.table("floors").update({"calibration_json": json.dumps(cal)}).eq("id", floor_id).execute()
+    return jsonify({"ok": True, "fingerprint": entry, "wifi_fingerprints": fps}), 201
+
+
+@admin_bp.route("/floors/<int:floor_id>/positioning/wifi/<string:fp_id>", methods=["DELETE"])
+@admin_required
+def api_delete_floor_wifi_fingerprint(floor_id: int, fp_id: str):
+    sb = get_supabase_admin()
+    floor, cal = _read_floor_calibration(sb, floor_id)
+    if not floor:
+        return jsonify({"ok": False, "error": "Floor not found."}), 404
+    fps = [f for f in (cal.get("wifi_fingerprints") or []) if f.get("fp_id") != fp_id]
+    cal["wifi_fingerprints"] = fps
+    sb.table("floors").update({"calibration_json": json.dumps(cal)}).eq("id", floor_id).execute()
+    return jsonify({"ok": True, "wifi_fingerprints": fps})
+
+
 # ---------------- Rooms ----------------
 @admin_bp.route("/rooms", methods=["GET"])
 @admin_required
