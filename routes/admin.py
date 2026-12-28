@@ -1472,6 +1472,13 @@ def api_import_building_from_request(req_id: int):
     name = (rq.get("building_name") or "").strip()
     city = (req_body.get("city") or rq.get("city") or "").strip()
     state = (req_body.get("state") or rq.get("state") or "").strip()
+    raw_addr = (rq.get("address") or "").strip()
+    # Best-effort parse of "in <City>, <State>" style descriptions (e.g. Wikidata) when blank
+    if (not city or not state) and raw_addr:
+        m_loc = _re.search(r"\bin\s+([^,;]+),\s*([^,;]+)", raw_addr, flags=_re.IGNORECASE)
+        if m_loc:
+            city = city or m_loc.group(1).strip()
+            state = state or m_loc.group(2).strip()
     category = (rq.get("category") or "Other").strip()
     large_venue = any(k in category.lower() for k in ("university", "college", "hospital", "mall", "airport", "stadium", "convention"))
     code = _generate_unique_building_code(sb, name)

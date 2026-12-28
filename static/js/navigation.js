@@ -1642,12 +1642,16 @@
     // Always clear any stale position left over from previous sessions so nothing old reappears!
     CP.clearLastPosition();
 
-    // Load ONLY genuine administrator-registered buildings (excludes demo/sample rows).
-    const res = await CP.apiFetch("/api/buildings?include_demo=0");
+    // Regular users see published (active) real buildings only.
+    // Signed-in admins also see their imported draft buildings so they can preview setup immediately.
+    const isAdmin = Boolean(init.is_admin);
+    const res = await CP.apiFetch(`/api/buildings?include_demo=0${isAdmin ? "&include_draft=1" : ""}`);
     if (!res.ok) return;
     state.buildings = res.data.buildings || [];
 
-    const emptyLabel = state.buildings.length ? "Select a building" : "No registered indoor buildings yet";
+    const emptyLabel = state.buildings.length
+      ? "Select a building"
+      : (isAdmin ? "No buildings imported yet — import one below" : "Select a discovered building on the right");
     els["nav-building"].innerHTML =
       `<option value="">${emptyLabel}</option>` +
       state.buildings.map(
@@ -1740,7 +1744,17 @@
       // Selected building exists (e.g. freshly imported draft) but has no uploaded floor plan yet!
       if (els["indoor-nearby-card"]) els["indoor-nearby-card"].style.display = "block";
       if (els["indoor-floor-map-card"]) els["indoor-floor-map-card"].style.display = "block";
-      map.clear("This building has no indoor floor plans uploaded yet. Complete one-time setup in Admin Studio.");
+      map.clear(
+        init.is_admin
+          ? "No floor plans uploaded yet. Open Admin Studio to finish one-time setup."
+          : "Indoor floor plans for this building are not published yet."
+      );
+      if (els["room-inspector"] && init.is_admin) {
+        els["room-inspector"].style.display = "flex";
+        els["room-inspector"].innerHTML =
+          `<div><strong>Draft Building — One-Time Setup Needed</strong><div class="text-xs text-muted">Upload real floor plans, mark rooms/lifts/corridors, validate, and publish.</div></div>` +
+          `<a class="btn btn-primary btn-sm" href="/admin?setup_building_id=${encodeURIComponent(bid)}&step=buildings">Open Setup Wizard →</a>`;
+      }
     }
     if (state.currentNodeId && map && map.focusOnNode) {
       map.focusOnNode(state.currentNodeId, 1.25);

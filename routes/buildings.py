@@ -63,7 +63,9 @@ def api_buildings():
     city = request.args.get("city", "", type=str)
     category = request.args.get("category", "", type=str)
     include_demo = request.args.get("include_demo", "0") == "1"
-    include_draft = request.args.get("include_draft", "0") == "1"
+    # Only authenticated admins may view unpublished draft buildings on /api/buildings
+    is_admin_user = session.get("user_role") == "admin"
+    include_draft = is_admin_user and request.args.get("include_draft", "0") == "1"
     buildings = list_buildings(
         search=q,
         city=city,
