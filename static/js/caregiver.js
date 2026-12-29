@@ -531,6 +531,7 @@
 
     el("cg-history-filter").addEventListener("change", loadHistory);
     el("cg-refresh-history").addEventListener("click", loadHistory);
+    window.addEventListener("cp:sos-updated", loadHistory);
     el("cg-clear-history").addEventListener("click", async () => {
       if (!confirm("Clear all alert history records?")) return;
       const res = await CP.apiFetch("/api/alerts/history", { method: "DELETE" });

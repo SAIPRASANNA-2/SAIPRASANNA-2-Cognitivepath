@@ -808,7 +808,27 @@ def trigger_sos(
     )
     if existing:
         inc = existing[0]
-        return {"ok": True, "duplicate": True, "incident": get_incident_detail(user_id, inc["incident_code"])}, 200
+        prov_now = get_provider_status()
+        any_prov = any(prov_now[k]["configured"] for k in ("sms", "email", "push"))
+        inc_status = inc.get("status")
+        if inc_status == "alert_sent":
+            n_status = "sent"
+            s_msg = "Emergency incident already recorded and sent via a configured provider."
+        elif not any_prov and not test_mode:
+            n_status = "not_configured"
+            s_msg = "Emergency incident recorded. Remote caregiver notifications are unavailable because notification services are not configured."
+        else:
+            n_status = "failed" if inc_status == "delivery_failed" else "pending"
+            s_msg = "Emergency incident already recorded."
+        return {
+            "ok": True,
+            "duplicate": True,
+            "incident": get_incident_detail(user_id, inc["incident_code"]),
+            "notifications_status": n_status,
+            "notifications_available": any_prov or test_mode,
+            "status_message": s_msg,
+            "providers": prov_now,
+        }, 200
 
     # Simple rate limiting (max 3 new incidents per 5 minutes per user)
     cutoff = (datetime.now(timezone.utc) - timedelta(minutes=5)).strftime("%Y-%m-%d %H:%M:%S")
@@ -942,6 +962,9 @@ def trigger_sos(
     _record_status(created["id"], "sos_triggered", user_id, user_name, "SOS confirmed by user.")
     _record_status(created["id"], "notification_processing", user_id, "System", "Dispatching alerts to primary caregivers.")
 
+    prov = get_provider_status()
+    any_provider_configured = test_mode or any(prov[k]["configured"] for k in ("sms", "email", "push"))
+
     all_cgs = list_caregivers(user_id)
     primary = [c for c in all_cgs if c["priority"] == "primary" and c["is_active"]]
     subs = sb.table("push_subscriptions").select("*").eq("user_id", str(user_id)).eq("is_active", 1).execute().data or []
@@ -949,26 +972,70 @@ def trigger_sos(
     subject = f"{'[TEST] ' if test_mode else ''}EMERGENCY SOS – {user_name or 'CognitivePath User'} ({code})"
     deliveries = _dispatch_to_caregivers(created, primary, subs, subject, msg_text, is_escalation=False, test_mode=test_mode)
 
-    any_sent = any(d["status"] == "sent" for d in deliveries)
-    final_status = "alert_sent" if any_sent else "delivery_failed"
-    note = (
-        f"Provider confirmed {sum(1 for d in deliveries if d['status'] == 'sent')}/{len(deliveries)} primary notification(s)."
-        if any_sent
-        else (
-            "No active primary caregivers configured in Emergency SOS (Alert Settings emergency contact is call-only). Add a Primary Caregiver with SMS/Email enabled in Family Support."
-            if not primary
-            else "No notification provider confirmed delivery (check Twilio/Resend/VAPID configuration)."
+    sent_count = sum(1 for d in deliveries if d["status"] == "sent")
+    any_sent = sent_count > 0
+
+    if any_sent:
+        final_status = "alert_sent"
+        notifications_status = "sent"
+        status_message = f"Emergency incident recorded. Provider accepted {sent_count}/{len(deliveries)} notification(s)."
+        note = status_message
+    elif not any_provider_configured:
+        # Honest database-only state: NEVER pretend caregivers were notified and NEVER mark as broken failure
+        final_status = "sos_triggered"
+        notifications_status = "not_configured"
+        status_message = (
+            "Emergency incident recorded. Remote caregiver notifications are unavailable "
+            "because notification services are not configured."
         )
-    )
+        note = status_message
+    else:
+        final_status = "delivery_failed"
+        notifications_status = "failed"
+        status_message = (
+            "Emergency incident recorded, but no active primary caregivers are configured for remote alerts. Please call your caregiver directly."
+            if not primary
+            else "Emergency incident recorded, but notification delivery failed. Please call your caregiver directly."
+        )
+        note = status_message
+
     sb.table("emergency_incidents").update({"status": final_status, "updated_at": _utc_now()}).eq("id", created["id"]).execute()
     _record_status(created["id"], final_status, None, "System", note)
+
+    # Also mirror into existing `alert_events` so the incident appears in Family Support -> Alert History
+    try:
+        sb.table("alert_events").insert({
+            "user_id": str(user_id),
+            "alert_type": "inactivity",  # allowed by existing CHECK constraint without SQL changes
+            "title": f"Emergency SOS ({code})",
+            "message": status_message + (f" Location: {loc_label}." if (share_loc and loc_label) else " Location unavailable."),
+            "status": "triggered",
+            "building_id": bid,
+            "node_id": None,
+            "metadata_json": json.dumps({
+                "kind": "emergency_sos",
+                "incident_code": code,
+                "incident_status": final_status,
+                "notifications_status": notifications_status,
+                "location_shared": bool(share_loc),
+                "location_label": loc_label if share_loc else "",
+            }),
+            "created_at": now,
+            "resolved_at": None,
+        }).execute()
+    except Exception as exc:
+        logger.warning("Could not mirror SOS incident %s into alert_events: %s", code, exc)
 
     return {
         "ok": True,
         "duplicate": False,
         "incident": get_incident_detail(user_id, code),
         "deliveries_count": len(deliveries),
-        "sent_count": sum(1 for d in deliveries if d["status"] == "sent"),
+        "sent_count": sent_count,
+        "notifications_status": notifications_status,
+        "notifications_available": bool(any_provider_configured),
+        "status_message": status_message,
+        "providers": prov,
     }, 201
 
 

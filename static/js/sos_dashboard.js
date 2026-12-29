@@ -3,8 +3,8 @@
   function el(id) { return document.getElementById(id); }
 
   const STATUS_BADGE = {
-    sos_triggered: ["badge-danger", "SOS Triggered"],
-    notification_processing: ["badge-amber", "Notification Processing"],
+    sos_triggered: ["badge-amber", "Incident Recorded"],
+    notification_processing: ["badge-amber", "Processing"],
     alert_sent: ["badge-teal", "Alert Sent"],
     delivered: ["badge-teal", "Delivered"],
     acknowledged: ["badge-navy", "Caregiver Acknowledged"],
@@ -29,13 +29,12 @@
     const p = res.data.providers || {};
     const chip = (label, info) => {
       const ok = Boolean(info && info.configured);
-      const missing = (info && info.missing && info.missing.length) ? ` (missing: ${info.missing.join(", ")})` : "";
-      return `<span class="badge ${ok ? "badge-teal" : "badge-grey"}" title="${CP.escapeHtml(missing)}">${CP.escapeHtml(label)}: ${ok ? "Configured" : "Not configured"}${CP.escapeHtml(missing)}</span>`;
+      return `<span class="badge ${ok ? "badge-teal" : "badge-grey"}">${CP.escapeHtml(label)}: ${ok ? "Ready" : "Not configured"}</span>`;
     };
     box.innerHTML =
-      chip("SMS · Twilio", p.sms) +
-      chip("Email · Resend", p.email) +
-      chip("Web Push · VAPID", p.push);
+      chip("SMS", p.sms) +
+      chip("Email", p.email) +
+      chip("Push", p.push);
   }
 
   function showMigrationBanner(msg) {
@@ -121,7 +120,11 @@
             : "badge-grey";
         const errTitle = d.error_message ? ` title="${CP.escapeHtml(d.error_message)}"` : "";
         return `<span class="badge ${cls}"${errTitle} style="font-size:0.64rem;margin:2px 4px 0 0;">${CP.escapeHtml(d.caregiver_name)} · ${CP.escapeHtml(d.channel.toUpperCase())}: ${CP.escapeHtml(d.status.replace(/_/g, " "))}</span>`;
-      }).join("") || `<span class="text-xs text-muted">No delivery records.</span>`;
+      }).join("") || (
+        inc.status === "sos_triggered"
+          ? `<span class="text-xs text-muted">Remote caregiver notifications unavailable (services not configured).</span>`
+          : `<span class="text-xs text-muted">No delivery records.</span>`
+      );
       const isOpen = inc.status !== "resolved";
       return `
         <div class="card card-compact mb-2" id="incident-${CP.escapeHtml(inc.incident_code)}" style="background:var(--bg-surface);">

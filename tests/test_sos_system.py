@@ -361,6 +361,69 @@ class SosSystemTests(unittest.TestCase):
             self.assertEqual(code, 201)
             self.assertIsNone(res["incident"]["building_id"])
 
+    def test_database_only_sos_workflow_no_providers_configured(self):
+        mem = _MemSB({
+            "caregiver_contacts": [
+                {"id": 1, "user_id": "u-dbonly", "name": "Caregiver One", "phone": "+919876543210", "email": "c@example.com", "priority": "primary", "notify_sms": 1, "notify_email": 1, "notify_push": 1, "is_active": 1},
+            ],
+            "alert_events": [],
+        })
+        with patch("services.sos_service.get_supabase_admin", return_value=mem), \
+             patch.dict("os.environ", {}, clear=True):
+            # 1. Consent declined -> location NOT saved; honest not_configured status; mirrored to alert_events
+            res, code = trigger_sos("u-dbonly", "Bob", {
+                "idempotency_key": "dbonly-key-001",
+                "share_location": False,
+                "latitude": 9.5743,
+                "longitude": 77.6761,
+            }, test_mode=False)
+            self.assertEqual(code, 201)
+            self.assertFalse(res["notifications_available"])
+            self.assertEqual(res["notifications_status"], "not_configured")
+            self.assertEqual(res["sent_count"], 0)
+            self.assertIn("not configured", res["status_message"].lower())
+            self.assertEqual(res["incident"]["status"], "sos_triggered")
+            self.assertEqual(res["incident"]["location_shared"], 0)
+            self.assertIsNone(res["incident"]["latitude"])
+            self.assertIsNone(res["incident"]["longitude"])
+            self.assertFalse(res["providers"]["sms"]["configured"])
+            self.assertFalse(res["providers"]["email"]["configured"])
+            self.assertFalse(res["providers"]["push"]["configured"])
+
+            # Deliveries explicitly record 'not_configured' (never 'sent' or 'delivered')
+            for d in mem.store["sos_notification_deliveries"]:
+                self.assertEqual(d["status"], "not_configured")
+
+            # Mirrored into alert_events so Family Support Alert History displays it
+            self.assertEqual(len(mem.store["alert_events"]), 1)
+            self.assertIn(res["incident"]["incident_code"], mem.store["alert_events"][0]["title"])
+            self.assertIn("not configured", mem.store["alert_events"][0]["message"].lower())
+
+            # Duplicate retry returns honest not_configured without creating a second incident or alert_event
+            res_dup, code_dup = trigger_sos("u-dbonly", "Bob", {"idempotency_key": "dbonly-key-001"}, test_mode=False)
+            self.assertEqual(code_dup, 200)
+            self.assertTrue(res_dup["duplicate"])
+            self.assertEqual(res_dup["notifications_status"], "not_configured")
+            self.assertEqual(len(mem.store["emergency_incidents"]), 1)
+            self.assertEqual(len(mem.store["alert_events"]), 1)
+
+            # 2. Consent granted with coordinates -> saved accurately
+            res2, code2 = trigger_sos("u-dbonly", "Bob", {
+                "idempotency_key": "dbonly-key-002",
+                "share_location": True,
+                "latitude": 9.5743,
+                "longitude": 77.6761,
+                "accuracy_m": 18,
+                "location_label": "Near KARE Gate",
+            }, test_mode=False)
+            self.assertEqual(code2, 201)
+            self.assertEqual(res2["incident"]["location_shared"], 1)
+            self.assertEqual(res2["incident"]["latitude"], 9.5743)
+            self.assertEqual(res2["incident"]["longitude"], 77.6761)
+            self.assertEqual(res2["incident"]["location_label"], "Near KARE Gate")
+            self.assertEqual(res2["incident"]["status"], "sos_triggered")
+            self.assertEqual(len(mem.store["alert_events"]), 2)
+
     def test_migration_sql_revokes_anon_access(self):
         from pathlib import Path
         sql = Path("database/migrations/20261229_add_sos_caregiver_system.sql").read_text(encoding="utf-8")

@@ -38,12 +38,12 @@
         </div>
 
         <div id="cp-sos-confirm-view">
-          <p class="text-sm text-muted mb-3">
-            Opening this screen does <strong>not</strong> send an alert. Tap <strong>Send Emergency SOS</strong> below to notify your registered caregivers via configured SMS, Email, and Push channels.
+          <p id="cp-sos-confirm-desc" class="text-sm text-muted mb-3">
+            Opening this screen does <strong>not</strong> record or send an alert. Tap <strong>Send Emergency SOS</strong> below to record your emergency incident in CognitivePath.
           </p>
           <label class="checkbox-row mb-3">
             <input type="checkbox" id="cp-sos-share-loc" checked />
-            <span class="text-sm">Include my latest available location with caregivers (consent required)</span>
+            <span class="text-sm">Include my latest available location (consent required)</span>
           </label>
           <div id="cp-sos-providers" class="text-xs text-muted mb-3" style="padding:10px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">Checking notification channels…</div>
           <div id="cp-sos-call-wrap" class="mb-3" style="display:none;"></div>
@@ -55,6 +55,7 @@
 
         <div id="cp-sos-result-view" style="display:none;">
           <div id="cp-sos-result-body" class="text-sm mb-3"></div>
+          <div id="cp-sos-result-call-wrap" class="mb-3" style="display:none;"></div>
           <div class="flex flex-wrap justify-between gap-2">
             <a href="/caregiver" class="btn btn-outline btn-sm">Open Family Support</a>
             <button id="cp-sos-close-result" class="btn btn-primary btn-sm" type="button">Close</button>
@@ -70,6 +71,28 @@
       if (e.key === "Escape" && modal.classList.contains("open")) modal.classList.remove("open");
     });
     return modal;
+  }
+
+  function renderCallCaregiver(container, ec) {
+    if (!container) return;
+    if (ec && ec.phone) {
+      const cleanTel = String(ec.phone).replace(/[^0-9+]/g, "");
+      container.style.display = "block";
+      container.innerHTML = `<a class="btn btn-outline btn-sm" style="width:100%;" href="tel:${CP.escapeHtml(cleanTel)}">📞 Call ${CP.escapeHtml(ec.name || "Caregiver")} (${CP.escapeHtml(ec.phone)})</a>`;
+    } else {
+      container.style.display = "none";
+      container.innerHTML = "";
+    }
+  }
+
+  function channelChipsHtml(p) {
+    const chip = (label, ok) => `<span class="badge ${ok ? "badge-teal" : "badge-grey"}" style="margin-right:6px;margin-bottom:4px;">${label}: ${ok ? "Ready" : "Not configured"}</span>`;
+    return (
+      `<div class="mb-1" style="font-weight:600;color:var(--text-primary);">Notification Channels:</div>` +
+      chip("SMS", p && p.sms && p.sms.configured) +
+      chip("Email", p && p.email && p.email.configured) +
+      chip("Push", p && p.push && p.push.configured)
+    );
   }
 
   async function openSosModal() {
@@ -92,22 +115,13 @@
     if (res.ok) {
       cachedStatus = res.data;
       const p = res.data.providers || {};
-      const chip = (label, ok) => `<span class="badge ${ok ? "badge-teal" : "badge-grey"}" style="margin-right:6px;margin-bottom:4px;">${label}: ${ok ? "Ready" : "Not configured"}</span>`;
-      provBox.innerHTML =
-        `<div class="mb-1" style="font-weight:600;color:var(--text-primary);">Notification Channels:</div>` +
-        chip("SMS (Twilio)", p.sms && p.sms.configured) +
-        chip("Email (Resend)", p.email && p.email.configured) +
-        chip("Push (VAPID)", p.push && p.push.configured);
-      const ec = res.data.emergency_contact || {};
-      if (ec.phone) {
-        const cleanTel = String(ec.phone).replace(/[^0-9+]/g, "");
-        callWrap.style.display = "block";
-        callWrap.innerHTML = `<a class="btn btn-outline btn-sm" style="width:100%;" href="tel:${CP.escapeHtml(cleanTel)}">📞 Call ${CP.escapeHtml(ec.name || "Emergency Contact")} (${CP.escapeHtml(ec.phone)})</a>`;
-      } else {
-        callWrap.style.display = "none";
-      }
+      const anyReady = Boolean((p.sms && p.sms.configured) || (p.email && p.email.configured) || (p.push && p.push.configured));
+      provBox.innerHTML = channelChipsHtml(p) + (anyReady
+        ? ""
+        : `<div class="mt-1">Remote caregiver notifications are currently unavailable. Your emergency incident will still be recorded in CognitivePath, and you can call your caregiver directly below.</div>`);
+      renderCallCaregiver(callWrap, res.data.emergency_contact);
     } else {
-      provBox.textContent = "Unable to check notification provider status right now.";
+      provBox.textContent = "Unable to check notification channel status right now.";
     }
   }
 
@@ -175,23 +189,49 @@
 
     const inc = res.data.incident || {};
     const sent = Number(res.data.sent_count || 0);
+    const notifStatus = res.data.notifications_status || (sent > 0 ? "sent" : "not_configured");
+    const statusMsg = res.data.status_message || (
+      sent > 0
+        ? `Emergency incident recorded. Provider accepted ${sent} notification(s).`
+        : "Emergency incident recorded. Remote caregiver notifications are unavailable because notification services are not configured."
+    );
     const dels = inc.deliveries || [];
-    badge.className = `badge ${sent > 0 ? "badge-teal" : "badge-danger"}`;
-    badge.textContent = sent > 0 ? "Alert Sent" : "Delivery Failed";
+    const prov = res.data.providers || (cachedStatus && cachedStatus.providers) || {};
 
+    if (sent > 0) {
+      badge.className = "badge badge-teal";
+      badge.textContent = "Alert Sent";
+    } else if (notifStatus === "not_configured") {
+      badge.className = "badge badge-amber";
+      badge.textContent = "Incident Recorded";
+    } else {
+      badge.className = "badge badge-danger";
+      badge.textContent = "Delivery Failed";
+    }
+
+    const alertCls = sent > 0 ? "alert-success" : "alert-warn";
     const delRows = dels.length
-      ? dels.map((d) => `<li><strong>${CP.escapeHtml(d.caregiver_name)}</strong> (${CP.escapeHtml(d.channel.toUpperCase())}): <span class="badge ${d.status === "sent" ? "badge-teal" : "badge-amber"}">${CP.escapeHtml(d.status)}</span>${d.error_message ? ` — ${CP.escapeHtml(d.error_message)}` : ""}</li>`).join("")
-      : `<li>No active primary caregivers configured yet. Add caregivers in Family Support.</li>`;
+      ? `<ul style="margin:8px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px;">` +
+        dels.map((d) => `<li><strong>${CP.escapeHtml(d.caregiver_name)}</strong> (${CP.escapeHtml(d.channel.toUpperCase())}): <span class="badge ${d.status === "sent" ? "badge-teal" : (d.status === "failed" ? "badge-danger" : "badge-grey")}">${CP.escapeHtml(String(d.status || "").replace(/_/g, " "))}</span></li>`).join("") +
+        `</ul>`
+      : "";
 
     body.innerHTML =
-      `<div class="mb-2"><strong>Incident ID:</strong> <span class="mono">${CP.escapeHtml(inc.incident_code || "")}</span></div>` +
-      `<div class="mb-2"><strong>Location:</strong> ${CP.escapeHtml(inc.location_label || "Location unavailable")}</div>` +
-      `<ul style="margin:6px 0 0;padding-left:18px;display:flex;flex-direction:column;gap:4px;">${delRows}</ul>`;
+      `<div class="alert ${alertCls} text-xs mb-2">${CP.escapeHtml(statusMsg)}</div>` +
+      `<div class="mb-1"><strong>Incident ID:</strong> <span class="mono">${CP.escapeHtml(inc.incident_code || "")}</span></div>` +
+      `<div class="mb-1"><strong>Time (UTC):</strong> ${CP.escapeHtml(inc.created_at || "")}</div>` +
+      `<div class="mb-2"><strong>Location:</strong> ${CP.escapeHtml(inc.location_shared ? (inc.location_label || "Location unavailable") : "Not shared (consent declined)")}</div>` +
+      `<div style="padding:8px 10px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);" class="text-xs">${channelChipsHtml(prov)}</div>` +
+      delRows;
+
+    renderCallCaregiver(m.querySelector("#cp-sos-result-call-wrap"), cachedStatus && cachedStatus.emergency_contact);
 
     if (window.CPVoice) {
       const spMsg = sent > 0
-        ? `Emergency SOS recorded. Alert sent to ${sent} caregiver channel.`
-        : "Emergency SOS recorded, but no external provider confirmed delivery. Please call your emergency contact directly.";
+        ? `Emergency incident recorded. Alert accepted on ${sent} caregiver channel.`
+        : notifStatus === "not_configured"
+          ? "Emergency incident recorded. Remote caregiver notifications are unavailable because notification services are not configured. Please call your caregiver directly."
+          : "Emergency incident recorded, but notification delivery failed. Please call your caregiver directly.";
       window.CPVoice.speak(spMsg, { ignoreMute: true }).catch(() => {});
     }
     window.dispatchEvent(new CustomEvent("cp:sos-updated", { detail: inc }));
