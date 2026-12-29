@@ -232,6 +232,11 @@ def api_help_request():
 
 
 # ---------------- Real Emergency SOS & Caregiver Alert System ----------------
+def _sos_json_dict() -> dict:
+    body = get_json_body()
+    return body if isinstance(body, dict) else {}
+
+
 def _sos_schema_missing_resp():
     return jsonify({
         "ok": False,
@@ -243,12 +248,25 @@ def _sos_schema_missing_resp():
     }), 503
 
 
+def _sos_handle_exception(exc: Exception, context: str):
+    import logging
+    from services.sos_service import _is_missing_table_error
+
+    if _is_missing_table_error(exc):
+        return _sos_schema_missing_resp()
+    logging.getLogger("cognitivepath.sos").exception("SOS endpoint error in %s", context)
+    return jsonify({"ok": False, "error": "An unexpected error occurred while processing the SOS request."}), 500
+
+
 @alerts_bp.route("/sos/status", methods=["GET"])
 @login_required
 def api_sos_status():
     from services.sos_service import get_provider_status
 
-    settings = get_alert_settings(session["user_id"])
+    try:
+        settings = get_alert_settings(session["user_id"])
+    except Exception as exc:
+        return _sos_handle_exception(exc, "sos_status")
     return jsonify({
         "ok": True,
         "providers": get_provider_status(),
@@ -264,27 +282,23 @@ def api_sos_status():
 @alerts_bp.route("/sos/caregivers", methods=["GET"])
 @login_required
 def api_sos_list_caregivers():
-    from services.sos_service import _is_missing_table_error, list_caregivers
+    from services.sos_service import list_caregivers
 
     try:
         return jsonify({"ok": True, "caregivers": list_caregivers(session["user_id"])})
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "list_caregivers")
 
 
 @alerts_bp.route("/sos/caregivers", methods=["POST"])
 @login_required
 def api_sos_create_caregiver():
-    from services.sos_service import _is_missing_table_error, upsert_caregiver
+    from services.sos_service import upsert_caregiver
 
     try:
-        cg, err = upsert_caregiver(session["user_id"], get_json_body())
+        cg, err = upsert_caregiver(session["user_id"], _sos_json_dict())
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "create_caregiver")
     if err:
         return jsonify({"ok": False, "error": err}), 400
     return jsonify({"ok": True, "caregiver": cg}), 201
@@ -293,14 +307,14 @@ def api_sos_create_caregiver():
 @alerts_bp.route("/sos/caregivers/<int:caregiver_id>", methods=["PUT", "PATCH"])
 @login_required
 def api_sos_update_caregiver(caregiver_id: int):
-    from services.sos_service import _is_missing_table_error, upsert_caregiver
+    from services.sos_service import upsert_caregiver
 
+    if caregiver_id <= 0:
+        return jsonify({"ok": False, "error": "Invalid caregiver ID."}), 400
     try:
-        cg, err = upsert_caregiver(session["user_id"], get_json_body(), caregiver_id=caregiver_id)
+        cg, err = upsert_caregiver(session["user_id"], _sos_json_dict(), caregiver_id=caregiver_id)
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "update_caregiver")
     if err:
         return jsonify({"ok": False, "error": err}), (404 if "not found" in err.lower() else 400)
     return jsonify({"ok": True, "caregiver": cg})
@@ -309,14 +323,14 @@ def api_sos_update_caregiver(caregiver_id: int):
 @alerts_bp.route("/sos/caregivers/<int:caregiver_id>", methods=["DELETE"])
 @login_required
 def api_sos_delete_caregiver(caregiver_id: int):
-    from services.sos_service import _is_missing_table_error, delete_caregiver
+    from services.sos_service import delete_caregiver
 
+    if caregiver_id <= 0:
+        return jsonify({"ok": False, "error": "Invalid caregiver ID."}), 400
     try:
         ok = delete_caregiver(session["user_id"], caregiver_id)
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "delete_caregiver")
     if not ok:
         return jsonify({"ok": False, "error": "Caregiver contact not found."}), 404
     return jsonify({"ok": True, "deleted": caregiver_id})
@@ -325,37 +339,35 @@ def api_sos_delete_caregiver(caregiver_id: int):
 @alerts_bp.route("/sos/push/subscribe", methods=["POST"])
 @login_required
 def api_sos_push_subscribe():
-    from services.sos_service import _is_missing_table_error, save_push_subscription
+    from services.sos_service import save_push_subscription
 
     try:
         sub, err = save_push_subscription(
             session["user_id"],
-            get_json_body(),
+            _sos_json_dict(),
             user_agent=request.headers.get("User-Agent", ""),
         )
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "push_subscribe")
     if err:
-        return jsonify({"ok": False, "error": err}), 400
+        low = err.lower()
+        code = 409 if "already registered" in low or "conflict" in low else (404 if "not found" in low else 400)
+        return jsonify({"ok": False, "error": err}), code
     return jsonify({"ok": True, "subscription": {"endpoint": sub.get("endpoint", "")}}), 201
 
 
 @alerts_bp.route("/sos/push/subscribe", methods=["DELETE"])
 @login_required
 def api_sos_push_unsubscribe():
-    from services.sos_service import _is_missing_table_error, delete_push_subscription
+    from services.sos_service import delete_push_subscription
 
-    endpoint = (get_json_body().get("endpoint") or "").strip()
+    endpoint = (_sos_json_dict().get("endpoint") or "").strip()
     if not endpoint:
         return jsonify({"ok": False, "error": "endpoint is required."}), 400
     try:
         delete_push_subscription(session["user_id"], endpoint)
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "push_unsubscribe")
     return jsonify({"ok": True})
 
 
@@ -363,9 +375,9 @@ def api_sos_push_unsubscribe():
 @login_required
 def api_sos_trigger():
     from routes.helpers import get_live_current_user
-    from services.sos_service import _is_missing_table_error, trigger_sos
+    from services.sos_service import trigger_sos
 
-    data = get_json_body()
+    data = _sos_json_dict()
     if data.get("confirmed") is not True:
         return jsonify({"ok": False, "error": "Explicit SOS confirmation is required before triggering alerts."}), 400
     user = get_live_current_user() or {}
@@ -373,84 +385,86 @@ def api_sos_trigger():
     try:
         res, code = trigger_sos(session["user_id"], uname, data, test_mode=False)
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "trigger_sos")
     return jsonify(res), code
 
 
 @alerts_bp.route("/sos/test", methods=["POST"])
 @login_required
 def api_sos_test():
-    """Send an explicit [TEST] notification through configured real providers (never fakes success)."""
+    """Send an explicit, single-target [TEST] notification (NEVER broadcasts to all caregivers)."""
     from routes.helpers import get_live_current_user
     from services.sos_service import (
-        _is_missing_table_error,
-        build_emergency_message,
-        get_provider_status,
-        list_caregivers,
-        send_resend_email,
-        send_twilio_sms,
+        check_and_record_test_rate_limit,
+        send_single_test_notification,
     )
+
+    data = _sos_json_dict()
+    if data.get("confirmed") is not True:
+        return jsonify({
+            "ok": False,
+            "error": "Explicit confirmation is required before sending a real [TEST] notification.",
+        }), 400
+
+    raw_cg = data.get("caregiver_id")
+    cg_id = None
+    if raw_cg not in (None, ""):
+        if not str(raw_cg).isdigit():
+            return jsonify({"ok": False, "error": "Invalid caregiver_id."}), 400
+        cg_id = int(raw_cg)
+
+    phone = str(data.get("phone") or "").strip()
+    email = str(data.get("email") or "").strip()
+    if cg_id is None and not phone and not email:
+        return jsonify({
+            "ok": False,
+            "error": "Enter your own test phone number and/or email address (or pick one caregiver). Test notifications are never sent to all caregivers.",
+        }), 400
+
+    allowed, retry_after = check_and_record_test_rate_limit(session["user_id"])
+    if not allowed:
+        resp = jsonify({
+            "ok": False,
+            "error": "Too many test notifications sent in the last 5 minutes. Please wait before retrying.",
+            "retry_after_seconds": retry_after,
+        })
+        resp.headers["Retry-After"] = str(retry_after)
+        return resp, 429
 
     user = get_live_current_user() or {}
     uname = user.get("full_name") or "CognitivePath User"
-    prov = get_provider_status()
     try:
-        cgs = [c for c in list_caregivers(session["user_id"]) if c["is_active"]]
+        res, code = send_single_test_notification(
+            session["user_id"], uname, phone=phone, email=email, caregiver_id=cg_id
+        )
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
-    msg = build_emergency_message(
-        user_name=uname,
-        incident_code="TEST-CHECK",
-        timestamp_utc="",
-        location_label="",
-        location_status="unavailable",
-        is_test=True,
-    )
-    results = []
-    for cg in cgs:
-        if cg.get("notify_sms") and cg.get("phone"):
-            r = send_twilio_sms(cg["phone"], msg)
-            results.append({"caregiver": cg["name"], "channel": "sms", **r})
-        if cg.get("notify_email") and cg.get("email"):
-            r = send_resend_email(cg["email"], f"[TEST] CognitivePath SOS Check – {uname}", msg)
-            results.append({"caregiver": cg["name"], "channel": "email", **r})
-    return jsonify({
-        "ok": True,
-        "providers": prov,
-        "caregivers_checked": len(cgs),
-        "results": results,
-        "sent_count": sum(1 for r in results if r.get("status") == "sent"),
-    })
+        return _sos_handle_exception(exc, "test_sos")
+    return jsonify(res), code
 
 
 @alerts_bp.route("/sos/incidents", methods=["GET"])
 @login_required
 def api_sos_list_incidents():
-    from services.sos_service import _is_missing_table_error, list_incidents
+    from services.sos_service import list_incidents
 
+    limit = max(1, min(100, request.args.get("limit", 25, type=int) or 25))
     try:
-        return jsonify({"ok": True, "incidents": list_incidents(session["user_id"])})
+        return jsonify({"ok": True, "incidents": list_incidents(session["user_id"], limit=limit)})
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "list_incidents")
 
 
 @alerts_bp.route("/sos/incidents/<string:incident_code>", methods=["GET"])
 @login_required
 def api_sos_get_incident(incident_code: str):
-    from services.sos_service import _is_missing_table_error, get_incident_detail
+    from services.sos_service import get_incident_detail, is_valid_incident_code
 
+    if not is_valid_incident_code(incident_code):
+        return jsonify({"ok": False, "error": "Invalid incident code."}), 400
     try:
         inc = get_incident_detail(session["user_id"], incident_code)
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "get_incident")
     if not inc:
         return jsonify({"ok": False, "error": "Incident not found."}), 404
     return jsonify({"ok": True, "incident": inc})
@@ -460,20 +474,21 @@ def api_sos_get_incident(incident_code: str):
 @login_required
 def api_sos_acknowledge(incident_code: str):
     from routes.helpers import get_live_current_user
-    from services.sos_service import _is_missing_table_error, update_incident_response
+    from services.sos_service import is_valid_incident_code, update_incident_response
 
-    data = get_json_body()
-    status = "help_on_the_way" if data.get("help_on_the_way") else "acknowledged"
+    if not is_valid_incident_code(incident_code):
+        return jsonify({"ok": False, "error": "Invalid incident code."}), 400
+    data = _sos_json_dict()
+    status = "help_on_the_way" if data.get("help_on_the_way") is True else "acknowledged"
     user = get_live_current_user() or {}
-    actor = (data.get("actor_name") or user.get("full_name") or "Caregiver").strip()
+    actor = str(data.get("actor_name") or user.get("full_name") or "Caregiver").strip()[:120]
+    note = str(data.get("note") or "").strip()[:400]
     try:
         res, code = update_incident_response(
-            session["user_id"], incident_code, status, session["user_id"], actor, (data.get("note") or "").strip()
+            session["user_id"], incident_code, status, session["user_id"], actor, note
         )
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "acknowledge_incident")
     return jsonify(res), code
 
 
@@ -481,19 +496,20 @@ def api_sos_acknowledge(incident_code: str):
 @login_required
 def api_sos_resolve(incident_code: str):
     from routes.helpers import get_live_current_user
-    from services.sos_service import _is_missing_table_error, update_incident_response
+    from services.sos_service import is_valid_incident_code, update_incident_response
 
-    data = get_json_body()
+    if not is_valid_incident_code(incident_code):
+        return jsonify({"ok": False, "error": "Invalid incident code."}), 400
+    data = _sos_json_dict()
     user = get_live_current_user() or {}
-    actor = (data.get("actor_name") or user.get("full_name") or "Caregiver").strip()
+    actor = str(data.get("actor_name") or user.get("full_name") or "Caregiver").strip()[:120]
+    note = str(data.get("note") or "").strip()[:400]
     try:
         res, code = update_incident_response(
-            session["user_id"], incident_code, "resolved", session["user_id"], actor, (data.get("note") or "").strip()
+            session["user_id"], incident_code, "resolved", session["user_id"], actor, note
         )
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "resolve_incident")
     return jsonify(res), code
 
 
@@ -501,17 +517,17 @@ def api_sos_resolve(incident_code: str):
 @login_required
 def api_sos_escalate(incident_code: str):
     from routes.helpers import get_live_current_user
-    from services.sos_service import _is_missing_table_error, escalate_incident
+    from services.sos_service import escalate_incident, is_valid_incident_code
 
-    data = get_json_body()
+    if not is_valid_incident_code(incident_code):
+        return jsonify({"ok": False, "error": "Invalid incident code."}), 400
+    data = _sos_json_dict()
     user = get_live_current_user() or {}
-    actor = user.get("full_name") or "System"
+    actor = str(user.get("full_name") or "System")[:120]
     try:
         res, code = escalate_incident(
-            session["user_id"], incident_code, actor_name=actor, force=bool(data.get("force", False))
+            session["user_id"], incident_code, actor_name=actor, force=(data.get("force") is True)
         )
     except Exception as exc:
-        if _is_missing_table_error(exc):
-            return _sos_schema_missing_resp()
-        raise
+        return _sos_handle_exception(exc, "escalate_incident")
     return jsonify(res), code

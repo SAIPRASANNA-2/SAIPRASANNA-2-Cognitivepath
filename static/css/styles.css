@@ -1806,6 +1806,88 @@ body.focus-mode .guidance-instruction {
   }
 }
 
+/* ---------------- Universal India-Wide Location Search (Dashboard) ---------------- */
+.uloc-search-wrap {
+  position: relative;
+}
+.uloc-search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+  display: inline-flex;
+}
+.uloc-search-input {
+  padding-left: 38px !important;
+}
+.uloc-suggestions {
+  margin-top: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  max-height: 290px;
+  overflow-y: auto;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+}
+.uloc-sugg-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+.uloc-sugg-item:last-child {
+  border-bottom: 0;
+}
+.uloc-sugg-item:hover {
+  background: rgba(213, 43, 117, 0.12);
+}
+.uloc-sugg-name {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--pure-white);
+}
+.uloc-sugg-addr {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.uloc-sugg-meta {
+  font-size: 0.7rem;
+  color: var(--soft-lavender);
+  margin-top: 3px;
+}
+.uloc-selected-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+}
+.uloc-indoor-box {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+}
+@media (max-width: 600px) {
+  .uloc-sugg-item {
+    flex-direction: column;
+    gap: 6px;
+  }
+}
+
 @media (max-width: 520px) {
   .start-options-grid {
     grid-template-columns: 1fr;

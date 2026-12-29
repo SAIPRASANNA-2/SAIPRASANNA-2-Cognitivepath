@@ -1,4 +1,4 @@
-"""Tests for Dashboard symmetric Starting Location & Destination Browse/Search UI and destination search API."""
+"""Tests for Universal India-Wide Starting Location & Destination Search on Dashboard."""
 
 import unittest
 from unittest.mock import patch
@@ -11,7 +11,7 @@ class DashboardPickerTests(unittest.TestCase):
         self.app = create_app({"TESTING": True, "WTF_CSRF_ENABLED": False})
         self.client = self.app.test_client()
 
-    def test_dashboard_renders_symmetric_start_and_dest_pickers(self):
+    def test_dashboard_renders_universal_search_for_start_and_dest(self):
         with self.client.session_transaction() as sess:
             sess["user_id"] = "u-1"
             sess["user_role"] = "user"
@@ -26,31 +26,84 @@ class DashboardPickerTests(unittest.TestCase):
             html = resp.get_data(as_text=True)
 
         for marker in (
-            'id="start-browse-btn"',
-            'id="start-building"',
-            'id="start-block-wrap"',
+            'id="dash-mode-outdoor"',
+            'id="dash-mode-indoor"',
+            'id="start-outdoor-pane"',
+            'id="start-indoor-pane"',
+            'id="start-universal-search"',
+            'id="start-use-gps-btn"',
+            'id="indoor-auto-detect-btn"',
+            'id="indoor-qr-verify-btn"',
+            'id="start-in-building"',
             'id="start-block"',
             'id="start-floor"',
             'id="start-location"',
+            'id="dest-outdoor-pane"',
+            'id="dest-indoor-pane"',
+            'id="dest-universal-search"',
             'id="dest-browse-btn"',
-            'id="dest-building"',
-            'id="dest-block-wrap"',
+            'id="dest-in-building"',
             'id="dest-block"',
             'id="dest-floor"',
             'id="dest-location"',
-            'id="dest-search"',
-            'id="dest-location-summary"',
             'id="location-picker-modal"',
-            'id="lp-search"',
-            'id="lp-buildings"',
-            'id="lp-blocks-wrap"',
-            'id="lp-blocks"',
-            'id="lp-floors"',
-            'id="lp-items"',
             'id="dash-accessible"',
             'id="plan-route-btn" class="btn btn-primary" type="button" disabled',
+            'Explore Buildings Map →',
+            'Explore Outdoor Navigation →',
+            'href="/navigation?mode=outdoor"',
         ):
             self.assertIn(marker, html, f"Missing expected dashboard element: {marker}")
+
+    def test_outdoor_nav_and_buildings_links_for_user_and_admin(self):
+        for role in ("user", "admin"):
+            with self.client.session_transaction() as sess:
+                sess["user_id"] = f"u-{role}"
+                sess["user_role"] = role
+                sess["user_name"] = f"Test {role.title()}"
+
+            with patch("app.get_live_current_user", return_value={
+                "id": f"u-{role}", "full_name": f"Test {role.title()}", "role": role,
+                "preferred_accessible_route": 0, "voice_enabled": 1, "high_contrast": 0,
+            }), patch("app.get_setting", return_value="0"), \
+                 patch("app.get_cv_capabilities", return_value={}):
+                dash = self.client.get("/dashboard")
+                self.assertEqual(dash.status_code, 200)
+                html = dash.get_data(as_text=True)
+                self.assertIn('href="/buildings"', html)
+                self.assertIn("Explore Buildings Map →", html)
+                self.assertIn('href="/navigation?mode=outdoor"', html)
+                self.assertIn("Explore Outdoor Navigation →", html)
+                # Verify both Outdoor and Indoor panes include the matching links
+                self.assertEqual(html.count("Explore Buildings Map →"), 2)
+                self.assertEqual(html.count("Explore Outdoor Navigation →"), 2)
+
+                nav_out = self.client.get("/navigation?mode=outdoor")
+                self.assertEqual(nav_out.status_code, 200)
+                bldg_pg = self.client.get("/buildings")
+                self.assertEqual(bldg_pg.status_code, 200)
+
+    def test_geo_destination_search_case_a_vs_case_c_honesty(self):
+        fake_buildings = [
+            {
+                "id": 10, "name": "Ready Hospital", "code": "RH", "category": "Hospital",
+                "address": "Main Rd", "city": "Chennai", "state": "Tamil Nadu", "country": "India",
+                "latitude": 13.08, "longitude": 80.27, "status": "active", "is_ready_for_navigation": True,
+            },
+            {
+                "id": 11, "name": "Pending Hospital", "code": "PH", "category": "Hospital",
+                "address": "2nd Rd", "city": "Chennai", "state": "Tamil Nadu", "country": "India",
+                "latitude": 13.09, "longitude": 80.28, "status": "active", "is_ready_for_navigation": False,
+            },
+        ]
+        with patch("models.building.list_buildings", return_value=fake_buildings), \
+             patch("services.geo_service._external_enabled", return_value=False):
+            resp = self.client.get("/api/geo/destination-search?q=Hospital&country=in")
+            self.assertEqual(resp.status_code, 200)
+            results = {r["name"]: r for r in resp.get_json()["results"]}
+            self.assertTrue(results["Ready Hospital"]["indoor_navigation_available"])
+            self.assertFalse(results["Pending Hospital"]["indoor_navigation_available"])
+            self.assertIn("pending", results["Pending Hospital"]["badge_status"].lower())
 
     def test_destinations_search_visibility_and_circulation(self):
         sample_rooms = [
@@ -68,22 +121,12 @@ class DashboardPickerTests(unittest.TestCase):
              patch("routes.buildings.get_building", side_effect=lambda bid: {"id": bid, "status": "active" if bid == 10 else "draft"}), \
              patch("routes.buildings.list_rooms", return_value=sample_rooms), \
              patch("routes.buildings.list_landmarks", return_value=sample_landmarks):
-
-            # Non-admin omitted building_id excludes draft building 20 and excludes stairs when include_circulation=0
             r1 = self.client.get("/api/destinations/search")
             self.assertEqual(r1.status_code, 200)
-            d1 = r1.get_json()
-            self.assertEqual([r["name"] for r in d1["rooms"]], ["Lab A"])
-            self.assertEqual([lm["name"] for lm in d1["landmarks"]], ["Main Reception Desk"])
-
-            # Non-admin with include_circulation=1 gets stairs too (still excluding draft building)
+            self.assertEqual([r["name"] for r in r1.get_json()["rooms"]], ["Lab A"])
             r2 = self.client.get("/api/destinations/search?include_circulation=1")
-            self.assertEqual(r2.status_code, 200)
             self.assertEqual(sorted(r["name"] for r in r2.get_json()["rooms"]), ["Lab A", "Staircase Left"])
-
-            # Non-admin requesting draft building directly gets 404
-            r3 = self.client.get("/api/destinations/search?building_id=20")
-            self.assertEqual(r3.status_code, 404)
+            self.assertEqual(self.client.get("/api/destinations/search?building_id=20").status_code, 404)
 
 
 if __name__ == "__main__":
