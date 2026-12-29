@@ -194,6 +194,9 @@ CREATE POLICY push_subs_own_or_admin ON public.push_subscriptions
 -- 9. Explicit Grants (required on newer Supabase projects)
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, service_role;
 
+-- Defense-in-depth: block all direct anonymous access in addition to RLS
+REVOKE ALL ON public.caregiver_contacts, public.emergency_incidents, public.push_subscriptions, public.sos_notification_deliveries, public.sos_status_history FROM anon;
+
 GRANT ALL ON public.caregiver_contacts TO service_role;
 GRANT ALL ON public.emergency_incidents TO service_role;
 GRANT ALL ON public.sos_notification_deliveries TO service_role;

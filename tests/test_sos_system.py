@@ -5,10 +5,13 @@ from unittest.mock import patch
 
 from app import create_app
 from services.sos_service import (
+    _claim_and_send_delivery,
     build_emergency_message,
     escalate_incident,
     get_provider_status,
     normalize_phone,
+    reset_test_rate_limits,
+    save_push_subscription,
     send_resend_email,
     send_twilio_sms,
     trigger_sos,
@@ -170,6 +173,171 @@ class SosSystemTests(unittest.TestCase):
             self.assertEqual(sc, 200)
             self.assertEqual(sol_res["incident"]["status"], "resolved")
             self.assertTrue(len(sol_res["incident"]["history"]) >= 4)
+
+            # 7. Resolved incident cannot be reopened (409) & duplicate resolve is idempotent (200)
+            reopen_res, rc = update_incident_response("u-1", inc_code, "acknowledged", "u-1", "Primary Care")
+            self.assertEqual(rc, 409)
+            self.assertFalse(reopen_res["ok"])
+            re_sol, rsc = update_incident_response("u-1", inc_code, "resolved", "u-1", "Primary Care")
+            self.assertEqual(rsc, 200)
+            self.assertTrue(re_sol.get("already_resolved"))
+
+    def test_push_subscription_ownership_and_validation(self):
+        mem = _MemSB({
+            "caregiver_contacts": [
+                {"id": 10, "user_id": "u-1", "name": "Care 1"},
+                {"id": 20, "user_id": "u-2", "name": "Care 2"},
+            ],
+            "push_subscriptions": [
+                {"id": 1, "user_id": "u-2", "caregiver_id": 20, "endpoint": "https://push.example/victim", "p256dh": "k", "auth": "a", "is_active": 1},
+            ],
+        })
+        with patch("services.sos_service.get_supabase_admin", return_value=mem):
+            # Reject non-HTTPS endpoint
+            sub, err = save_push_subscription("u-1", {"endpoint": "http://insecure.example/x", "keys": {"p256dh": "k", "auth": "a"}})
+            self.assertIsNone(sub)
+            self.assertIn("https", err.lower())
+
+            # Reject caregiver_id belonging to another user
+            sub, err = save_push_subscription("u-1", {"endpoint": "https://push.example/u1", "caregiver_id": 20, "keys": {"p256dh": "k", "auth": "a"}})
+            self.assertIsNone(sub)
+            self.assertIn("not found", err.lower())
+
+            # Reject hijacking another user's existing endpoint
+            sub, err = save_push_subscription("u-1", {"endpoint": "https://push.example/victim", "keys": {"p256dh": "evil", "auth": "evil"}})
+            self.assertIsNone(sub)
+            self.assertIn("another account", err.lower())
+            self.assertEqual(mem.store["push_subscriptions"][0]["user_id"], "u-2")
+            self.assertEqual(mem.store["push_subscriptions"][0]["p256dh"], "k")
+
+            # Allow valid insert & own update
+            sub, err = save_push_subscription("u-1", {"endpoint": "https://push.example/u1", "caregiver_id": 10, "keys": {"p256dh": "k1", "auth": "a1"}})
+            self.assertEqual(err, "")
+            self.assertEqual(sub["user_id"], "u-1")
+            sub2, err2 = save_push_subscription("u-1", {"endpoint": "https://push.example/u1", "caregiver_id": 10, "keys": {"p256dh": "k2", "auth": "a2"}})
+            self.assertEqual(err2, "")
+            self.assertEqual(sub2["p256dh"], "k2")
+
+        # Route returns 409 on cross-user endpoint takeover
+        with self.client.session_transaction() as sess:
+            sess["user_id"] = "u-1"
+            sess["user_role"] = "user"
+        with patch("services.sos_service.get_supabase_admin", return_value=mem):
+            resp = self.client.post("/api/alerts/sos/push/subscribe", json={
+                "endpoint": "https://push.example/victim",
+                "keys": {"p256dh": "evil", "auth": "evil"},
+            })
+            self.assertEqual(resp.status_code, 409)
+
+    def test_duplicate_23505_prevents_double_delivery_and_handles_race(self):
+        class _DupTable(_MemTable):
+            def execute(self):
+                if self.name == "sos_notification_deliveries" and self._insert is not None:
+                    raise RuntimeError("duplicate key value violates unique constraint 'idx_sos_deliveries_unique_send' (23505)")
+                return super().execute()
+
+        class _DupSB(_MemSB):
+            def table(self, name):
+                return _DupTable(self.store, name)
+
+        called = []
+        res = _claim_and_send_delivery(
+            _DupSB({}), 1, 1, "Primary", "sms", "+919876543210", False,
+            lambda: (called.append(True) or {"status": "sent"}),
+            "2026-12-29 12:00:00",
+        )
+        self.assertIsNone(res)
+        self.assertEqual(called, [])  # External provider MUST NOT be called on 23505
+
+        # Cross-user idempotency_key conflict returns 409 (not 500)
+        class _IdemDupTable(_MemTable):
+            def execute(self):
+                if self.name == "emergency_incidents" and self._insert is not None:
+                    raise RuntimeError("23505 duplicate key value violates unique constraint 'emergency_incidents_idempotency_key_key'")
+                return super().execute()
+
+        class _IdemDupSB(_MemSB):
+            def table(self, name):
+                return _IdemDupTable(self.store, name)
+
+        with patch("services.sos_service.get_supabase_admin", return_value=_IdemDupSB({})):
+            body, code = trigger_sos("u-1", "Alice", {"idempotency_key": "shared-key-1234", "share_location": False}, test_mode=True)
+            self.assertEqual(code, 409)
+            self.assertFalse(body["ok"])
+
+        # Same-user race returns 200 duplicate=True cleanly
+        race_store = {
+            "emergency_incidents": [{
+                "id": 99,
+                "incident_code": "SOS-20261229-RACE01",
+                "idempotency_key": "race-key-1234",
+                "user_id": "u-1",
+                "status": "alert_sent",
+            }]
+        }
+        class _RaceTable(_MemTable):
+            def execute(self):
+                if self.name == "emergency_incidents" and self._insert is not None:
+                    raise RuntimeError("23505 duplicate key value violates unique constraint")
+                return super().execute()
+
+        class _RaceSB(_MemSB):
+            def table(self, name):
+                return _RaceTable(self.store, name)
+
+        with patch("services.sos_service.get_supabase_admin", return_value=_RaceSB(race_store)):
+            body, code = trigger_sos("u-1", "Alice", {"idempotency_key": "race-key-1234", "share_location": False}, test_mode=True)
+            self.assertEqual(code, 200)
+            self.assertTrue(body["duplicate"])
+
+    def test_sos_test_rate_limit_and_secure_error_handling(self):
+        reset_test_rate_limits()
+        mem = _MemSB({"caregiver_contacts": [], "alert_events": []})
+        with self.client.session_transaction() as sess:
+            sess["user_id"] = "u-rate"
+            sess["user_role"] = "user"
+        with patch("services.sos_service.get_supabase_admin", return_value=mem), \
+             patch("routes.helpers.get_live_current_user", return_value={"id": "u-rate", "role": "user", "full_name": "Alice"}):
+            for _ in range(3):
+                r = self.client.post("/api/alerts/sos/test", json={})
+                self.assertEqual(r.status_code, 200)
+            r4 = self.client.post("/api/alerts/sos/test", json={})
+            self.assertEqual(r4.status_code, 429)
+            self.assertIn("Retry-After", r4.headers)
+
+        # Invalid incident_code and non-dict JSON body return 400
+        self.assertEqual(self.client.get("/api/alerts/sos/incidents/bad!code$").status_code, 400)
+        self.assertEqual(self.client.post("/api/alerts/sos/trigger", json=["not-a-dict"]).status_code, 400)
+
+        # Unexpected internal exception does NOT leak raw secret/message
+        class _BoomSB:
+            def table(self, _name):
+                raise RuntimeError("secret-internal-token-xyz")
+
+        with patch("services.sos_service.get_supabase_admin", return_value=_BoomSB()):
+            r_err = self.client.get("/api/alerts/sos/caregivers")
+            self.assertEqual(r_err.status_code, 500)
+            self.assertNotIn("secret-internal-token-xyz", r_err.get_data(as_text=True))
+
+    def test_nonexistent_building_id_does_not_block_sos(self):
+        mem = _MemSB({"buildings": [{"id": 3, "name": "KARE"}]})
+        with patch("services.sos_service.get_supabase_admin", return_value=mem):
+            res, code = trigger_sos("u-1", "Alice", {
+                "idempotency_key": "valid-key-9999",
+                "share_location": True,
+                "latitude": 9.5743,
+                "longitude": 77.6761,
+                "building_id": 99999,
+            }, test_mode=True)
+            self.assertEqual(code, 201)
+            self.assertIsNone(res["incident"]["building_id"])
+
+    def test_migration_sql_revokes_anon_access(self):
+        from pathlib import Path
+        sql = Path("database/migrations/20261229_add_sos_caregiver_system.sql").read_text(encoding="utf-8")
+        self.assertIn("REVOKE ALL ON public.caregiver_contacts", sql)
+        self.assertIn("FROM anon;", sql)
+        self.assertIn("REVOKE INSERT, UPDATE, DELETE ON public.sos_notification_deliveries, public.sos_status_history FROM anon, authenticated;", sql)
 
 
 if __name__ == "__main__":

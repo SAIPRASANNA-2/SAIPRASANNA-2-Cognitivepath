@@ -16,6 +16,8 @@ import logging
 import os
 import re
 import secrets
+import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
@@ -27,9 +29,18 @@ logger = logging.getLogger("cognitivepath.sos")
 
 PHONE_RE = re.compile(r"^\+?[0-9][0-9\s\-()]{6,18}$")
 EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+IDEM_KEY_RE = re.compile(r"^[A-Za-z0-9\-_:.]{4,100}$")
+INCIDENT_CODE_RE = re.compile(r"^[A-Za-z0-9\-_]{4,64}$")
 TIMEOUT_S = 8
 MAX_SOS_PER_5MIN = 3
+MAX_TEST_PER_5MIN = 3
+RATE_WINDOW_S = 300
 MAX_DELIVERY_RETRIES = 2
+MAX_ENDPOINT_LEN = 2048
+MAX_KEY_LEN = 512
+
+_test_rate_lock = threading.Lock()
+_test_rate_hits: dict[str, list[float]] = {}
 
 try:
     from pywebpush import webpush, WebPushException  # type: ignore
@@ -56,6 +67,78 @@ def _parse_utc(ts: str | None) -> datetime | None:
 def _is_missing_table_error(exc: Exception) -> bool:
     txt = str(exc).lower()
     return any(tok in txt for tok in ("pgrst205", "does not exist", "could not find the table"))
+
+
+def _is_duplicate_key_error(exc: Exception) -> bool:
+    """Detect PostgreSQL unique-constraint violation (SQLSTATE 23505) across PostgREST/APIError shapes."""
+    code = str(getattr(exc, "code", "") or "").strip()
+    if code == "23505":
+        return True
+    txt = str(exc).lower()
+    return "23505" in txt or "duplicate key value violates unique constraint" in txt
+
+
+def is_valid_incident_code(code: str) -> bool:
+    return bool(INCIDENT_CODE_RE.match((code or "").strip()))
+
+
+def reset_test_rate_limits() -> None:
+    """Clear in-memory /sos/test rate-limit buckets (intended for automated tests)."""
+    with _test_rate_lock:
+        _test_rate_hits.clear()
+
+
+def check_and_record_test_rate_limit(user_id: str) -> tuple[bool, int]:
+    """Rate-limit /api/alerts/sos/test (max 3 per 5 min per user).
+
+    Uses BOTH a thread-safe in-memory window (blocks rapid bypass even if alert history is cleared)
+    AND persistent Supabase `alert_events` (alert_type='test') across serverless instances.
+    Returns (allowed, retry_after_seconds).
+    """
+    uid = str(user_id)
+    now_mono = time.monotonic()
+    with _test_rate_lock:
+        hits = [t for t in _test_rate_hits.get(uid, []) if now_mono - t < RATE_WINDOW_S]
+        if len(hits) >= MAX_TEST_PER_5MIN:
+            retry_after = max(1, int(RATE_WINDOW_S - (now_mono - hits[0])))
+            _test_rate_hits[uid] = hits
+            return False, retry_after
+
+    # Cross-instance persistent check via existing alert_events table (no schema change needed)
+    try:
+        sb = get_supabase_admin()
+        cutoff = (datetime.now(timezone.utc) - timedelta(seconds=RATE_WINDOW_S)).strftime("%Y-%m-%d %H:%M:%S")
+        recent = (
+            sb.table("alert_events")
+            .select("id")
+            .eq("user_id", uid)
+            .eq("alert_type", "test")
+            .eq("title", "SOS Test Notification")
+            .gte("created_at", cutoff)
+            .execute()
+            .data or []
+        )
+        if len(recent) >= MAX_TEST_PER_5MIN:
+            return False, RATE_WINDOW_S
+        now_utc = _utc_now()
+        sb.table("alert_events").insert({
+            "user_id": uid,
+            "alert_type": "test",
+            "title": "SOS Test Notification",
+            "message": "Rate-limited SOS provider configuration test.",
+            "status": "dismissed",
+            "metadata_json": json.dumps({"kind": "sos_test"}),
+            "created_at": now_utc,
+            "resolved_at": now_utc,
+        }).execute()
+    except Exception as exc:
+        logger.warning("SOS test persistent rate-limit check unavailable: %s", exc)
+
+    with _test_rate_lock:
+        hits = [t for t in _test_rate_hits.get(uid, []) if now_mono - t < RATE_WINDOW_S]
+        hits.append(now_mono)
+        _test_rate_hits[uid] = hits
+    return True, 0
 
 
 def normalize_phone(raw: str) -> tuple[str, str]:
@@ -194,10 +277,11 @@ def send_twilio_sms(to_phone: str, body: str) -> dict[str, Any]:
         if 200 <= resp.status_code < 300:
             data = resp.json()
             return {"status": "sent", "provider": "Twilio", "provider_message_id": str(data.get("sid") or "")}
-        return {"status": "failed", "provider": "Twilio", "error": f"Twilio HTTP {resp.status_code}: {resp.text[:200]}"}
+        logger.warning("Twilio SMS rejected: HTTP %s", resp.status_code)
+        return {"status": "failed", "provider": "Twilio", "error": f"Twilio rejected the request (HTTP {resp.status_code})."}
     except Exception as exc:
         logger.warning("Twilio SMS error: %s", exc)
-        return {"status": "failed", "provider": "Twilio", "error": f"Twilio request failed: {exc}"}
+        return {"status": "failed", "provider": "Twilio", "error": "Twilio request failed due to a network or server error."}
 
 
 def send_resend_email(to_email: str, subject: str, body: str) -> dict[str, Any]:
@@ -217,10 +301,11 @@ def send_resend_email(to_email: str, subject: str, body: str) -> dict[str, Any]:
         if 200 <= resp.status_code < 300:
             data = resp.json()
             return {"status": "sent", "provider": "Resend", "provider_message_id": str(data.get("id") or "")}
-        return {"status": "failed", "provider": "Resend", "error": f"Resend HTTP {resp.status_code}: {resp.text[:200]}"}
+        logger.warning("Resend email rejected: HTTP %s", resp.status_code)
+        return {"status": "failed", "provider": "Resend", "error": f"Resend rejected the request (HTTP {resp.status_code})."}
     except Exception as exc:
         logger.warning("Resend email error: %s", exc)
-        return {"status": "failed", "provider": "Resend", "error": f"Resend request failed: {exc}"}
+        return {"status": "failed", "provider": "Resend", "error": "Resend request failed due to a network or server error."}
 
 
 def send_web_push(subscription: dict[str, Any], payload: dict[str, Any]) -> dict[str, Any]:
@@ -243,9 +328,11 @@ def send_web_push(subscription: dict[str, Any], payload: dict[str, Any]) -> dict
         )
         return {"status": "sent", "provider": "Web Push (VAPID)", "provider_message_id": subscription["endpoint"][:80]}
     except WebPushException as exc:
-        return {"status": "failed", "provider": "Web Push (VAPID)", "error": f"Web Push failed: {str(exc)[:180]}"}
+        logger.warning("Web Push error: %s", exc)
+        return {"status": "failed", "provider": "Web Push (VAPID)", "error": "Web Push delivery was rejected by the push service."}
     except Exception as exc:
-        return {"status": "failed", "provider": "Web Push (VAPID)", "error": f"Web Push error: {exc}"}
+        logger.warning("Web Push error: %s", exc)
+        return {"status": "failed", "provider": "Web Push (VAPID)", "error": "Web Push delivery failed due to a server error."}
 
 
 # ---------------- Caregiver Contacts CRUD ----------------
@@ -320,28 +407,107 @@ def delete_caregiver(user_id: str, caregiver_id: int) -> bool:
 # ---------------- Push Subscriptions ----------------
 def save_push_subscription(user_id: str, sub: dict[str, Any], user_agent: str = "") -> tuple[dict[str, Any] | None, str]:
     endpoint = (sub.get("endpoint") or "").strip()
-    keys = sub.get("keys") or {}
+    keys = sub.get("keys") if isinstance(sub.get("keys"), dict) else {}
     p256dh = (keys.get("p256dh") or "").strip()
     auth = (keys.get("auth") or "").strip()
-    if not (endpoint.startswith("https://") and p256dh and auth):
-        return None, "Invalid Web Push subscription payload (HTTPS endpoint and keys required)."
-    cg_id = int(sub["caregiver_id"]) if str(sub.get("caregiver_id") or "").isdigit() else None
+    if (
+        not endpoint.startswith("https://")
+        or len(endpoint) > MAX_ENDPOINT_LEN
+        or not p256dh
+        or len(p256dh) > MAX_KEY_LEN
+        or not auth
+        or len(auth) > MAX_KEY_LEN
+    ):
+        return None, "Invalid Web Push subscription payload (HTTPS endpoint and valid keys required)."
+
+    uid = str(user_id)
+    sb = get_supabase_admin()
+
+    # Validate optional caregiver_id belongs to the authenticated user
+    cg_id = None
+    raw_cg = sub.get("caregiver_id")
+    if raw_cg not in (None, ""):
+        if not str(raw_cg).isdigit():
+            return None, "Invalid caregiver_id."
+        cg_id = int(raw_cg)
+        cg_rows = (
+            sb.table("caregiver_contacts")
+            .select("id")
+            .eq("id", cg_id)
+            .eq("user_id", uid)
+            .limit(1)
+            .execute()
+            .data or []
+        )
+        if not cg_rows:
+            return None, "Caregiver contact not found."
+
     payload = {
-        "user_id": str(user_id),
+        "user_id": uid,
         "caregiver_id": cg_id,
         "endpoint": endpoint,
         "p256dh": p256dh,
         "auth": auth,
         "user_agent": (user_agent or "")[:240],
         "is_active": 1,
-        "created_at": _utc_now(),
     }
-    res = get_supabase_admin().table("push_subscriptions").upsert(payload, on_conflict="endpoint").execute()
-    return dict(res.data[0]) if res.data else payload, ""
+
+    # Prevent cross-user endpoint takeover (service_role bypasses RLS!)
+    existing = (
+        sb.table("push_subscriptions")
+        .select("id, user_id")
+        .eq("endpoint", endpoint)
+        .limit(1)
+        .execute()
+        .data or []
+    )
+    if existing:
+        if str(existing[0].get("user_id")) != uid:
+            return None, "This push subscription endpoint is already registered to another account."
+        res = (
+            sb.table("push_subscriptions")
+            .update(payload)
+            .eq("id", existing[0]["id"])
+            .eq("user_id", uid)
+            .execute()
+        )
+        return dict(res.data[0]) if res.data else payload, ""
+
+    payload["created_at"] = _utc_now()
+    try:
+        res = sb.table("push_subscriptions").insert(payload).execute()
+        return dict(res.data[0]) if res.data else payload, ""
+    except Exception as exc:
+        if not _is_duplicate_key_error(exc):
+            raise
+        # Race condition: re-verify ownership cleanly
+        raced = (
+            sb.table("push_subscriptions")
+            .select("*")
+            .eq("endpoint", endpoint)
+            .limit(1)
+            .execute()
+            .data or []
+        )
+        if raced and str(raced[0].get("user_id")) != uid:
+            return None, "This push subscription endpoint is already registered to another account."
+        if raced:
+            res = (
+                sb.table("push_subscriptions")
+                .update({k: v for k, v in payload.items() if k != "created_at"})
+                .eq("id", raced[0]["id"])
+                .eq("user_id", uid)
+                .execute()
+            )
+            return dict(res.data[0]) if res.data else dict(raced[0]), ""
+        return None, "Duplicate push subscription conflict."
 
 
 def delete_push_subscription(user_id: str, endpoint: str) -> bool:
-    res = get_supabase_admin().table("push_subscriptions").delete().eq("user_id", str(user_id)).eq("endpoint", endpoint).execute()
+    ep = (endpoint or "").strip()
+    if not ep or len(ep) > MAX_ENDPOINT_LEN:
+        return False
+    res = get_supabase_admin().table("push_subscriptions").delete().eq("user_id", str(user_id)).eq("endpoint", ep).execute()
     return bool(res.data)
 
 
@@ -356,6 +522,66 @@ def _record_status(incident_id: int, status: str, actor_user_id: str | None, act
         "note": note[:400],
         "created_at": _utc_now(),
     }).execute()
+
+
+def _claim_and_send_delivery(
+    sb,
+    incident_id: int,
+    caregiver_id: int,
+    caregiver_name: str,
+    channel: str,
+    recipient: str,
+    is_escalation: bool,
+    sender_fn,
+    now: str,
+) -> dict[str, Any] | None:
+    """Atomically claim a unique delivery row BEFORE calling external providers.
+
+    If another concurrent worker already claimed this exact slot, PostgreSQL raises
+    SQLSTATE 23505 via `idx_sos_deliveries_unique_send` and we return None without
+    sending a duplicate SMS/email/push.
+    """
+    claim_row = {
+        "incident_id": incident_id,
+        "caregiver_id": caregiver_id,
+        "caregiver_name": caregiver_name,
+        "channel": channel,
+        "recipient": recipient,
+        "status": "pending",
+        "provider": "",
+        "provider_message_id": "",
+        "error_message": "",
+        "attempt_count": 1,
+        "is_escalation": 1 if is_escalation else 0,
+        "sent_at": None,
+        "created_at": now,
+    }
+    try:
+        inserted = sb.table("sos_notification_deliveries").insert(claim_row).execute().data or []
+        claim_id = inserted[0]["id"] if inserted else None
+    except Exception as exc:
+        if _is_duplicate_key_error(exc):
+            logger.info(
+                "Skipped duplicate SOS delivery claim (23505): incident=%s caregiver=%s channel=%s esc=%s",
+                incident_id, caregiver_id, channel, is_escalation,
+            )
+            return None
+        raise
+
+    res = sender_fn()
+    upd = {
+        "status": res["status"],
+        "provider": res.get("provider", ""),
+        "provider_message_id": res.get("provider_message_id", ""),
+        "error_message": res.get("error", "")[:300],
+        "sent_at": now if res["status"] == "sent" else None,
+    }
+    if claim_id is not None:
+        try:
+            sb.table("sos_notification_deliveries").update(upd).eq("id", claim_id).execute()
+        except Exception as exc:
+            logger.warning("Failed updating delivery row %s after provider call: %s", claim_id, exc)
+    return {**claim_row, **({"id": claim_id} if claim_id is not None else {}), **upd}
 
 
 def _dispatch_to_caregivers(
@@ -389,51 +615,30 @@ def _dispatch_to_caregivers(
         if cg.get("notify_sms") and cg.get("phone"):
             dedup_key = (cg["id"], "sms", cg["phone"], is_escalation)
             if dedup_key not in already_sent:
-                res = {"status": "sent", "provider": "test_mode", "provider_message_id": "test-sms"} if test_mode else send_twilio_sms(cg["phone"], body_text)
-                row = {
-                    "incident_id": incident["id"],
-                    "caregiver_id": cg["id"],
-                    "caregiver_name": cg["name"],
-                    "channel": "sms",
-                    "recipient": cg["phone"],
-                    "status": res["status"],
-                    "provider": res.get("provider", ""),
-                    "provider_message_id": res.get("provider_message_id", ""),
-                    "error_message": res.get("error", "")[:300],
-                    "attempt_count": 1,
-                    "is_escalation": 1 if is_escalation else 0,
-                    "sent_at": now if res["status"] == "sent" else None,
-                    "created_at": now,
-                }
-                sb.table("sos_notification_deliveries").insert(row).execute()
-                results.append(row)
+                row = _claim_and_send_delivery(
+                    sb, incident["id"], cg["id"], cg["name"], "sms", cg["phone"], is_escalation,
+                    (lambda p=cg["phone"]: {"status": "sent", "provider": "test_mode", "provider_message_id": "test-sms"} if test_mode else send_twilio_sms(p, body_text)),
+                    now,
+                )
+                if row is not None:
+                    results.append(row)
         # Email
         if cg.get("notify_email") and cg.get("email"):
             dedup_key = (cg["id"], "email", cg["email"], is_escalation)
             if dedup_key not in already_sent:
-                res = {"status": "sent", "provider": "test_mode", "provider_message_id": "test-email"} if test_mode else send_resend_email(cg["email"], subject, body_text)
-                row = {
-                    "incident_id": incident["id"],
-                    "caregiver_id": cg["id"],
-                    "caregiver_name": cg["name"],
-                    "channel": "email",
-                    "recipient": cg["email"],
-                    "status": res["status"],
-                    "provider": res.get("provider", ""),
-                    "provider_message_id": res.get("provider_message_id", ""),
-                    "error_message": res.get("error", "")[:300],
-                    "attempt_count": 1,
-                    "is_escalation": 1 if is_escalation else 0,
-                    "sent_at": now if res["status"] == "sent" else None,
-                    "created_at": now,
-                }
-                sb.table("sos_notification_deliveries").insert(row).execute()
-                results.append(row)
+                row = _claim_and_send_delivery(
+                    sb, incident["id"], cg["id"], cg["name"], "email", cg["email"], is_escalation,
+                    (lambda em=cg["email"]: {"status": "sent", "provider": "test_mode", "provider_message_id": "test-email"} if test_mode else send_resend_email(em, subject, body_text)),
+                    now,
+                )
+                if row is not None:
+                    results.append(row)
         # Web Push
         if cg.get("notify_push"):
             cg_subs = [s for s in subscriptions if s.get("is_active") and (s.get("caregiver_id") in (None, cg["id"]))]
             for sub in cg_subs:
-                dedup_key = (cg["id"], "push", sub["endpoint"][:120], is_escalation)
+                recip = sub["endpoint"][:120]
+                dedup_key = (cg["id"], "push", recip, is_escalation)
                 if dedup_key in already_sent:
                     continue
                 payload = {
@@ -442,24 +647,13 @@ def _dispatch_to_caregivers(
                     "incident_code": incident["incident_code"],
                     "url": f"/caregiver#incident-{incident['incident_code']}",
                 }
-                res = {"status": "sent", "provider": "test_mode", "provider_message_id": "test-push"} if test_mode else send_web_push(sub, payload)
-                row = {
-                    "incident_id": incident["id"],
-                    "caregiver_id": cg["id"],
-                    "caregiver_name": cg["name"],
-                    "channel": "push",
-                    "recipient": sub["endpoint"][:120],
-                    "status": res["status"],
-                    "provider": res.get("provider", ""),
-                    "provider_message_id": res.get("provider_message_id", ""),
-                    "error_message": res.get("error", "")[:300],
-                    "attempt_count": 1,
-                    "is_escalation": 1 if is_escalation else 0,
-                    "sent_at": now if res["status"] == "sent" else None,
-                    "created_at": now,
-                }
-                sb.table("sos_notification_deliveries").insert(row).execute()
-                results.append(row)
+                row = _claim_and_send_delivery(
+                    sb, incident["id"], cg["id"], cg["name"], "push", recip, is_escalation,
+                    (lambda s=sub, pl=payload: {"status": "sent", "provider": "test_mode", "provider_message_id": "test-push"} if test_mode else send_web_push(s, pl)),
+                    now,
+                )
+                if row is not None:
+                    results.append(row)
     return results
 
 
@@ -472,8 +666,8 @@ def trigger_sos(
     """Create an idempotent emergency incident & notify primary caregivers across configured channels."""
     sb = get_supabase_admin()
     idem_key = (data.get("idempotency_key") or "").strip()[:100]
-    if not idem_key:
-        return {"ok": False, "error": "idempotency_key is required to prevent duplicate SOS alerts."}, 400
+    if not idem_key or not IDEM_KEY_RE.match(idem_key):
+        return {"ok": False, "error": "A valid idempotency_key (4–100 alphanumeric, '-', '_', ':', '.') is required to prevent duplicate SOS alerts."}, 400
 
     # Idempotency check FIRST (before rate limiting)
     existing = (
@@ -529,7 +723,12 @@ def trigger_sos(
             loc_label = f"{lat}, {lon}"
         loc_ts = (data.get("location_timestamp") or _utc_now())[:32] if loc_status != "unavailable" else None
         if str(data.get("building_id") or "").isdigit():
-            bid = int(data["building_id"])
+            cand_bid = int(data["building_id"])
+            try:
+                b_exists = sb.table("buildings").select("id").eq("id", cand_bid).limit(1).execute().data or []
+                bid = cand_bid if b_exists else None
+            except Exception:
+                bid = None
 
     nav_mode = (data.get("nav_mode") or "not_navigating").strip().lower()
     if nav_mode not in ("indoor", "outdoor", "not_navigating"):
@@ -541,43 +740,78 @@ def trigger_sos(
         ack_timeout = 5
 
     now = _utc_now()
-    code = _generate_incident_code()
-    msg_text = build_emergency_message(
-        user_name=user_name,
-        incident_code=code,
-        timestamp_utc=now,
-        location_label=loc_label if share_loc else "",
-        location_status=loc_status if share_loc else "unavailable",
-        destination_label=dest_label,
-        nav_mode=nav_mode,
-        is_test=test_mode,
-    )
+    created = None
+    code = ""
+    for _attempt in range(2):
+        code = _generate_incident_code()
+        msg_text = build_emergency_message(
+            user_name=user_name,
+            incident_code=code,
+            timestamp_utc=now,
+            location_label=loc_label if share_loc else "",
+            location_status=loc_status if share_loc else "unavailable",
+            destination_label=dest_label,
+            nav_mode=nav_mode,
+            is_test=test_mode,
+        )
 
-    inc_row = {
-        "incident_code": code,
-        "idempotency_key": idem_key,
-        "user_id": str(user_id),
-        "status": "notification_processing",
-        "location_status": loc_status if share_loc else "unavailable",
-        "location_shared": 1 if share_loc else 0,
-        "latitude": lat,
-        "longitude": lon,
-        "accuracy_m": acc,
-        "location_label": loc_label,
-        "location_timestamp": loc_ts,
-        "building_id": bid,
-        "block_name": (data.get("block_name") or "").strip()[:80] if share_loc else "",
-        "floor_label": (data.get("floor_label") or "").strip()[:80] if share_loc else "",
-        "landmark_label": (data.get("landmark_label") or "").strip()[:120] if share_loc else "",
-        "destination_label": dest_label,
-        "nav_mode": nav_mode,
-        "ack_timeout_minutes": ack_timeout,
-        "escalation_stage": "primary",
-        "message_text": msg_text,
-        "created_at": now,
-        "updated_at": now,
-    }
-    created = sb.table("emergency_incidents").insert(inc_row).execute().data[0]
+        inc_row = {
+            "incident_code": code,
+            "idempotency_key": idem_key,
+            "user_id": str(user_id),
+            "status": "notification_processing",
+            "location_status": loc_status if share_loc else "unavailable",
+            "location_shared": 1 if share_loc else 0,
+            "latitude": lat,
+            "longitude": lon,
+            "accuracy_m": acc,
+            "location_label": loc_label,
+            "location_timestamp": loc_ts,
+            "building_id": bid,
+            "block_name": (data.get("block_name") or "").strip()[:80] if share_loc else "",
+            "floor_label": (data.get("floor_label") or "").strip()[:80] if share_loc else "",
+            "landmark_label": (data.get("landmark_label") or "").strip()[:120] if share_loc else "",
+            "destination_label": dest_label,
+            "nav_mode": nav_mode,
+            "ack_timeout_minutes": ack_timeout,
+            "escalation_stage": "primary",
+            "message_text": msg_text,
+            "created_at": now,
+            "updated_at": now,
+        }
+        try:
+            created = sb.table("emergency_incidents").insert(inc_row).execute().data[0]
+            break
+        except Exception as exc:
+            if not _is_duplicate_key_error(exc):
+                raise
+            # 1) Concurrent request with the same idempotency_key for this user -> return existing without re-sending!
+            raced = (
+                sb.table("emergency_incidents")
+                .select("*")
+                .eq("idempotency_key", idem_key)
+                .eq("user_id", str(user_id))
+                .limit(1)
+                .execute()
+                .data or []
+            )
+            if raced:
+                return {"ok": True, "duplicate": True, "incident": get_incident_detail(user_id, raced[0]["incident_code"])}, 200
+            # 2) Check whether the collision was on random incident_code (retry once) vs cross-user idempotency_key
+            code_hit = (
+                sb.table("emergency_incidents")
+                .select("id")
+                .eq("incident_code", code)
+                .limit(1)
+                .execute()
+                .data or []
+            )
+            if code_hit and _attempt == 0:
+                continue
+            return {"ok": False, "error": "Duplicate idempotency_key conflict. Generate a new key and retry."}, 409
+
+    if created is None:
+        return {"ok": False, "error": "Unable to allocate a unique incident code. Please retry."}, 409
     _record_status(created["id"], "sos_triggered", user_id, user_name, "SOS confirmed by user.")
     _record_status(created["id"], "notification_processing", user_id, "System", "Dispatching alerts to primary caregivers.")
 
@@ -613,6 +847,8 @@ def trigger_sos(
 
 def escalate_incident(user_id: str, incident_code: str, actor_name: str = "System", force: bool = False, test_mode: bool = False) -> tuple[dict[str, Any], int]:
     """Notify backup caregivers if unacknowledged after ack_timeout_minutes (never repeats)."""
+    if not is_valid_incident_code(incident_code):
+        return {"ok": False, "error": "Invalid incident code."}, 400
     sb = get_supabase_admin()
     rows = sb.table("emergency_incidents").select("*").eq("incident_code", incident_code).eq("user_id", str(user_id)).limit(1).execute().data or []
     if not rows:
@@ -661,11 +897,17 @@ def update_incident_response(user_id: str, incident_code: str, new_status: str, 
     """Acknowledge, mark Help on the Way, or Resolve an incident (immediately stops escalation)."""
     if new_status not in ("acknowledged", "help_on_the_way", "resolved"):
         return {"ok": False, "error": "Invalid response status."}, 400
+    if not is_valid_incident_code(incident_code):
+        return {"ok": False, "error": "Invalid incident code."}, 400
     sb = get_supabase_admin()
     rows = sb.table("emergency_incidents").select("*").eq("incident_code", incident_code).eq("user_id", str(user_id)).limit(1).execute().data or []
     if not rows:
         return {"ok": False, "error": "Incident not found."}, 404
     inc = rows[0]
+    if inc.get("status") == "resolved":
+        if new_status == "resolved":
+            return {"ok": True, "already_resolved": True, "reason": "Incident is already resolved.", "incident": get_incident_detail(user_id, incident_code)}, 200
+        return {"ok": False, "error": "Incident is already resolved and cannot be reopened."}, 409
     now = _utc_now()
     upd: dict[str, Any] = {
         "status": new_status,
@@ -684,6 +926,8 @@ def update_incident_response(user_id: str, incident_code: str, new_status: str, 
 
 
 def get_incident_detail(user_id: str, incident_code: str) -> dict[str, Any] | None:
+    if not is_valid_incident_code(incident_code):
+        return None
     sb = get_supabase_admin()
     rows = sb.table("emergency_incidents").select("*").eq("incident_code", incident_code).eq("user_id", str(user_id)).limit(1).execute().data or []
     if not rows:
