@@ -3,10 +3,12 @@
   const state = {
     buildingId: null,
     buildings: [],
+    blocks: [],
     floors: [],
     nodes: [],
     edges: [],
     previewFloorId: null,
+    detailsSeq: 0,
   };
   let adminMap = null;
 
@@ -94,6 +96,41 @@
     }
   }
 
+  function renderBlocksUI(blocks, errorMsg = "") {
+    const blkCountEl = document.getElementById("adm-blocks-count");
+    const blkListEl = document.getElementById("adm-blocks-list");
+    const list = Array.isArray(blocks) ? blocks : [];
+    if (errorMsg) {
+      if (blkCountEl) {
+        blkCountEl.className = "badge badge-amber";
+        blkCountEl.textContent = "Load error";
+      }
+      if (blkListEl) blkListEl.textContent = errorMsg;
+      return;
+    }
+    if (blkCountEl) {
+      blkCountEl.className = `badge ${list.length ? "badge-teal" : "badge-grey"}`;
+      blkCountEl.textContent = `${list.length} block${list.length === 1 ? "" : "s"}`;
+    }
+    if (blkListEl) {
+      blkListEl.innerHTML = list.length
+        ? list.map((bk) => `<span class="badge badge-navy" style="margin:0 6px 4px 0;">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)}) · ${CP.escapeHtml(bk.status || "draft")}</span>`).join("")
+        : `No internal blocks defined yet.`;
+    }
+    const blkOpts = `<option value="">Whole Building</option>` + list.map(
+      (bk) => `<option value="${bk.id}">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)})</option>`
+    ).join("");
+    ["init-block-select", "floor-block-select"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const prevVal = el.value;
+      el.innerHTML = blkOpts;
+      if (prevVal && list.some((bk) => String(bk.id) === prevVal)) {
+        el.value = prevVal;
+      }
+    });
+  }
+
   async function loadOverview() {
     const res = await CP.apiFetch("/api/admin/overview");
     if (!res.ok) return;
@@ -109,18 +146,28 @@
     document.getElementById("adm-users").textContent = `${counts.users} registered user(s)`;
 
     const sel = document.getElementById("admin-building-filter");
-    const prev = sel.value;
+    const preferred = state.buildingId ? String(state.buildingId) : sel.value;
     sel.innerHTML = state.buildings.map((b) => `<option value="${b.id}">${CP.escapeHtml(b.name)}</option>`).join("");
-    if (prev && state.buildings.some((b) => String(b.id) === prev)) sel.value = prev;
+    if (preferred && state.buildings.some((b) => String(b.id) === preferred)) sel.value = preferred;
     state.buildingId = Number(sel.value) || null;
+
+    // Immediately render blocks bundled in overview payload (prevents "0 blocks" flash/race)
+    const activeBldg = state.buildings.find((b) => b.id === state.buildingId);
+    if (activeBldg && Array.isArray(activeBldg.blocks)) {
+      state.blocks = activeBldg.blocks;
+      renderBlocksUI(state.blocks);
+    }
 
     // Render buildings table
     document.getElementById("adm-buildings-tbody").innerHTML = state.buildings.map((b) => {
       const loc = [b.city, b.state, b.country].filter(Boolean).join(", ");
       const statusCls = b.status === "active" ? "badge-teal" : b.status === "draft" ? "badge-amber" : "badge-grey";
+      const blkTags = Array.isArray(b.blocks) && b.blocks.length
+        ? `<div style="margin-top:4px;">${b.blocks.map((bk) => `<span class="badge badge-navy" style="font-size:0.65rem;padding:2px 6px;margin-right:4px;">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)})</span>`).join("")}</div>`
+        : "";
       return `
         <tr>
-          <td><strong>${CP.escapeHtml(b.name)}</strong><br/><span class="text-xs text-muted">${CP.escapeHtml(loc || b.address || "No location set")}</span></td>
+          <td><strong>${CP.escapeHtml(b.name)}</strong><br/><span class="text-xs text-muted">${CP.escapeHtml(loc || b.address || "No location set")}</span>${blkTags}</td>
           <td class="mono">${CP.escapeHtml(b.code)}</td>
           <td>${CP.escapeHtml(b.category)}</td>
           <td><span class="badge ${statusCls}">${CP.escapeHtml(b.status || "active")}</span></td>
@@ -177,40 +224,30 @@
 
   async function loadBuildingDetails() {
     if (!state.buildingId) return;
+    const bid = state.buildingId;
+    const reqSeq = ++state.detailsSeq;
     const [fRes, rRes, lRes, gRes, sRes, reqRes, blkRes] = await Promise.all([
-      CP.apiFetch(`/api/admin/floors?building_id=${state.buildingId}`),
-      CP.apiFetch(`/api/admin/rooms?building_id=${state.buildingId}`),
-      CP.apiFetch(`/api/admin/landmarks?building_id=${state.buildingId}`),
-      CP.apiFetch(`/api/admin/graph/${state.buildingId}`),
+      CP.apiFetch(`/api/admin/floors?building_id=${bid}`),
+      CP.apiFetch(`/api/admin/rooms?building_id=${bid}`),
+      CP.apiFetch(`/api/admin/landmarks?building_id=${bid}`),
+      CP.apiFetch(`/api/admin/graph/${bid}`),
       CP.apiFetch(`/api/admin/sessions`),
       CP.apiFetch(`/api/admin/building-requests`),
-      CP.apiFetch(`/api/admin/blocks?building_id=${state.buildingId}`),
+      CP.apiFetch(`/api/admin/blocks?building_id=${bid}`),
     ]);
+    // Guard against out-of-order responses when switching buildings quickly
+    if (reqSeq !== state.detailsSeq || bid !== state.buildingId) return;
 
-    state.blocks = blkRes.ok ? (blkRes.data.blocks || []) : [];
+    if (blkRes.ok) {
+      state.blocks = blkRes.data.blocks || [];
+      renderBlocksUI(state.blocks);
+    } else {
+      const errMsg = (blkRes.data && blkRes.data.error) || "Could not load internal blocks for this building.";
+      renderBlocksUI([], errMsg);
+    }
     state.floors = fRes.ok ? fRes.data.floors : [];
     state.nodes = gRes.ok ? gRes.data.nodes : [];
     state.edges = gRes.ok ? gRes.data.edges : [];
-
-    // Blocks / Wings UI & selectors
-    const blkCountEl = document.getElementById("adm-blocks-count");
-    const blkListEl = document.getElementById("adm-blocks-list");
-    if (blkCountEl) {
-      blkCountEl.className = `badge ${state.blocks.length ? "badge-teal" : "badge-grey"}`;
-      blkCountEl.textContent = `${state.blocks.length} block${state.blocks.length === 1 ? "" : "s"}`;
-    }
-    if (blkListEl) {
-      blkListEl.innerHTML = state.blocks.length
-        ? state.blocks.map((bk) => `<span class="badge badge-navy" style="margin:0 6px 4px 0;">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)}) · ${CP.escapeHtml(bk.status || "draft")}</span>`).join("")
-        : `No internal blocks defined yet.`;
-    }
-    const blkOpts = `<option value="">Whole Building</option>` + state.blocks.map(
-      (bk) => `<option value="${bk.id}">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)})</option>`
-    ).join("");
-    ["init-block-select", "floor-block-select"].forEach((id) => {
-      const el = document.getElementById(id);
-      if (el) el.innerHTML = blkOpts;
-    });
 
     const floorOpts = state.floors.map((f) => {
       const prefix = f.block_name ? `${f.block_name} · ` : "";
@@ -945,13 +982,12 @@
     const qp = new URLSearchParams(window.location.search);
     const setupBid = qp.get("setup_building_id");
     const setupStep = qp.get("step");
+    if (setupBid) {
+      state.buildingId = Number(setupBid) || null;
+    }
     loadReferenceData();
     loadOverview().then(() => {
       if (setupBid) {
-        state.buildingId = Number(setupBid);
-        const sel = document.getElementById("admin-building-filter");
-        if (sel) sel.value = String(setupBid);
-        loadBuildingDetails();
         if (setupStep) {
           const tBtn = document.querySelector(`.tab-btn[data-tab="${setupStep}"]`);
           if (tBtn) tBtn.click();
