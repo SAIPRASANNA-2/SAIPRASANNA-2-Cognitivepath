@@ -49,7 +49,7 @@
   let bldgTimer = null;
 
   function formatDist(m) {
-    if (m === null || m === undefined) return "No GPS coords";
+    if (m === null || m === undefined) return "No coordinates";
     return m >= 1000 ? `${(m / 1000).toFixed(2)} km away` : `${m} m away`;
   }
 
@@ -469,7 +469,7 @@
             strokeWeight: 3,
             fillOpacity: 1,
             title: "Search Centre",
-            popupHtml: `<strong>Search Centre</strong><br/>${CP.escapeHtml(city || district || "Current GPS")}<br/><small>${rc.lat}, ${rc.lon}</small>`,
+            popupHtml: `<strong>Search Centre</strong><br/>${CP.escapeHtml(city || district || "Current Location")}<br/><small>${rc.lat}, ${rc.lon}</small>`,
           });
           state.centerMarker = "center:gps";
           map.setCircle("radius", {
@@ -763,7 +763,7 @@
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
         btn.disabled = false;
-        btn.textContent = "Find Nearby with GPS";
+        btn.textContent = "Find Nearby with My Location";
         state.lat = Number(pos.coords.latitude.toFixed(6));
         state.lon = Number(pos.coords.longitude.toFixed(6));
         // Clear stale manual location filters so search centers strictly on user's actual GPS!
@@ -775,7 +775,7 @@
         document.getElementById("dir-city").value = "";
         const acc = Math.round(pos.coords.accuracy || 0);
         statusBox.className = "alert alert-info text-xs mt-3";
-        statusBox.textContent = `GPS Detected (Outdoor only): ${state.lat}, ${state.lon} (±${acc} m). Resolving village/town, district & state…`;
+        statusBox.textContent = `Current Location Detected (Outdoor only): ${state.lat}, ${state.lon} (±${acc} m). Resolving village/town, district & state…`;
         const rev = await CP.apiFetch(`/api/geo/reverse?lat=${state.lat}&lon=${state.lon}`);
         if (rev.ok && rev.data) {
           const d = rev.data;
@@ -786,16 +786,16 @@
             d.country || "",
           ].filter(Boolean);
           statusBox.textContent =
-            `GPS Detected (Outdoor only): ${placeParts.join(", ") || d.display_name} · (${state.lat}, ${state.lon}, ±${acc} m). ` +
-            `Indoor location is NOT determined by GPS.`;
+            `Current Location Detected (Outdoor only): ${placeParts.join(", ") || d.display_name} · (${state.lat}, ${state.lon}, ±${acc} m). ` +
+            `Indoor location is NOT determined by Location Services.`;
         }
         loadBuildings();
       },
       (err) => {
         btn.disabled = false;
-        btn.textContent = "Find Nearby with GPS";
+        btn.textContent = "Find Nearby with My Location";
         statusBox.className = "alert alert-warn text-xs mt-3";
-        statusBox.textContent = `Outdoor GPS unavailable (${err.message}). Search any country, state, district, city, town, or village manually.`;
+        statusBox.textContent = `Unable to detect location (${err.message}). Search any country, state, district, city, town, or village manually.`;
       },
       { enableHighAccuracy: true, timeout: 12000, maximumAge: 0 }
     );

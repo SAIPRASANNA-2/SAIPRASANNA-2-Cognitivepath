@@ -102,12 +102,12 @@
           </div>
         </div>
 
-        <!-- Primary Action Bar: Language + My GPS + Scan -->
+        <!-- Primary Action Bar: Language + My Location + Scan -->
         <div class="flex flex-wrap items-center gap-2 mb-2">
           <select id="univ-lang-select" class="form-control" style="width:auto;min-width:136px;padding:6px 10px;font-size:0.84rem;" aria-label="Assistant language">
             ${SUPPORTED_LANGS.map((l) => `<option value="${l.code}">${l.label}</option>`).join("")}
           </select>
-          <button type="button" id="univ-gps-btn" class="btn btn-outline btn-sm">My GPS</button>
+          <button type="button" id="univ-gps-btn" class="btn btn-outline btn-sm">My Location</button>
           <button type="button" id="univ-scan-toggle" class="btn btn-outline btn-sm" aria-expanded="false">Scan &amp; Go</button>
           <span id="univ-gps-status" class="text-xs text-muted"></span>
         </div>
@@ -255,19 +255,19 @@
     return new Promise((resolve) => {
       const statusEl = modal.querySelector("#univ-gps-status");
       if (!navigator.geolocation) {
-        statusEl.textContent = "GPS unavailable in this browser.";
+        statusEl.textContent = "Unable to detect location in this browser.";
         resolve(null);
         return;
       }
-      statusEl.textContent = "Checking GPS…";
+      statusEl.textContent = "Detecting location…";
       navigator.geolocation.getCurrentPosition(
         (pos) => {
           userCoords = { lat: pos.coords.latitude, lon: pos.coords.longitude, accuracy: Math.round(pos.coords.accuracy) };
-          statusEl.textContent = `GPS ready (±${userCoords.accuracy} m)`;
+          statusEl.textContent = `Current location ready (±${userCoords.accuracy} m)`;
           resolve(userCoords);
         },
         () => {
-          statusEl.textContent = "GPS permission denied.";
+          statusEl.textContent = "Location permission denied.";
           resolve(null);
         },
         { enableHighAccuracy: true, timeout: 10000, maximumAge: 15000 }
@@ -413,17 +413,17 @@
     }
   }
 
-  /* ---------------- Explore Nearby (Real GPS + Overpass/Nominatim/Google) ---------------- */
+  /* ---------------- Explore Nearby (Current Location + Map Providers) ---------------- */
   async function exploreNearby(category, query, label) {
     const note = modal.querySelector("#univ-status-note");
     const listEl = modal.querySelector("#univ-results");
     note.style.display = "block";
     if (!userCoords) {
-      note.textContent = `Getting your GPS location to find nearby ${label}…`;
+      note.textContent = `Getting your current location to find nearby ${label}…`;
       await requestGps();
     }
     if (!userCoords) {
-      note.textContent = "GPS permission is required to explore nearby places. You can still search by name or address above.";
+      note.textContent = "Location permission is required to explore nearby places. You can still search by name or address above.";
       return;
     }
     note.textContent = `Finding nearby ${label} within 5 km…`;
@@ -451,7 +451,7 @@
     const listEl = modal.querySelector("#univ-results");
     if (!items.length) {
       listEl.innerHTML = "";
-      note.textContent = `No matching places found for "${queryLabel}". Try another term or allow GPS.`;
+      note.textContent = `No matching places found for "${queryLabel}". Try another term or allow Location Services.`;
       return;
     }
     note.textContent = `Found ${items.length} option(s) for "${queryLabel}". Confirm one to navigate.`;
@@ -523,7 +523,7 @@
       await requestGps();
     }
     if (!userCoords) {
-      CP.toast("Allow GPS first to copy a trip location link.", "warn");
+      CP.toast("Allow Location Services first to copy a trip location link.", "warn");
       return;
     }
     const url = `${window.location.origin}/navigation?mode=outdoor&dest_lat=${userCoords.lat.toFixed(6)}&dest_lon=${userCoords.lon.toFixed(6)}`;

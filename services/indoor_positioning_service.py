@@ -670,14 +670,14 @@ def resolve_indoor_position(
         if not gps_eval:
             failure_reason = "gps_unavailable"
             msg = (
-                "Could not read your GPS coordinates. Allow browser location permission to detect your building automatically, "
+                "Could not read your location coordinates. Allow Location Services to detect your building automatically, "
                 "or select a registered building below."
             )
         elif registered_count == 0:
             failure_reason = "no_buildings_registered"
             area_note = f" near {place_label}" if place_label else ""
             msg = (
-                f"Your GPS location was detected{area_note}, but 0 live buildings are currently registered in CognitivePath. "
+                f"Your current location was detected{area_note}, but 0 live buildings are currently registered in CognitivePath. "
                 "Register your building's coordinates, floor plans, navigation nodes, and BLE/Wi-Fi positioning beacons in Admin Studio to enable automatic indoor navigation."
             )
         elif nearby_buildings:
@@ -686,13 +686,13 @@ def resolve_indoor_position(
             dist_txt = f"{nearest['distance_m'] / 1000:.2f} km" if nearest["distance_m"] >= 1000 else f"{int(round(nearest['distance_m']))} m"
             area_note = f" ({place_label})" if place_label else ""
             msg = (
-                f"Your GPS was detected{area_note}, outside all registered building radii. "
+                f"Your current location was detected{area_note}, outside all registered building radii. "
                 f"Nearest registered building: {nearest['name']} ({dist_txt} away; detection radius {int(nearest.get('radius_m') or 150)} m)."
             )
         else:
             failure_reason = "outside_building_radius"
             msg = (
-                "No registered building matched your current GPS location. "
+                "No registered building matched your current location. "
                 "Verify the building's latitude, longitude, and detection radius in Admin Studio."
             )
 
@@ -800,7 +800,7 @@ def resolve_indoor_position(
             f"Building detected: {target_building['name']}. "
             "Automatic floor and room positioning requires installed indoor positioning infrastructure "
             "(BLE beacons or Wi-Fi RTT/fingerprinting) configured for this building. "
-            "Outdoor GPS alone cannot determine your indoor floor or room."
+            "Outdoor Location Services alone cannot determine your indoor floor or room."
         )
     else:
         msg = (

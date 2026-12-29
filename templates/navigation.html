@@ -46,7 +46,7 @@
           <div class="card card-compact" style="background:var(--ivory-light);border-color:var(--border-strong);">
             <div class="flex items-center justify-between gap-2 mb-2">
               <strong style="font-size:1rem;color:var(--navy);">Your current location</strong>
-              <span id="auto-loc-source" class="text-xs text-muted">GPS</span>
+              <span id="auto-loc-source" class="text-xs text-muted">Current Location</span>
             </div>
             <div id="auto-loc-display" style="font-size:1.15rem;font-weight:700;color:var(--navy);line-height:1.4;">
               Your location has not been identified yet
@@ -133,7 +133,7 @@
               <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="Railway Stations">🚉 Stations</button>
               <button type="button" class="btn btn-outline btn-sm nearby-chip" data-cat="Libraries">📚 Libraries</button>
             </div>
-            <span id="nearby-source-badge" class="badge badge-grey">Waiting for GPS</span>
+            <span id="nearby-source-badge" class="badge badge-grey">Waiting for location</span>
           </div>
 
           <div class="form-row-3 mb-2">
@@ -203,7 +203,7 @@
       <div id="demo-mode-banner" class="alert alert-warn mb-3" style="display:none;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;" role="status">
         <div>
           <strong>DEMO DATA — Simulated Indoor Position</strong>
-          <span class="text-xs" style="margin-left:6px;">Showing sample multi-floor layout (not an actual KLU floor plan and not real GPS/BLE detection).</span>
+          <span class="text-xs" style="margin-left:6px;">Showing sample multi-floor layout (not an actual KLU floor plan and not real location or beacon detection).</span>
         </div>
         <div class="flex flex-wrap gap-2">
           <button id="btn-demo-multifloor" class="btn btn-primary btn-sm" type="button">Demo: Upper Floor via Lift</button>
@@ -466,7 +466,7 @@
               Indoor maps load from verified building records in Supabase. To enable real indoor navigation for your building:
             </p>
             <ol class="text-xs text-muted" style="margin:0 0 12px 18px;padding:0;line-height:1.6;">
-              <li>Register or import the building with accurate GPS coordinates.</li>
+              <li>Register or import the building with accurate location coordinates.</li>
               <li>Add its floors and upload actual floor plans (or map vector rooms).</li>
               <li>Place rooms, entrances, lifts, stairs, connected paths, and optional QR markers.</li>
               <li>Validate the route graph and publish the building as <strong>Active</strong>.</li>
@@ -586,7 +586,7 @@
               <button id="btn-indoor-find-nearby" class="btn btn-primary" type="button">Find Nearby Buildings</button>
             </div>
 
-            <div id="indoor-discovery-map" class="outdoor-map-box" style="height:280px;min-height:240px;margin-bottom:12px;" aria-label="Map showing your GPS location and nearby real buildings"></div>
+            <div id="indoor-discovery-map" class="outdoor-map-box" style="height:280px;min-height:240px;margin-bottom:12px;" aria-label="Map showing your current location and nearby real buildings"></div>
             <div id="indoor-ext-status" class="text-xs text-muted mb-2">Click Find Nearby Buildings or search any hospital, college, school, or mall above.</div>
             <div id="indoor-ext-list" class="features-grid" style="max-height:360px;overflow-y:auto;padding-right:4px;"></div>
           </div>
@@ -655,7 +655,7 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261229b"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261229c"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},
@@ -663,5 +663,5 @@
   };
 </script>
 <script src="{{ url_for('static', filename='js/map_provider.js') }}?v=20261227c"></script>
-<script src="{{ url_for('static', filename='js/gps_nav.js') }}?v=20261228e"></script>
+<script src="{{ url_for('static', filename='js/gps_nav.js') }}?v=20261229a"></script>
 {% endblock %}

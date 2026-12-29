@@ -11,12 +11,12 @@
     <div>
       <div class="page-eyebrow">Location &amp; Place Search</div>
       <h1 class="page-title">Find Locations &amp; Nearby Places</h1>
-      <p class="page-desc">Search countries, states, districts, cities, towns, and villages — or use your current GPS location to find nearby banks, ATMs, hospitals, schools, and other places.</p>
+      <p class="page-desc">Search countries, states, districts, cities, towns, and villages — or use your current location to find nearby banks, ATMs, hospitals, schools, and other places.</p>
     </div>
     <div class="flex flex-wrap gap-2">
       <button id="dir-gps-btn" class="btn btn-navy" type="button">
         <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
-        Find Nearby with GPS
+        Find Nearby with My Location
       </button>
       {% if current_user and current_user.role == 'admin' %}
         <a href="{{ url_for('pages.admin_page') }}" class="btn btn-primary">+ Register Building</a>
@@ -95,7 +95,7 @@
     </div>
 
     <div class="flex flex-wrap justify-between items-center gap-2 mt-3">
-      <span class="text-xs text-muted">Choose a location or use GPS to explore nearby places.</span>
+      <span class="text-xs text-muted">Choose a location or use My Location to explore nearby places.</span>
       <div class="flex gap-2">
         <button id="dir-clear-btn" class="btn btn-ghost btn-sm" type="button">Clear Filters</button>
         <button id="dir-refresh-btn" class="btn btn-outline btn-sm" type="button">Refresh</button>
@@ -172,5 +172,5 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map_provider.js') }}?v=20261227c"></script>
-<script src="{{ url_for('static', filename='js/buildings.js') }}?v=20261228a"></script>
+<script src="{{ url_for('static', filename='js/buildings.js') }}?v=20261229a"></script>
 {% endblock %}

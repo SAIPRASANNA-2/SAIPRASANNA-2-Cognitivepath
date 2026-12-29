@@ -1747,11 +1747,11 @@ def reverse_geocode(lat: float, lon: float) -> dict:
         "location_type": "",
         "display_name": f"{round(lat, 6)}, {round(lon, 6)}",
         "indoor_identified": False,
-        "indoor_message": "Outdoor GPS alone cannot identify your exact indoor room or floor.",
+        "indoor_message": "Outdoor Location Services alone cannot identify your exact indoor room or floor.",
     }
 
     if not _external_enabled():
-        base["source"] = "GPS Coordinates Only (External Lookup Disabled)"
+        base["source"] = "Location Coordinates Only (External Lookup Disabled)"
         base["external_status"] = "disabled"
         return base
 
@@ -1802,9 +1802,9 @@ def reverse_geocode(lat: float, lon: float) -> dict:
                 stale_rev["source"] = f"{stale_src or 'Saved Cache'} (Offline Fallback)"
                 stale_rev["external_status"] = "cached"
                 return stale_rev
-            base["source"] = "GPS Coordinates Only"
+            base["source"] = "Location Coordinates Only"
             base["external_status"] = "unavailable"
-            base["message"] = "Area lookup is temporarily unavailable. Your GPS coordinates are still active."
+            base["message"] = "Area lookup is temporarily unavailable. Your location coordinates are still active."
             return base
 
         data = resp.json() if isinstance(resp.json(), dict) else {}
@@ -1872,9 +1872,9 @@ def reverse_geocode(lat: float, lon: float) -> dict:
             stale_rev["source"] = f"{stale_src or 'Saved Cache'} (Offline Fallback)"
             stale_rev["external_status"] = "cached"
             return stale_rev
-        base["source"] = "GPS Coordinates Only"
+        base["source"] = "Location Coordinates Only"
         base["external_status"] = "unavailable"
-        base["message"] = "Area lookup is temporarily unavailable. Your GPS coordinates are still active."
+        base["message"] = "Area lookup is temporarily unavailable. Your location coordinates are still active."
         return base
 
 
@@ -2274,10 +2274,10 @@ def _recompute_and_filter_nearby(items: list[dict], lat: float, lon: float, radi
 
 def _nearby_empty_message(category: str, radius_km: float) -> str:
     if category == "Hospitals and Clinics":
-        return f"No Nearby Hospitals Found within {radius_km:g} km of your current GPS coordinates. Try expanding the radius to 10 km."
+        return f"No Nearby Hospitals Found within {radius_km:g} km of your current location. Try expanding the radius to 10 km."
     if category and category != "All":
-        return f"No {category} found within {radius_km:g} km of your current GPS coordinates. Try expanding the radius."
-    return f"No Nearby Places Found within {radius_km:g} km of your current GPS coordinates."
+        return f"No {category} found within {radius_km:g} km of your current location. Try expanding the radius."
+    return f"No Nearby Places Found within {radius_km:g} km of your current location."
 
 
 def _recompute_cache_key_nearby(lat: float, lon: float, radius_m: int, terms: tuple, category: str) -> str:
@@ -2310,7 +2310,7 @@ def search_nearby_places(
     Separates registered CognitivePath buildings from external discovered places.
     """
     if not (-90.0 <= lat <= 90.0 and -180.0 <= lon <= 180.0):
-        return {"ok": False, "error": "Valid GPS latitude and longitude are required."}
+        return {"ok": False, "error": "Valid latitude and longitude coordinates are required."}
 
     radius_m = max(500, min(int(radius_m or 5000), 25000))
     radius_km = radius_m / 1000.0
@@ -2973,7 +2973,7 @@ def calculate_outdoor_route(
     using OpenStreetMap OSRM. Falls back honestly to straight-line bearing distance if OSRM is unreachable.
     """
     if not (-90 <= start_lat <= 90 and -180 <= start_lon <= 180 and -90 <= end_lat <= 90 and -180 <= end_lon <= 180):
-        return {"ok": False, "error": "Invalid GPS coordinates."}
+        return {"ok": False, "error": "Invalid location coordinates."}
 
     profile = "foot" if mode == "walking" else "driving"
     straight_km = _haversine_km(start_lat, start_lon, end_lat, end_lon)
@@ -3062,7 +3062,7 @@ def calculate_outdoor_route(
                         "coordinates": primary["coordinates"],
                         "steps": primary["steps"],
                         "alternatives": alternatives,
-                        "note": "Outdoor GPS route only. Use CognitivePath indoor floor maps, landmarks, or QR verification once inside the building.",
+                        "note": "Outdoor route only. Use CognitivePath indoor floor maps, landmarks, or QR verification once inside the building.",
                     }
         except requests.RequestException:
             pass

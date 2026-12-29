@@ -172,7 +172,7 @@ def api_geo_nearby():
     lat = request.args.get("lat", type=float)
     lon = request.args.get("lon", type=float)
     if lat is None or lon is None:
-        return jsonify({"ok": False, "error": "Actual GPS latitude and longitude (lat, lon) are required."}), 400
+        return jsonify({"ok": False, "error": "Actual latitude and longitude coordinates (lat, lon) are required."}), 400
     category = request.args.get("category", "Hospitals and Clinics", type=str).strip()
     q = request.args.get("q", "", type=str).strip()
     radius_m = request.args.get("radius_m", 5000, type=int)

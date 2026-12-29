@@ -67,9 +67,9 @@
       <div class="card-header">
         <div>
           <h2 class="card-title">Discover &amp; Import Real Building (Recommended)</h2>
-          <p class="card-subtitle">Search any real hospital, college, university, mall, or address — name, address, category, and GPS coordinates import automatically as a Draft.</p>
+          <p class="card-subtitle">Search any real hospital, college, university, mall, or address — name, address, category, and location coordinates import automatically as a Draft.</p>
         </div>
-        <button id="btn-adm-discover-gps" class="btn btn-navy btn-sm" type="button">📍 Use My GPS (Nearby)</button>
+        <button id="btn-adm-discover-gps" class="btn btn-navy btn-sm" type="button">📍 Use My Location (Nearby)</button>
       </div>
       <form id="form-adm-discover" class="flex flex-wrap gap-2 mb-3">
         <input id="adm-discover-q" type="search" class="form-control" style="flex:2;min-width:220px;" placeholder="Search real building name or address…" />
@@ -123,12 +123,12 @@
             <div class="form-group"><label class="form-label">Postal Code</label><input class="form-control" name="postal_code" placeholder="500001" /></div>
           </div>
           <div class="form-row-3">
-            <div class="form-group"><label class="form-label">Latitude (GPS)</label><input class="form-control" type="number" step="any" name="latitude" id="bldg-lat" placeholder="Enter latitude" /></div>
-            <div class="form-group"><label class="form-label">Longitude (GPS)</label><input class="form-control" type="number" step="any" name="longitude" id="bldg-lon" placeholder="Enter longitude" /></div>
+            <div class="form-group"><label class="form-label">Latitude (Location)</label><input class="form-control" type="number" step="any" name="latitude" id="bldg-lat" placeholder="Enter latitude" /></div>
+            <div class="form-group"><label class="form-label">Longitude (Location)</label><input class="form-control" type="number" step="any" name="longitude" id="bldg-lon" placeholder="Enter longitude" /></div>
             <div class="form-group"><label class="form-label">Outdoor Radius (m)</label><input class="form-control" type="number" name="outdoor_radius_m" value="150" min="10" /></div>
           </div>
           <div class="flex flex-wrap gap-2 mb-3">
-            <button id="btn-bldg-use-gps" class="btn btn-outline btn-sm" type="button">📍 Use My Current GPS</button>
+            <button id="btn-bldg-use-gps" class="btn btn-outline btn-sm" type="button">📍 Use My Location</button>
             <select class="form-control" name="status" style="width:auto;min-width:130px;padding:6px 10px;font-size:0.82rem;">
               <option value="active">Status: Active</option>
               <option value="draft">Status: Draft</option>
@@ -590,5 +590,5 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229g"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229h"></script>
 {% endblock %}

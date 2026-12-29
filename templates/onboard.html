@@ -119,7 +119,7 @@
         No manual coordinate typing or starting from scratch:
       </p>
       <ol class="text-sm" style="color:rgba(255,255,255,0.9);padding-left:18px;display:flex;flex-direction:column;gap:10px;margin-bottom:20px;">
-        <li><strong>Auto-Import Details:</strong> Name, address, category, and GPS coordinates import in one click.</li>
+        <li><strong>Auto-Import Details:</strong> Name, address, category, and location coordinates import in one click.</li>
         <li><strong>Add Floors &amp; Upload Plans:</strong> Upload real PNG, JPG, WEBP, or SVG floor plans for each floor.</li>
         <li><strong>Visual Editor:</strong> Click the floor plan to mark rooms, departments, corridors, elevators, and stairs.</li>
         <li><strong>Connect &amp; Validate:</strong> Auto-connect corridors/lifts and validate reachability across every floor.</li>
@@ -163,7 +163,7 @@
       const metaParts = [
         qs.get("category"),
         [qs.get("address"), qs.get("city"), qs.get("district"), qs.get("state")].filter(Boolean).join(", "),
-        (qs.get("lat") && qs.get("lon")) ? `GPS: ${qs.get("lat")}, ${qs.get("lon")}` : "",
+        (qs.get("lat") && qs.get("lon")) ? `Location: ${qs.get("lat")}, ${qs.get("lon")}` : "",
       ].filter(Boolean);
       document.getElementById("ob-pf-meta").textContent = metaParts.join(" · ");
     }

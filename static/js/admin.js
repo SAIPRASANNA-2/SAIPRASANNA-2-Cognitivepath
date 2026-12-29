@@ -611,7 +611,7 @@
         const mSrc = rawNotes.match(/\[source:([^\]]+)\]/);
         const cleanNotes = rawNotes.replace(/\[(coords|ext_ref|source):[^\]]+\]/g, "").trim();
         const badges = [
-          mCoords ? `<span class="badge badge-navy" style="font-size:0.62rem;">GPS ${CP.escapeHtml(mCoords[1])}</span>` : "",
+          mCoords ? `<span class="badge badge-navy" style="font-size:0.62rem;">Location ${CP.escapeHtml(mCoords[1])}</span>` : "",
           mSrc ? `<span class="badge badge-grey" style="font-size:0.62rem;">${CP.escapeHtml(mSrc[1])}</span>` : "",
           mRef ? `<span class="mono text-xs text-muted">${CP.escapeHtml(mRef[1])}</span>` : "",
         ].filter(Boolean).join(" ");
@@ -778,7 +778,7 @@
     } else if (q) {
       params.set("q", q);
     } else {
-      CP.toast("Enter a building name/address or click Use My GPS.", "warn");
+      CP.toast("Enter a building name/address or click Use My Location.", "warn");
       return;
     }
 
@@ -898,13 +898,13 @@
         navigator.geolocation.getCurrentPosition(
           (pos) => {
             discGpsBtn.disabled = false;
-            discGpsBtn.textContent = "📍 Use My GPS (Nearby)";
+            discGpsBtn.textContent = "📍 Use My Location (Nearby)";
             runAdminDiscover({ lat: pos.coords.latitude, lon: pos.coords.longitude });
           },
           (err) => {
             discGpsBtn.disabled = false;
-            discGpsBtn.textContent = "📍 Use My GPS (Nearby)";
-            CP.toast(`GPS failed: ${err.message}`, "warn");
+            discGpsBtn.textContent = "📍 Use My Location (Nearby)";
+            CP.toast(`Location failed: ${err.message}`, "warn");
           },
           { enableHighAccuracy: true, timeout: 10000 }
         );
@@ -966,9 +966,9 @@
         (pos) => {
           document.getElementById("bldg-lat").value = pos.coords.latitude.toFixed(6);
           document.getElementById("bldg-lon").value = pos.coords.longitude.toFixed(6);
-          CP.toast(`Captured outdoor GPS (±${Math.round(pos.coords.accuracy)} m).`);
+          CP.toast(`Captured current location (±${Math.round(pos.coords.accuracy)} m).`);
         },
-        (err) => CP.toast(`GPS failed: ${err.message}`, "warn"),
+        (err) => CP.toast(`Location failed: ${err.message}`, "warn"),
         { enableHighAccuracy: true, timeout: 10000 }
       );
     });

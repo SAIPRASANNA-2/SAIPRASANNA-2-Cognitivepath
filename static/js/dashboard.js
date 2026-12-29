@@ -91,21 +91,21 @@
   async function detectGPS(opts = {}) {
     const isAuto = Boolean(opts.auto);
     if (!navigator.geolocation) {
-      setOutdoorStatus("GPS Unavailable", "This browser does not support automatic location detection. Please select your starting location manually.", "badge-danger");
-      updateAutoSummary({ buildingName: "—", floorName: "—", roomName: "—", hideManual: false, subtitle: "Manual fallback — browser GPS unavailable" });
+      setOutdoorStatus("Unable to Detect Location", "This browser does not support automatic location detection. Please select your starting location manually.", "badge-danger");
+      updateAutoSummary({ buildingName: "—", floorName: "—", roomName: "—", hideManual: false, subtitle: "Manual fallback — unable to detect location" });
       if (!isAuto) CP.toast("Geolocation is not supported in this browser.", "error");
       return;
     }
     if (!window.isSecureContext && location.hostname !== "localhost" && location.hostname !== "127.0.0.1") {
-      setOutdoorStatus("HTTPS Required", "Automatic GPS requires HTTPS or localhost.", "badge-amber");
-      updateAutoSummary({ buildingName: "—", floorName: "—", roomName: "—", hideManual: false, subtitle: "Manual fallback — HTTPS required for GPS" });
+      setOutdoorStatus("HTTPS Required", "Automatic location detection requires HTTPS or localhost.", "badge-amber");
+      updateAutoSummary({ buildingName: "—", floorName: "—", roomName: "—", hideManual: false, subtitle: "Manual fallback — HTTPS required for Location Services" });
       return;
     }
 
     els["gps-detect-btn"].disabled = true;
     els["gps-detect-btn"].textContent = "Detecting Location…";
     setOutdoorStatus("Detecting…", "Requesting browser location permission…", "badge-amber");
-    if (els["start-subtitle"]) els["start-subtitle"].textContent = "Checking your current GPS location…";
+    if (els["start-subtitle"]) els["start-subtitle"].textContent = "Checking your current location…";
 
     navigator.geolocation.getCurrentPosition(
       async (pos) => {
@@ -119,7 +119,7 @@
           body: { latitude, longitude, accuracy, include_demo: false },
         });
         if (!res.ok) {
-          setOutdoorStatus("GPS Error", res.data.error || "Could not evaluate GPS coordinates.", "badge-danger");
+          setOutdoorStatus("Location Error", res.data.error || "Could not evaluate location coordinates.", "badge-danger");
           updateAutoSummary({ hideManual: false, subtitle: "Manual fallback — unable to check nearby buildings" });
           return;
         }
@@ -127,9 +127,9 @@
         const accStr = d.accuracy_m !== null ? `±${Math.round(d.accuracy_m)} m accuracy` : "";
         const placeLabel = (d.place && d.place.ok && (d.place.display_name || d.place.city || d.place.locality)) || "";
         const detail = placeLabel
-          ? `Detected near ${placeLabel}${accStr ? " (" + accStr + ")" : ""}. GPS identifies your building outdoors; indoor floor/room requires QR/landmark confirmation.`
-          : `Outdoor GPS detected${accStr ? " (" + accStr + ")" : ""}. GPS identifies your building outdoors; indoor floor/room requires QR/landmark confirmation.`;
-        setOutdoorStatus("GPS Detected", detail, "badge-navy");
+          ? `Detected near ${placeLabel}${accStr ? " (" + accStr + ")" : ""}. Location Services identify your building outdoors; indoor floor/room requires QR/landmark confirmation.`
+          : `Current location detected${accStr ? " (" + accStr + ")" : ""}. Location Services identify your building outdoors; indoor floor/room requires QR/landmark confirmation.`;
+        setOutdoorStatus("Location Detected", detail, "badge-navy");
 
         renderNearbyBuildings(d.nearby_buildings || []);
 
@@ -158,7 +158,7 @@
               showQrPrompt: false,
               buildingId: matched.building_id,
               hideManual: true,
-              subtitle: "Automatically detected via GPS + verified landmark",
+              subtitle: "Automatically detected via My Location + verified landmark",
             });
           } else {
             els["start-chosen-badge"].className = "badge badge-navy";
@@ -174,7 +174,7 @@
               showQrPrompt: true,
               buildingId: matched.building_id,
               hideManual: false,
-              subtitle: "Building auto-selected from GPS — confirm your floor & room",
+              subtitle: "Building auto-selected from Current Location — confirm your floor & room",
             });
           }
           if (!isAuto) CP.toast(`Detected ${matched.name} automatically.`, "info");
@@ -209,9 +209,9 @@
             roomName: "Select below",
             showQrPrompt: true,
             hideManual: false,
-            subtitle: "No registered building matched your current GPS position",
+            subtitle: "No registered building matched your current location",
           });
-          if (!isAuto) CP.toast("GPS detected. Select a registered building below.", "info");
+          if (!isAuto) CP.toast("Current location detected. Select a registered building below.", "info");
         }
       },
       (err) => {
@@ -224,7 +224,7 @@
           msg = "Location permission was denied. Enable location access in your browser settings for automatic detection, or select your building, floor, and starting room manually below.";
         } else if (err.code === err.POSITION_UNAVAILABLE) {
           badge = "Position Unavailable";
-          msg = "GPS position is unavailable on this device. Use QR scanning or manual selection below.";
+          msg = "Unable to detect location on this device. Use QR scanning or manual selection below.";
         } else if (err.code === err.TIMEOUT) {
           badge = "Timed Out";
           msg = "Location detection timed out. Tap Retry or choose your starting location manually below.";
@@ -236,7 +236,7 @@
           setIndoorStatus("Indoor Location Unavailable", "Indoor location not identified. Scan a QR marker or choose your starting location manually.");
           els["start-chosen-badge"].className = "badge badge-amber";
           els["start-chosen-badge"].textContent = "Manual Fallback";
-          updateAutoSummary({ hideManual: false, subtitle: "Manual fallback — enable GPS for automatic building detection" });
+          updateAutoSummary({ hideManual: false, subtitle: "Manual fallback — enable Location Services for automatic building detection" });
         }
         if (!isAuto) CP.toast(badge + " — using manual selection.", "warn");
       },
@@ -595,7 +595,7 @@
         showQrPrompt: Boolean(state.matchedBuilding),
         buildingId: state.matchedBuilding ? state.matchedBuilding.building_id : null,
         hideManual: false,
-        subtitle: "Location cleared — detect GPS, scan QR, or select manually",
+        subtitle: "Location cleared — use My Location, scan QR, or select manually",
       });
     });
     els["dest-floor"].addEventListener("change", () => populateDestLocations());

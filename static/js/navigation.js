@@ -1561,7 +1561,7 @@
     CP.toast(
       hasBuilding
         ? "Live tracking active — listening for BLE beacons & positioning bridge events."
-        : "Live tracking active — watching GPS for nearby registered buildings and BLE beacons."
+        : "Live tracking active — monitoring location updates for nearby registered buildings and beacons."
     );
   }
 
@@ -1623,7 +1623,7 @@
     statusEl.style.display = "block";
     statusEl.textContent = q
       ? `Searching real buildings matching "${q}"…`
-      : "Finding real nearby buildings around your GPS location…";
+      : "Finding real nearby buildings around your current location…";
     listEl.innerHTML = "";
 
     let coords = opts.coords || state.lastGpsCoords || null;
@@ -1655,7 +1655,7 @@
     } else {
       if (btn) { btn.disabled = false; btn.textContent = "Find Nearby Buildings"; }
       statusEl.textContent = "Allow browser location access or search any building name/area above.";
-      if (countEl) { countEl.className = "badge badge-grey"; countEl.textContent = "GPS needed"; }
+      if (countEl) { countEl.className = "badge badge-grey"; countEl.textContent = "Location needed"; }
       return;
     }
 
@@ -1695,8 +1695,8 @@
           strokeColor: "#FFFFFF",
           strokeWeight: 3,
           fillOpacity: 1,
-          title: "Your Current GPS Location",
-          popupHtml: "<strong>Your Location</strong><br/>Live browser GPS",
+          title: "Your Current Location",
+          popupHtml: "<strong>Your Location</strong><br/>Current device location",
         });
       }
       items.forEach((it, idx) => {

@@ -313,7 +313,7 @@ def resolve_universal_destination(
                 "kind": "coordinates",
                 "score": 100,
                 "title": f"Location ({c['lat']:.5f}, {c['lon']:.5f})",
-                "subtitle": "Direct GPS coordinate destination",
+                "subtitle": "Direct location coordinates destination",
                 "lat": c["lat"],
                 "lon": c["lon"],
                 "distance_m": round(dist_m, 1) if dist_m is not None else None,
@@ -393,7 +393,7 @@ def resolve_universal_destination(
             "No published indoor map matched that room or facility yet. You can still navigate to the building outdoors or select a starting point manually."
         )
     if intent["intent_type"] == "nearby_category" and not has_gps:
-        notes.append("Enable GPS location permission so nearby places can be ranked from your actual position.")
+        notes.append("Enable Location Services so nearby places can be ranked from your actual position.")
 
     results.sort(key=lambda r: (-r.get("score", 0), r.get("distance_m") is None, r.get("distance_m") or 0))
     return {

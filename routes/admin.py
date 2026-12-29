@@ -341,7 +341,7 @@ def api_admin_discover_real_buildings():
         ext_status = raw.get("external_status")
         msg = raw.get("message", "")
     else:
-        return jsonify({"ok": False, "error": "Enter a building name/address or share your GPS location to discover nearby buildings."}), 400
+        return jsonify({"ok": False, "error": "Enter a building name/address or share your current location to discover nearby buildings."}), 400
 
     out = []
     for it in items:

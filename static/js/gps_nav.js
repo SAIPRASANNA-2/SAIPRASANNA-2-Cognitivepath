@@ -201,7 +201,7 @@
 
     const accNote = accuracyLabel(accM);
     setGpsBadge(accM > 150 ? "Low Accuracy" : "Location Detected", accM > 150 ? "badge-amber" : "badge-teal");
-    document.getElementById("auto-loc-source").textContent = "Live GPS";
+    document.getElementById("auto-loc-source").textContent = "Live Location";
     document.getElementById("auto-loc-display").textContent = "Location detected";
     document.getElementById("auto-loc-details").textContent = accNote;
     updateMapMarkers();
@@ -391,7 +391,7 @@
           source: "Manually Selected Fallback",
         };
         setGpsBadge("Manual Fallback", "badge-amber");
-        document.getElementById("auto-loc-source").textContent = "Manually selected fallback (GPS unavailable)";
+        document.getElementById("auto-loc-source").textContent = "Manually selected fallback (unable to detect location)";
         document.getElementById("auto-loc-display").textContent = state.current.label;
         document.getElementById("auto-loc-details").textContent = `Coordinates: ${chosen.lat}, ${chosen.lon} · ${chosen.source}`;
         box.style.display = "none";
@@ -510,7 +510,7 @@
   async function calculateRoute() {
     if (!state.current || !state.destination) return;
     if (state.destination.lat === null || state.destination.lon === null) {
-      document.getElementById("auto-dest-error").textContent = "Selected destination has no GPS coordinates available for outdoor routing.";
+      document.getElementById("auto-dest-error").textContent = "Selected destination has no location coordinates available for outdoor routing.";
       document.getElementById("auto-dest-error").style.display = "flex";
       return;
     }
@@ -673,8 +673,8 @@
     if (overrideCategory) catSel.value = overrideCategory;
     if (!state.current || state.current.lat === null || state.current.lon === null) {
       statusEl.style.display = "block";
-      statusEl.textContent = "Detect your current GPS location (or choose a manual starting fallback) first to search nearby places.";
-      CP.toast("Current GPS location required for nearby search.", "warn");
+      statusEl.textContent = "Detect your current location (or choose a manual starting fallback) first to search nearby places.";
+      CP.toast("Current location required for nearby search.", "warn");
       return;
     }
 

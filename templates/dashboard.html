@@ -102,7 +102,7 @@
             </div>
           </div>
           <div id="auto-qr-prompt" class="flex flex-wrap items-center justify-between gap-2 mt-3" style="display:none;padding-top:10px;border-top:1px solid var(--border);">
-            <span class="text-xs text-muted">GPS detected your building, not your exact indoor floor or room. Scan a QR marker to confirm.</span>
+            <span class="text-xs text-muted">Location Services detected your building, not your exact indoor floor or room. Scan a QR marker to confirm.</span>
             <a id="auto-qr-link" href="{{ url_for('pages.navigation_page') }}#camera-panel" class="btn btn-primary btn-sm">Scan QR Code</a>
           </div>
         </div>
@@ -208,5 +208,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261228d"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261229a"></script>
 {% endblock %}
