@@ -240,7 +240,10 @@
     document.getElementById("adm-users").textContent = `${counts.users} registered user(s)`;
 
     const preferred = state.buildingId ? String(state.buildingId) : sel.value;
-    sel.innerHTML = state.buildings.map((b) => `<option value="${b.id}">${CP.escapeHtml(b.name)}</option>`).join("");
+    sel.innerHTML = state.buildings.map((b) => {
+      const suffix = b.status === "archived" ? " [Archived]" : (b.status === "draft" ? " [Draft]" : "");
+      return `<option value="${b.id}">${CP.escapeHtml(b.name + suffix)}</option>`;
+    }).join("");
     if (preferred && state.buildings.some((b) => String(b.id) === preferred)) sel.value = preferred;
     state.buildingId = Number(sel.value) || null;
 
