@@ -47,13 +47,13 @@ _LEADING_FILLERS: dict[str, tuple[str, ...]] = {
 
 # Category synonyms across English + Telugu + Hindi + Tamil (maps to existing geo_service categories)
 _OUTDOOR_CATEGORY_MAP: tuple[tuple[str, tuple[str, ...]], ...] = (
-    ("Hospitals and Clinics", ("hospital", "clinic", "emergency", "doctor", "medical", "ఆసుపత్రి", "अस्पताल", "மருத்துவமனை")),
-    ("Pharmacies", ("pharmacy", "chemist", "drugstore", "medical shop", "మందుల షాపు", "दवा", "மருந்தகம்")),
-    ("Restaurants", ("restaurant", "food", "cafe", "canteen", "hotel food", "రెస్టారెంట్", "रेस्टोरेंट", "உணவகம்")),
-    ("Bus Stations", ("bus stand", "bus stop", "bus station", "బస్ స్టాండ్", "बस स्टैंड", "பேருந்து நிலையம்")),
-    ("Railway Stations", ("railway station", "train station", "metro station", "రైల్వే స్టేషన్", "रेलवे स्टेशन", "ரயில் நிலையம்")),
-    ("Airports", ("airport", "terminal", "విమానాశ్రయం", "हवाई अड्डा", "விமான நிலையம்")),
-    ("Banks and ATMs", ("atm", "bank", "బ్యాంక్", "बैंक", "வங்கி")),
+    ("Hospitals and Clinics", ("hospital", "clinic", "emergency", "doctor", "medical", "sick", "injury", "ఆసుపత్రి", "अस्पताल", "மருத்துவமனை")),
+    ("Pharmacies", ("pharmacy", "chemist", "drugstore", "medical shop", "medicine", "tablet", "మందుల షాపు", "दवा", "மருந்தகம்")),
+    ("Restaurants", ("restaurant", "food", "hungry", "eat", "dinner", "lunch", "breakfast", "cafe", "canteen", "meal", "రెస్టారెంట్", "భోజనం", "रेस्टोरेंट", "खाना", "உணவகம்")),
+    ("Bus Stations", ("bus stand", "bus stop", "bus station", "bus", "బస్ స్టాండ్", "बस स्टैंड", "பேருந்து நிலையம்")),
+    ("Railway Stations", ("railway station", "train station", "metro station", "train", "రైల్వే స్టేషన్", "रेलवे स्टेशन", "ரயில் நிலையம்")),
+    ("Airports", ("airport", "terminal", "flight", "విమానాశ్రయం", "हवाई अड्डा", "விமான நிலையம்")),
+    ("Banks and ATMs", ("atm", "bank", "cash", "withdraw", "money", "బ్యాంక్", "बैंक", "வங்கி")),
     ("Shopping Malls", ("mall", "shopping", "supermarket", "market")),
     ("Libraries", ("library", "గ్రంథాలయం", "पुस्तकालय", "நூலகம்")),
     ("Hotels", ("hotel", "lodge", "stay")),
@@ -118,7 +118,10 @@ def parse_voice_intent(raw_query: str, lang: str = "en") -> dict[str, Any]:
     cleaned = re.sub(r"\b(nearby|near me|around here|closest|nearest)\b", "", cleaned).strip(" ,.")
     cleaned = re.sub(r"\s+", " ", cleaned) or lowered
 
-    is_nearby = any(k in lowered for k in ("nearest", "nearby", "near me", "closest", "around here", "సమీపంలోని", "नज़दीकी", "அருகிலுள்ள"))
+    is_nearby = any(k in lowered for k in (
+        "nearest", "nearby", "near me", "closest", "around here", "i need", "need a", "looking for",
+        "సమీపంలోని", "नज़दीकी", "அருகிலுள்ள",
+    ))
 
     # Match outdoor category if requested
     matched_cat = ""
@@ -140,6 +143,12 @@ def parse_voice_intent(raw_query: str, lang: str = "en") -> dict[str, Any]:
     else:
         intent_type = "general_place"
 
+    clarification = ""
+    if len(cleaned) < 3 and not matched_cat and not room_num_match:
+        clarification = "Could you say the place, category (e.g., hospital, food, pharmacy), or room number you want to go to?"
+    elif intent_type == "indoor_room" and not room_num_match and cleaned in ("room", "classroom", "lab", "office", "floor", "exit", "entrance"):
+        clarification = f"Which {cleaned} or building do you need? Include a room number or building name for a better match."
+
     return {
         "original_query": original,
         "search_query": cleaned,
@@ -148,6 +157,7 @@ def parse_voice_intent(raw_query: str, lang: str = "en") -> dict[str, Any]:
         "category": matched_cat,
         "coordinates": None,
         "is_nearby_request": is_nearby,
+        "clarification_prompt": clarification,
         "preferences": {
             "accessible_only": accessible_only,
             "avoid_stairs": avoid_stairs,
