@@ -8,7 +8,7 @@
   <link rel="manifest" href="/manifest.json" />
   <link rel="icon" type="image/svg+xml" href="{{ url_for('static', filename='images/icon.svg') }}" />
   <title>{% block title %}{{ app_name }} — {{ app_tagline }}{% endblock %}</title>
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}?v=20261229b" />
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/styles.css') }}?v=20261229c" />
   {% block head %}{% endblock %}
 </head>
 <body>
@@ -98,6 +98,7 @@
   {% if current_user %}
   <script src="{{ url_for('static', filename='js/alerts.js') }}?v=20261229a"></script>
   <script src="{{ url_for('static', filename='js/universal_nav.js') }}?v=20261229b"></script>
+  <script src="{{ url_for('static', filename='js/sos.js') }}?v=20261229a"></script>
   {% endif %}
   <script>
     if ("serviceWorker" in navigator) {

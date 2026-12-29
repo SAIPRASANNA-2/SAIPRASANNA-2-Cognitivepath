@@ -229,3 +229,289 @@ def api_help_request():
             "reassurance": "Take your time — you are safe. Your help request has been recorded. Stay in a comfortable spot and reach out to your contact or a nearby staff member.",
         }
     ), 201
+
+
+# ---------------- Real Emergency SOS & Caregiver Alert System ----------------
+def _sos_schema_missing_resp():
+    return jsonify({
+        "ok": False,
+        "migration_required": True,
+        "error": (
+            "Emergency SOS tables are not created in Supabase yet. "
+            "Run database/migrations/20261229_add_sos_caregiver_system.sql in Supabase SQL Editor first."
+        ),
+    }), 503
+
+
+@alerts_bp.route("/sos/status", methods=["GET"])
+@login_required
+def api_sos_status():
+    from services.sos_service import get_provider_status
+
+    settings = get_alert_settings(session["user_id"])
+    return jsonify({
+        "ok": True,
+        "providers": get_provider_status(),
+        "ack_timeout_minutes": int(settings.get("sos_ack_timeout_minutes") or 5),
+        "emergency_contact": {
+            "name": settings.get("emergency_contact_name") or "",
+            "relation": settings.get("emergency_contact_relation") or "",
+            "phone": settings.get("emergency_contact_phone") or "",
+        },
+    })
+
+
+@alerts_bp.route("/sos/caregivers", methods=["GET"])
+@login_required
+def api_sos_list_caregivers():
+    from services.sos_service import _is_missing_table_error, list_caregivers
+
+    try:
+        return jsonify({"ok": True, "caregivers": list_caregivers(session["user_id"])})
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+
+
+@alerts_bp.route("/sos/caregivers", methods=["POST"])
+@login_required
+def api_sos_create_caregiver():
+    from services.sos_service import _is_missing_table_error, upsert_caregiver
+
+    try:
+        cg, err = upsert_caregiver(session["user_id"], get_json_body())
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
+    return jsonify({"ok": True, "caregiver": cg}), 201
+
+
+@alerts_bp.route("/sos/caregivers/<int:caregiver_id>", methods=["PUT", "PATCH"])
+@login_required
+def api_sos_update_caregiver(caregiver_id: int):
+    from services.sos_service import _is_missing_table_error, upsert_caregiver
+
+    try:
+        cg, err = upsert_caregiver(session["user_id"], get_json_body(), caregiver_id=caregiver_id)
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    if err:
+        return jsonify({"ok": False, "error": err}), (404 if "not found" in err.lower() else 400)
+    return jsonify({"ok": True, "caregiver": cg})
+
+
+@alerts_bp.route("/sos/caregivers/<int:caregiver_id>", methods=["DELETE"])
+@login_required
+def api_sos_delete_caregiver(caregiver_id: int):
+    from services.sos_service import _is_missing_table_error, delete_caregiver
+
+    try:
+        ok = delete_caregiver(session["user_id"], caregiver_id)
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    if not ok:
+        return jsonify({"ok": False, "error": "Caregiver contact not found."}), 404
+    return jsonify({"ok": True, "deleted": caregiver_id})
+
+
+@alerts_bp.route("/sos/push/subscribe", methods=["POST"])
+@login_required
+def api_sos_push_subscribe():
+    from services.sos_service import _is_missing_table_error, save_push_subscription
+
+    try:
+        sub, err = save_push_subscription(
+            session["user_id"],
+            get_json_body(),
+            user_agent=request.headers.get("User-Agent", ""),
+        )
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    if err:
+        return jsonify({"ok": False, "error": err}), 400
+    return jsonify({"ok": True, "subscription": {"endpoint": sub.get("endpoint", "")}}), 201
+
+
+@alerts_bp.route("/sos/push/subscribe", methods=["DELETE"])
+@login_required
+def api_sos_push_unsubscribe():
+    from services.sos_service import _is_missing_table_error, delete_push_subscription
+
+    endpoint = (get_json_body().get("endpoint") or "").strip()
+    if not endpoint:
+        return jsonify({"ok": False, "error": "endpoint is required."}), 400
+    try:
+        delete_push_subscription(session["user_id"], endpoint)
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    return jsonify({"ok": True})
+
+
+@alerts_bp.route("/sos/trigger", methods=["POST"])
+@login_required
+def api_sos_trigger():
+    from routes.helpers import get_live_current_user
+    from services.sos_service import _is_missing_table_error, trigger_sos
+
+    data = get_json_body()
+    if data.get("confirmed") is not True:
+        return jsonify({"ok": False, "error": "Explicit SOS confirmation is required before triggering alerts."}), 400
+    user = get_live_current_user() or {}
+    uname = user.get("full_name") or session.get("user_name") or "CognitivePath User"
+    try:
+        res, code = trigger_sos(session["user_id"], uname, data, test_mode=False)
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    return jsonify(res), code
+
+
+@alerts_bp.route("/sos/test", methods=["POST"])
+@login_required
+def api_sos_test():
+    """Send an explicit [TEST] notification through configured real providers (never fakes success)."""
+    from routes.helpers import get_live_current_user
+    from services.sos_service import (
+        _is_missing_table_error,
+        build_emergency_message,
+        get_provider_status,
+        list_caregivers,
+        send_resend_email,
+        send_twilio_sms,
+    )
+
+    user = get_live_current_user() or {}
+    uname = user.get("full_name") or "CognitivePath User"
+    prov = get_provider_status()
+    try:
+        cgs = [c for c in list_caregivers(session["user_id"]) if c["is_active"]]
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    msg = build_emergency_message(
+        user_name=uname,
+        incident_code="TEST-CHECK",
+        timestamp_utc="",
+        location_label="",
+        location_status="unavailable",
+        is_test=True,
+    )
+    results = []
+    for cg in cgs:
+        if cg.get("notify_sms") and cg.get("phone"):
+            r = send_twilio_sms(cg["phone"], msg)
+            results.append({"caregiver": cg["name"], "channel": "sms", **r})
+        if cg.get("notify_email") and cg.get("email"):
+            r = send_resend_email(cg["email"], f"[TEST] CognitivePath SOS Check – {uname}", msg)
+            results.append({"caregiver": cg["name"], "channel": "email", **r})
+    return jsonify({
+        "ok": True,
+        "providers": prov,
+        "caregivers_checked": len(cgs),
+        "results": results,
+        "sent_count": sum(1 for r in results if r.get("status") == "sent"),
+    })
+
+
+@alerts_bp.route("/sos/incidents", methods=["GET"])
+@login_required
+def api_sos_list_incidents():
+    from services.sos_service import _is_missing_table_error, list_incidents
+
+    try:
+        return jsonify({"ok": True, "incidents": list_incidents(session["user_id"])})
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+
+
+@alerts_bp.route("/sos/incidents/<string:incident_code>", methods=["GET"])
+@login_required
+def api_sos_get_incident(incident_code: str):
+    from services.sos_service import _is_missing_table_error, get_incident_detail
+
+    try:
+        inc = get_incident_detail(session["user_id"], incident_code)
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    if not inc:
+        return jsonify({"ok": False, "error": "Incident not found."}), 404
+    return jsonify({"ok": True, "incident": inc})
+
+
+@alerts_bp.route("/sos/incidents/<string:incident_code>/acknowledge", methods=["POST"])
+@login_required
+def api_sos_acknowledge(incident_code: str):
+    from routes.helpers import get_live_current_user
+    from services.sos_service import _is_missing_table_error, update_incident_response
+
+    data = get_json_body()
+    status = "help_on_the_way" if data.get("help_on_the_way") else "acknowledged"
+    user = get_live_current_user() or {}
+    actor = (data.get("actor_name") or user.get("full_name") or "Caregiver").strip()
+    try:
+        res, code = update_incident_response(
+            session["user_id"], incident_code, status, session["user_id"], actor, (data.get("note") or "").strip()
+        )
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    return jsonify(res), code
+
+
+@alerts_bp.route("/sos/incidents/<string:incident_code>/resolve", methods=["POST"])
+@login_required
+def api_sos_resolve(incident_code: str):
+    from routes.helpers import get_live_current_user
+    from services.sos_service import _is_missing_table_error, update_incident_response
+
+    data = get_json_body()
+    user = get_live_current_user() or {}
+    actor = (data.get("actor_name") or user.get("full_name") or "Caregiver").strip()
+    try:
+        res, code = update_incident_response(
+            session["user_id"], incident_code, "resolved", session["user_id"], actor, (data.get("note") or "").strip()
+        )
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    return jsonify(res), code
+
+
+@alerts_bp.route("/sos/incidents/<string:incident_code>/escalate", methods=["POST"])
+@login_required
+def api_sos_escalate(incident_code: str):
+    from routes.helpers import get_live_current_user
+    from services.sos_service import _is_missing_table_error, escalate_incident
+
+    data = get_json_body()
+    user = get_live_current_user() or {}
+    actor = user.get("full_name") or "System"
+    try:
+        res, code = escalate_incident(
+            session["user_id"], incident_code, actor_name=actor, force=bool(data.get("force", False))
+        )
+    except Exception as exc:
+        if _is_missing_table_error(exc):
+            return _sos_schema_missing_resp()
+        raise
+    return jsonify(res), code

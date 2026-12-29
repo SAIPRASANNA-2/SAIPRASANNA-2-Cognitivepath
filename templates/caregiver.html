@@ -8,6 +8,7 @@
       <h1 class="page-title">Family Support Dashboard</h1>
     </div>
     <div class="flex flex-wrap gap-2">
+      <button id="cg-open-sos-btn" class="btn btn-danger btn-sm" type="button">Emergency SOS</button>
       <button id="cg-enable-notif-btn" class="btn btn-outline btn-sm" type="button">Notifications</button>
       <a href="{{ url_for('pages.navigation_page') }}" class="btn btn-primary btn-sm">Open Navigation</a>
     </div>
@@ -226,9 +227,63 @@
       </section>
     </div>
   </div>
+
+  <!-- Emergency SOS, Caregivers & Incident Response Section -->
+  <section class="card mt-4" id="sos-management-section" aria-labelledby="sos-mgmt-heading">
+    <div class="card-header" style="margin-bottom:14px;">
+      <div>
+        <h2 id="sos-mgmt-heading" class="card-title">Emergency SOS, Caregivers &amp; Delivery Status</h2>
+        <p class="card-subtitle">Manage primary and backup caregivers, verify notification provider status, send a test alert, and acknowledge or resolve emergency incidents.</p>
+      </div>
+      <div class="flex flex-wrap gap-2 items-center">
+        <button id="sos-btn-test" class="btn btn-outline btn-sm" type="button">Send Test Notification</button>
+        <button id="sos-btn-refresh" class="btn btn-outline btn-sm" type="button">Refresh</button>
+      </div>
+    </div>
+
+    <div id="sos-provider-status" class="flex flex-wrap gap-2 mb-3 text-xs"></div>
+    <div id="sos-migration-banner" class="alert alert-warn text-xs mb-3" style="display:none;"></div>
+
+    <div class="form-row" style="align-items:start;gap:20px;">
+      <!-- Caregiver Contacts -->
+      <div>
+        <h3 class="card-title text-sm mb-2">Primary &amp; Backup Caregivers</h3>
+        <form id="sos-caregiver-form" class="mb-3" style="padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
+          <div class="form-row mb-2">
+            <div class="form-group mb-0"><label class="form-label text-xs" for="sc-name">Name *</label><input id="sc-name" class="form-control" required placeholder="Caregiver full name" /></div>
+            <div class="form-group mb-0"><label class="form-label text-xs" for="sc-rel">Relationship</label><input id="sc-rel" class="form-control" placeholder="e.g. Daughter, Spouse" /></div>
+          </div>
+          <div class="form-row mb-2">
+            <div class="form-group mb-0"><label class="form-label text-xs" for="sc-phone">Phone (SMS)</label><input id="sc-phone" class="form-control" type="tel" placeholder="+91..." /></div>
+            <div class="form-group mb-0"><label class="form-label text-xs" for="sc-email">Email</label><input id="sc-email" class="form-control" type="email" placeholder="caregiver@example.com" /></div>
+          </div>
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <select id="sc-priority" class="form-control" style="width:auto;min-width:140px;padding:6px 10px;font-size:0.82rem;">
+              <option value="primary">Primary Caregiver</option>
+              <option value="backup">Backup (Escalation)</option>
+            </select>
+            <div class="flex flex-wrap gap-3 text-xs">
+              <label class="checkbox-row"><input type="checkbox" id="sc-sms" checked /> SMS</label>
+              <label class="checkbox-row"><input type="checkbox" id="sc-email-cb" checked /> Email</label>
+              <label class="checkbox-row"><input type="checkbox" id="sc-push" checked /> Push</label>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-sm" type="submit" style="width:100%;">Add Caregiver Contact</button>
+        </form>
+        <div id="sos-caregivers-list" class="text-sm text-muted">Loading caregiver contacts…</div>
+      </div>
+
+      <!-- Emergency Incident History & Caregiver Response -->
+      <div>
+        <h3 class="card-title text-sm mb-2">Emergency SOS Incident History</h3>
+        <div id="sos-incidents-list" class="text-sm text-muted">Loading incidents…</div>
+      </div>
+    </div>
+  </section>
 </div>
 {% endblock %}
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/caregiver.js') }}?v=20261229b"></script>
+<script src="{{ url_for('static', filename='js/sos_dashboard.js') }}?v=20261229a"></script>
 {% endblock %}
