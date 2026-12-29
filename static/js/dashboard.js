@@ -166,6 +166,7 @@
     if (!blocks || !blocks.length) {
       wrapEl.style.display = "none";
       selectEl.innerHTML = "";
+      selectEl.value = "";
       return;
     }
     wrapEl.style.display = "block";
@@ -200,11 +201,13 @@
   function populateFloorSelect(selectEl, floors, selectedFloorId, buildingSelected) {
     if (!buildingSelected) {
       selectEl.innerHTML = `<option value="">Select a building first</option>`;
+      selectEl.value = "";
       selectEl.disabled = true;
       return;
     }
     if (!floors.length) {
       selectEl.innerHTML = `<option value="">No registered floors for this building</option>`;
+      selectEl.value = "";
       selectEl.disabled = true;
       return;
     }
@@ -225,11 +228,13 @@
 
     if (!cur.buildingId) {
       selectEl.innerHTML = `<option value="">Select a building first</option>`;
+      selectEl.value = "";
       selectEl.disabled = true;
       return;
     }
     if (!cur.floorId) {
       selectEl.innerHTML = `<option value="">Select a floor first</option>`;
+      selectEl.value = "";
       selectEl.disabled = true;
       return;
     }
@@ -237,6 +242,7 @@
     const itemsOnFloor = cat.items.filter((it) => Number(it.floorId) === Number(cur.floorId));
     if (!itemsOnFloor.length) {
       selectEl.innerHTML = `<option value="">No registered rooms or landmarks on this floor</option>`;
+      selectEl.value = "";
       selectEl.disabled = true;
       return;
     }
