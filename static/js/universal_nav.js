@@ -492,6 +492,67 @@
     speakBrief(`Found ${items.length} results. First match is ${items[0].title}.`);
   }
 
+  function handleConversationalCommand(q, note) {
+    const low = q.toLowerCase();
+    const j = window.CP_ACTIVE_JOURNEY;
+    const fmtD = (m) => (m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${Math.round(m)} m`);
+
+    if (/^(repeat|say that again|repeat.*instruction|replay)/.test(low)) {
+      if (window.CPVoice) {
+        window.CPVoice.repeatLast().then((r) => {
+          note.textContent = r.started ? "Repeating last instruction." : (r.reason || "No previous instruction to repeat.");
+        });
+      }
+      return true;
+    }
+    if (/^(stop speaking|stop voice|be quiet|silence|mute voice)/.test(low)) {
+      if (window.CPVoice) window.CPVoice.stop();
+      note.textContent = "Speech stopped.";
+      return true;
+    }
+    if (/how far|distance remaining|remaining distance|how long|eta/.test(low)) {
+      if (!j || j.remainingDistM === null || j.remainingDistM === undefined) {
+        const msg = window.CPVoice ? window.CPVoice.formatAnnouncement("no_active_journey") : "No active route right now.";
+        note.textContent = msg;
+        speakBrief(msg);
+      } else {
+        const msg = `${j.destLabel || "Your destination"} is approximately ${fmtD(j.remainingDistM)} away${j.etaSeconds ? `, about ${CP.formatDuration(j.etaSeconds)}` : ""}.`;
+        note.textContent = msg;
+        speakBrief(msg);
+      }
+      return true;
+    }
+    if (/what comes next|next step|next instruction|next turn/.test(low)) {
+      if (!j || !j.nextInstruction) {
+        const msg = window.CPVoice ? window.CPVoice.formatAnnouncement("no_active_journey") : "No active route right now.";
+        note.textContent = msg;
+        speakBrief(msg);
+      } else {
+        const msg = window.CPVoice
+          ? window.CPVoice.formatAnnouncement("next_step", { instruction: j.nextInstruction, distance: j.remainingDistM !== null ? fmtD(j.remainingDistM) : "" })
+          : `Next: ${j.nextInstruction}`;
+        note.textContent = msg;
+        speakBrief(msg);
+      }
+      return true;
+    }
+    if (/which way is shorter|alternative route|shorter route/.test(low)) {
+      const alts = (j && Array.isArray(j.alternatives)) ? j.alternatives : [];
+      if (!alts.length) {
+        const msg = "No alternative route is available for the active journey yet.";
+        note.textContent = msg;
+        speakBrief(msg);
+      } else {
+        const best = alts.slice().sort((a, b) => Number(a.distance_m) - Number(b.distance_m))[0];
+        const msg = `Shortest alternative is ${fmtD(best.distance_m)} (~${CP.formatDuration(best.duration_s)}). Select it on the route panel to switch.`;
+        note.textContent = msg;
+        speakBrief(msg);
+      }
+      return true;
+    }
+    return false;
+  }
+
   async function runUniversalSearch() {
     const q = (modal.querySelector("#univ-query-input").value || "").trim();
     const lang = modal.querySelector("#univ-lang-select").value || "en-IN";
@@ -503,6 +564,10 @@
       return;
     }
     note.style.display = "block";
+    if (handleConversationalCommand(q, note)) {
+      listEl.innerHTML = "";
+      return;
+    }
     note.textContent = "Searching indoor maps & worldwide places…";
     listEl.innerHTML = "";
 

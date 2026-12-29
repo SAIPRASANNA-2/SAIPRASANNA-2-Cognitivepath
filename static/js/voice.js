@@ -30,6 +30,64 @@ window.CPVoice = (function () {
     hi: "Hindi (हिन्दी)",
   };
 
+  const ANNOUNCEMENTS = {
+    en: {
+      start_location: "You are currently near {place}. Your destination is {dest}.",
+      journey_start: "Starting navigation from {origin} to {dest}. Total distance is {distance}. Estimated travel time is {duration}. {first}",
+      milestone: "Approximately {distance} remaining to {dest}.",
+      arrived: "You have reached your destination, {dest}.",
+      rerouted: "Route updated to {dest}. Distance is {distance}, estimated time {duration}.",
+      off_route: "You moved off the path. Recalculating route to {dest}.",
+      gps_lost: "Location signal is weak or unavailable. Please wait or move outdoors.",
+      nearby: "Found {count} nearby {category}. Nearest is {name}, about {distance} away.",
+      next_step: "Next: {instruction}. About {distance} remaining.",
+      no_active_journey: "No active route right now. Enter or speak a destination to start.",
+    },
+    te: {
+      start_location: "మీరు ప్రస్తుతం {place} దగ్గర ఉన్నారు. మీ గమ్యం {dest}.",
+      journey_start: "{origin} నుండి {dest} వరకు నావిగేషన్ ప్రారంభమైంది. మొత్తం దూరం {distance}. అంచనా సమయం {duration}. {first}",
+      milestone: "{dest} చేరుకోవడానికి సుమారు {distance} మిగిలి ఉంది.",
+      arrived: "మీరు మీ గమ్యం {dest} చేరుకున్నారు.",
+      rerouted: "{dest} కోసం కొత్త మార్గం: దూరం {distance}, అంచనా సమయం {duration}.",
+      off_route: "మీరు మార్గం నుండి కొంచెం పక్కకు వెళ్లారు. {dest} కోసం కొత్త మార్గం చూస్తున్నాం.",
+      gps_lost: "లొకేషన్ సిగ్నల్ బలహీనంగా ఉంది. దయచేసి వేచి ఉండండి లేదా బయటకు వెళ్ళండి.",
+      nearby: "సమీపంలో {count} {category} ఉన్నాయి. దగ్గరగా ఉన్నది {name}, సుమారు {distance} దూరంలో.",
+      next_step: "తదుపరి సూచన: {instruction}. సుమారు {distance} మిగిలి ఉంది.",
+      no_active_journey: "ప్రస్తుతం సక్రియ మార్గం లేదు. ప్రారంభించడానికి గమ్యాన్ని చెప్పండి లేదా టైప్ చేయండి.",
+    },
+    hi: {
+      start_location: "आप अभी {place} के पास हैं। आपका गंतव्य {dest} है।",
+      journey_start: "{origin} से {dest} के लिए नेविगेशन शुरू। कुल दूरी {distance} है। अनुमानित समय {duration} है। {first}",
+      milestone: "{dest} पहुँचने में लगभग {distance} शेष है।",
+      arrived: "आप अपने गंतव्य {dest} पहुँच गए हैं।",
+      rerouted: "{dest} का नया रास्ता: दूरी {distance}, अनुमानित समय {duration}।",
+      off_route: "आप रास्ते से थोड़ा हट गए हैं। {dest} के लिए नया रास्ता खोजा जा रहा है।",
+      gps_lost: "लोकेशन सिग्नल कमज़ोर है। कृपया प्रतीक्षा करें या बाहर जाएं।",
+      nearby: "पास में {count} {category} मिले। सबसे नज़दीकी {name} लगभग {distance} दूर है।",
+      next_step: "अगला निर्देश: {instruction}। लगभग {distance} शेष है।",
+      no_active_journey: "अभी कोई सक्रिय रास्ता नहीं है। शुरू करने के लिए गंतव्य लिखें या बोलें।",
+    },
+    ta: {
+      start_location: "நீங்கள் தற்போது {place} அருகில் உள்ளீர்கள். உங்கள் இலக்கு {dest}.",
+      journey_start: "{origin} இலிருந்து {dest} க்கு வழிகாட்டுதல் தொடங்கியது. மொத்த தூரம் {distance}. மதிப்பிடப்பட்ட நேரம் {duration}. {first}",
+      milestone: "{dest} அடைய இன்னும் சுமார் {distance} உள்ளது.",
+      arrived: "நீங்கள் உங்கள் இலக்கான {dest} அடைந்துவிட்டீர்கள்.",
+      rerouted: "{dest} க்கான புதிய பாதை: தூரம் {distance}, மதிப்பிடப்பட்ட நேரம் {duration}.",
+      off_route: "நீங்கள் பாதையிலிருந்து விலகிவிட்டீர்கள். {dest} க்கு புதிய பாதை கணக்கிடப்படுகிறது.",
+      gps_lost: "இருப்பிட சமிக்ஞை பலவீனமாக உள்ளது. தயவுசெய்து காத்திருக்கவும் அல்லது வெளியே செல்லவும்.",
+      nearby: "அருகில் {count} {category} உள்ளன. மிக அருகில் உள்ளது {name}, சுமார் {distance} தூரத்தில்.",
+      next_step: "அடுத்த வழிகாட்டுதல்: {instruction}. சுமார் {distance} உள்ளது.",
+      no_active_journey: "தற்போது செயலில் பாதை இல்லை. தொடங்க இலக்கை தட்டச்சு செய்யவும் அல்லது பேசவும்.",
+    },
+  };
+
+  function formatAnnouncement(key, params = {}, langCode = null) {
+    const lang = baseLang(langCode || getPrefs().language || "en");
+    const pack = ANNOUNCEMENTS[lang] || ANNOUNCEMENTS.en;
+    const tpl = pack[key] || ANNOUNCEMENTS.en[key] || "";
+    return tpl.replace(/\{(\w+)\}/g, (_, k) => (params[k] !== undefined && params[k] !== null ? String(params[k]) : "")).replace(/\s+/g, " ").trim();
+  }
+
   let speechSeq = 0;
   let speakTimer = null;
   let startWatchdog = null;
@@ -554,6 +612,7 @@ window.CPVoice = (function () {
     baseLang,
     makeVoiceKey,
     getLanguageLabel,
+    formatAnnouncement,
     getPrefs,
     savePrefs,
     getVoices,

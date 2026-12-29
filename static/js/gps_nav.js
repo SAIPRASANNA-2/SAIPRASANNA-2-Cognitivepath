@@ -18,16 +18,95 @@
   let startTimer = null;
 
   function speakText(text, opts = { force: true }) {
+    if (!text) return;
+    if (window.CPVoice) {
+      window.CPVoice.speak(String(text), {
+        language: opts.language || undefined,
+        ignoreMute: Boolean(opts.ignoreMute),
+      }).catch(() => {});
+      return;
+    }
     if (typeof window.CP_VOICE_SPEAK === "function") {
       window.CP_VOICE_SPEAK(text, opts);
     }
   }
 
   function cancelVoice() {
+    if (window.CPVoice) {
+      window.CPVoice.stop();
+      return;
+    }
     if (typeof window.CP_VOICE_CANCEL === "function") {
       window.CP_VOICE_CANCEL();
     }
   }
+
+  function announceKey(key, params = {}) {
+    const msg = window.CPVoice
+      ? window.CPVoice.formatAnnouncement(key, params)
+      : (params.fallback || "");
+    if (msg) speakText(msg, { force: true });
+    return msg;
+  }
+
+  function haversineM(lat1, lon1, lat2, lon2) {
+    const R = 6371000;
+    const toRad = (d) => (d * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLon = toRad(lon2 - lon1);
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+    return 2 * R * Math.asin(Math.min(1, Math.sqrt(a)));
+  }
+
+  function pointToSegM(lat, lon, aLat, aLon, bLat, bLon) {
+    const mLat = 111132.92;
+    const mLon = Math.max(1000, 111412.84 * Math.cos(((lat * Math.PI) / 180)));
+    const px = (lon - aLon) * mLon;
+    const py = (lat - aLat) * mLat;
+    const bx = (bLon - aLon) * mLon;
+    const by = (bLat - aLat) * mLat;
+    const lenSq = bx * bx + by * by;
+    const t = lenSq > 1e-6 ? Math.max(0, Math.min(1, (px * bx + py * by) / lenSq)) : 0;
+    const cx = t * bx;
+    const cy = t * by;
+    return { distM: Math.hypot(px - cx, py - cy), t };
+  }
+
+  function computePolylineProgress(lat, lon, coords) {
+    if (!Array.isArray(coords) || coords.length < 2) return null;
+    let best = { distM: Infinity, segIdx: 0, t: 0 };
+    for (let i = 0; i < coords.length - 1; i++) {
+      const p = pointToSegM(lat, lon, coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
+      if (p.distM < best.distM) best = { distM: p.distM, segIdx: i, t: p.t };
+    }
+    const segLen = haversineM(coords[best.segIdx][0], coords[best.segIdx][1], coords[best.segIdx + 1][0], coords[best.segIdx + 1][1]);
+    let remainingM = segLen * (1 - best.t);
+    for (let i = best.segIdx + 1; i < coords.length - 1; i++) {
+      remainingM += haversineM(coords[i][0], coords[i][1], coords[i + 1][0], coords[i + 1][1]);
+    }
+    return { offRouteM: best.distM, remainingM };
+  }
+
+  function publishJourneyContext(overrides = {}) {
+    const rt = state.route;
+    const steps = (rt && rt.steps) || [];
+    window.CP_ACTIVE_JOURNEY = {
+      mode: "outdoor",
+      active: Boolean(state.navigating && rt),
+      startLabel: state.current ? state.current.label : "",
+      destLabel: state.destination ? state.destination.name : "",
+      remainingDistM: overrides.remainingDistM !== undefined ? overrides.remainingDistM : (rt ? Number(rt.distance_m) : null),
+      etaSeconds: overrides.etaSeconds !== undefined ? overrides.etaSeconds : (rt ? Number(rt.duration_s) : null),
+      nextInstruction: steps[0] ? steps[0].instruction : "",
+      alternatives: rt && Array.isArray(rt.alternatives) ? rt.alternatives : [],
+      reached: Boolean(overrides.reached),
+      updatedAt: Date.now(),
+    };
+  }
+
+  let spokenMilestones = new Set();
+  let offRouteFixes = 0;
+  let lastRerouteAt = 0;
 
   function formatDist(meters) {
     const m = Number(meters) || 0;
@@ -573,26 +652,34 @@
     badge.textContent = isEstimate ? "Direct Estimate" : "Route Ready";
     renderOutdoorStepsAndLine(res.data, isEstimate, res.data.profile);
 
-    // Alternative routes selector when provider returns alternatives
+    // Alternative routes selector + Smart Route Recommendation
     const altWrap = document.getElementById("outdoor-alt-routes");
     const alts = Array.isArray(res.data.alternatives) ? res.data.alternatives : [];
     if (altWrap) {
       if (alts.length) {
         const allOpts = [
-          { label: "Fastest / Recommended", distance_m: res.data.distance_m, duration_s: res.data.duration_s, coordinates: res.data.coordinates, steps: res.data.steps },
+          { label: "Recommended", distance_m: res.data.distance_m, duration_s: res.data.duration_s, coordinates: res.data.coordinates, steps: res.data.steps },
           ...alts.map((a, i) => ({ label: `Alternative ${i + 1}`, ...a })),
         ];
+        const shortest = allOpts.slice().sort((a, b) => Number(a.distance_m) - Number(b.distance_m))[0];
+        const diffM = Math.round(Number(allOpts[1].distance_m) - Number(allOpts[0].distance_m));
+        const turnDiff = ((allOpts[1].steps || []).length) - ((allOpts[0].steps || []).length);
+        const recReason = diffM > 20
+          ? `Recommended route is ${formatDist(diffM)} shorter${turnDiff > 0 ? ` with ${turnDiff} fewer turn(s)` : ""}.`
+          : `Comparing ${allOpts.length} routes from live routing data. Shortest: ${formatDist(shortest.distance_m)}.`;
+        meta.textContent = `${res.data.source} · ${recReason} ${res.data.note || ""}`;
         altWrap.style.display = "flex";
         altWrap.className = "flex flex-wrap gap-2 mb-2";
         altWrap.innerHTML = allOpts.map((opt, idx) => `
           <button type="button" class="btn ${idx === 0 ? "btn-primary" : "btn-outline"} btn-sm" data-oalt="${idx}">
-            ${CP.escapeHtml(opt.label)} · ${CP.escapeHtml(formatDist(opt.distance_m))} (${CP.escapeHtml(CP.formatDuration(opt.duration_s))})
+            ${CP.escapeHtml(opt.label)} · ${CP.escapeHtml(formatDist(opt.distance_m))} (${CP.escapeHtml(CP.formatDuration(opt.duration_s))}, ${(opt.steps || []).length} steps)
           </button>
         `).join("");
         altWrap.querySelectorAll("[data-oalt]").forEach((b) => {
           b.addEventListener("click", () => {
             const picked = allOpts[Number(b.dataset.oalt)];
             state.route = { ...res.data, ...picked };
+            publishJourneyContext();
             altWrap.querySelectorAll("[data-oalt]").forEach((x) => {
               x.className = `btn ${x === b ? "btn-primary" : "btn-outline"} btn-sm`;
             });
@@ -604,6 +691,7 @@
         altWrap.innerHTML = "";
       }
     }
+    publishJourneyContext();
 
     if (state.destination.is_registered && state.destination.building_id) {
       handoff.style.display = "block";
@@ -624,27 +712,121 @@
     document.getElementById("btn-cancel-outdoor-nav").disabled = false;
   }
 
+  async function handleLiveNavFix(pos) {
+    if (!state.navigating || !state.route || !state.destination) return;
+    const { latitude, longitude, accuracy } = pos.coords;
+    const accM = Math.round(accuracy || 0);
+    state.current = { ...(state.current || {}), lat: Number(latitude.toFixed(6)), lon: Number(longitude.toFixed(6)), accuracy: accM };
+    updateMapMarkers();
+
+    const badge = document.getElementById("outdoor-route-badge");
+    const summary = document.getElementById("outdoor-route-summary");
+    if (accM > 120) {
+      if (badge) { badge.className = "badge badge-amber"; badge.textContent = `Low Signal (±${accM}m)`; }
+      return;
+    }
+
+    const directDestM = haversineM(latitude, longitude, state.destination.lat, state.destination.lon);
+    const prog = computePolylineProgress(latitude, longitude, state.route.coordinates);
+    const remM = prog ? prog.remainingM : directDestM;
+    const avgSpeed = state.route.profile === "foot" ? 1.3 : 7.5;
+    const etaS = Math.max(0, Math.round(remM / avgSpeed));
+    if (summary) summary.textContent = `${formatDist(remM)} left · ~${CP.formatDuration(etaS)} (${state.route.profile === "foot" ? "Walking" : "Driving"})`;
+    publishJourneyContext({ remainingDistM: remM, etaSeconds: etaS });
+
+    // Confirmed arrival detection (strict proximity + reliable accuracy)
+    if (directDestM <= 30 && accM <= 50) {
+      state.navigating = false;
+      stopLocationWatch();
+      if (badge) { badge.className = "badge badge-teal"; badge.textContent = "Destination Reached!"; }
+      if (summary) summary.textContent = `Destination Reached! — ${state.destination.name}`;
+      publishJourneyContext({ remainingDistM: 0, etaSeconds: 0, reached: true });
+      announceKey("arrived", { dest: state.destination.name, fallback: `You have reached your destination, ${state.destination.name}.` });
+      CP.toast(`Destination Reached: ${state.destination.name}`);
+      return;
+    }
+
+    // Distance-based spoken milestones (each announced at most once per route)
+    const totalRouteM = Number(state.route.distance_m) || 0;
+    for (const th of [500, 200, 50]) {
+      if (totalRouteM > th * 1.15 && remM <= th && !spokenMilestones.has(th)) {
+        spokenMilestones.add(th);
+        announceKey("milestone", { distance: formatDist(th), dest: state.destination.name, fallback: `Approximately ${formatDist(th)} remaining.` });
+        break;
+      }
+    }
+
+    // Route deviation detection & automatic recalculation (debounced, reliable GPS only)
+    if (prog && prog.offRouteM > 65 && accM <= 60) {
+      offRouteFixes += 1;
+      const now = Date.now();
+      if (offRouteFixes >= 2 && now - lastRerouteAt > 15000) {
+        offRouteFixes = 0;
+        lastRerouteAt = now;
+        if (badge) { badge.className = "badge badge-amber"; badge.textContent = "Recalculating…"; }
+        announceKey("off_route", { dest: state.destination.name, fallback: `Recalculating route to ${state.destination.name}.` });
+        await calculateRoute();
+        if (state.route && state.navigating) {
+          spokenMilestones = new Set();
+          if (badge) { badge.className = "badge badge-teal"; badge.textContent = "Navigating"; }
+          announceKey("rerouted", {
+            dest: state.destination.name,
+            distance: formatDist(state.route.distance_m),
+            duration: CP.formatDuration(state.route.duration_s),
+            fallback: `Route updated: ${formatDist(state.route.distance_m)}.`,
+          });
+        }
+      }
+    } else {
+      offRouteFixes = 0;
+    }
+  }
+
   function startNavigation() {
     if (!state.route || !state.current || !state.destination) {
       CP.toast("Select a destination first to calculate a route.", "warn");
       return;
     }
     state.navigating = true;
+    spokenMilestones = new Set();
+    offRouteFixes = 0;
     const badge = document.getElementById("outdoor-route-badge");
     badge.className = "badge badge-teal";
     badge.textContent = "Navigating";
     const first = (state.route.steps || [])[0];
-    speakText(
-      `Starting navigation from ${state.current.label} to ${state.destination.name}. ${first ? first.instruction : ""}`,
-      { force: true }
-    );
+    announceKey("journey_start", {
+      origin: state.current.label || "your current location",
+      dest: state.destination.name,
+      distance: formatDist(state.route.distance_m),
+      duration: CP.formatDuration(state.route.duration_s),
+      first: first ? first.instruction : "",
+      fallback: `Starting navigation from ${state.current.label} to ${state.destination.name}. Total distance ${formatDist(state.route.distance_m)}.`,
+    });
+    publishJourneyContext();
     CP.toast(`Navigation started to ${state.destination.name}.`);
+
+    stopLocationWatch();
+    if (navigator.geolocation) {
+      try {
+        state.watchId = navigator.geolocation.watchPosition(
+          handleLiveNavFix,
+          () => {
+            announceKey("gps_lost", { fallback: "Location signal unavailable." });
+            if (badge) { badge.className = "badge badge-amber"; badge.textContent = "Signal Lost"; }
+          },
+          { enableHighAccuracy: true, maximumAge: 3000, timeout: 10000 }
+        );
+      } catch (_) {}
+    }
   }
 
   function cancelNavigation() {
     state.navigating = false;
     state.route = null;
+    spokenMilestones = new Set();
+    stopLocationWatch();
     cancelVoice();
+    window.CP_ACTIVE_JOURNEY = null;
     if (state.map) state.map.removePolyline("route");
     state.hasRoute = false;
     document.getElementById("outdoor-route-panel").style.display = "none";
@@ -732,6 +914,15 @@
       statusEl.textContent =
         `Found ${allPlaces.length} nearby place(s) within ${radiusM / 1000} km (nearest first).` +
         (res.data.message ? ` ${res.data.message}` : "");
+      if (allPlaces.length) {
+        announceKey("nearby", {
+          count: allPlaces.length,
+          category,
+          name: allPlaces[0].name,
+          distance: formatDist(allPlaces[0].distance_m),
+          fallback: `Found ${allPlaces.length} nearby ${category}. Nearest is ${allPlaces[0].name}.`,
+        });
+      }
 
       if (!allPlaces.length) {
         if (isProviderErr) {
