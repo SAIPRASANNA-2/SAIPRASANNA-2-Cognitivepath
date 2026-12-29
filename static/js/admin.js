@@ -158,6 +158,39 @@
     }
   }
 
+  function formatBuildingStatus(b, val) {
+    const raw = (b && b.status ? b.status : "draft").toLowerCase();
+    if (raw === "active") return { label: "Published", cls: "badge-teal" };
+    if (raw === "archived") return { label: "Archived", cls: "badge-grey" };
+    const floors = Number((b && b.floor_count) || 0);
+    const maps = Number((b && b.maps_uploaded_count) || 0);
+    const rooms = Number((b && b.room_count) || 0);
+    const healthy = Boolean(val && val.healthy);
+    if (floors === 0 || maps < floors) return { label: "Map Configuration Pending", cls: "badge-amber" };
+    if (rooms > 0 && healthy) return { label: "Ready for Validation", cls: "badge-navy" };
+    return { label: "Setup In Progress", cls: "badge-amber" };
+  }
+
+  function formatBlockStatus(raw) {
+    const s = String(raw || "draft").toLowerCase();
+    if (s === "active") return "Published";
+    if (s === "archived") return "Archived";
+    return "Setup In Progress";
+  }
+
+  function formatActionableWarnings(warnings) {
+    return (warnings || []).map((w) => {
+      const txt = String(w || "");
+      if (/no navigation nodes/i.test(txt)) return "Connect navigation points.";
+      if (/no accessible.*lift|step-free/i.test(txt)) return "Accessible floor-to-floor connection required (currently staircase-only).";
+      if (/disconnected node|split into/i.test(txt)) return "Connect navigation points to complete all paths.";
+      if (/no floors/i.test(txt)) return "Add floor records to continue.";
+      if (/upload.*floor plan/i.test(txt)) return "Upload floor plans to continue.";
+      if (/no rooms|add at least one room/i.test(txt)) return "Add rooms and destinations.";
+      return txt;
+    });
+  }
+
   function renderBlocksUI(blocks, errorMsg = "") {
     const blkCountEl = document.getElementById("adm-blocks-count");
     const blkListEl = document.getElementById("adm-blocks-list");
@@ -177,7 +210,7 @@
     }
     if (blkListEl) {
       blkListEl.innerHTML = list.length
-        ? list.map((bk) => `<span class="badge badge-navy" style="margin:0 6px 4px 0;">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)}) · ${CP.escapeHtml(bk.status || "draft")}</span>`).join("")
+        ? list.map((bk) => `<span class="badge badge-navy" style="margin:0 6px 4px 0;">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)}) · ${CP.escapeHtml(formatBlockStatus(bk.status))}</span>`).join("")
         : `No internal blocks defined yet.`;
     }
     const blkOpts = `<option value="">Whole Building</option>` + list.map(
@@ -231,46 +264,93 @@
     const { counts, buildings, graph_validations, settings } = res.data;
     state.buildings = buildings || [];
 
-    document.getElementById("adm-buildings").textContent = counts.buildings;
-    document.getElementById("adm-rooms").textContent = counts.rooms;
-    document.getElementById("adm-floors").textContent = `${counts.floors} floor(s)`;
-    document.getElementById("adm-graph").textContent = `${counts.nodes} / ${counts.edges}`;
-    document.getElementById("adm-blocked").textContent = `${counts.blocked_edges} blocked edge(s)`;
-    document.getElementById("adm-sessions").textContent = counts.sessions;
-    document.getElementById("adm-users").textContent = `${counts.users} registered user(s)`;
-
     const preferred = state.buildingId ? String(state.buildingId) : sel.value;
-    sel.innerHTML = state.buildings.map((b) => {
-      const suffix = b.status === "archived" ? " [Archived]" : (b.status === "draft" ? " [Draft]" : "");
+    const liveList = state.buildings.filter((b) => (b.status || "").toLowerCase() !== "archived");
+    const archivedList = state.buildings.filter((b) => (b.status || "").toLowerCase() === "archived");
+    const orderedForSelect = liveList.concat(archivedList);
+    sel.innerHTML = orderedForSelect.map((b) => {
+      const suffix = (b.status || "").toLowerCase() === "archived" ? " (Archived)" : "";
       return `<option value="${b.id}">${CP.escapeHtml(b.name + suffix)}</option>`;
     }).join("");
     if (preferred && state.buildings.some((b) => String(b.id) === preferred)) sel.value = preferred;
+    else if (liveList.length) sel.value = String(liveList[0].id);
     state.buildingId = Number(sel.value) || null;
 
-    // Immediately render blocks bundled in overview payload (prevents "0 blocks" flash/race)
+    // Immediately render blocks bundled in overview payload (prevents flash/race)
     const activeBldg = state.buildings.find((b) => b.id === state.buildingId);
+    const activeVal = state.buildingId ? graph_validations[state.buildingId] : null;
     if (activeBldg && Array.isArray(activeBldg.blocks)) {
       state.blocks = activeBldg.blocks;
       renderBlocksUI(state.blocks);
     }
 
-    // Render buildings table
-    document.getElementById("adm-buildings-tbody").innerHTML = state.buildings.map((b) => {
+    // Selected building summary strip (shows KARE -> CSE Block -> 7 floors clearly)
+    const sumEl = document.getElementById("adm-selected-summary");
+    if (sumEl && activeBldg) {
+      const st = formatBuildingStatus(activeBldg, activeVal);
+      const cseBlk = (activeBldg.blocks || []).find((bk) => String(bk.code || "").toUpperCase() === "CSE");
+      const otherBlks = (activeBldg.blocks || []).filter((bk) => !cseBlk || bk.id !== cseBlk.id);
+      const blockFloors = cseBlk
+        ? (activeBldg.floors || []).filter((f) => Number(f.block_id) === Number(cseBlk.id))
+        : (activeBldg.floors || []);
+      const lvlRange = blockFloors.length
+        ? `${blockFloors[0].label.replace(" Floor", "")} to ${blockFloors[blockFloors.length - 1].label.replace(" Floor", "")}`
+        : "Not configured yet";
+      sumEl.style.display = "block";
+      sumEl.innerHTML =
+        `<div class="flex flex-wrap items-center justify-between gap-2">` +
+        `<div class="text-sm"><strong>Building:</strong> ${CP.escapeHtml(activeBldg.name)}` +
+        (cseBlk ? ` &nbsp;·&nbsp; <strong>Primary Block:</strong> ${CP.escapeHtml(cseBlk.name)} &nbsp;·&nbsp; <strong>Floors:</strong> ${blockFloors.length} (${CP.escapeHtml(lvlRange)})` : "") +
+        (otherBlks.length ? ` &nbsp;·&nbsp; <span class="text-xs text-muted">Other Block(s): ${otherBlks.map((bk) => CP.escapeHtml(bk.code)).join(", ")}</span>` : "") +
+        `</div>` +
+        `<span class="badge ${st.cls}">${CP.escapeHtml(st.label)}</span>` +
+        `</div>`;
+    } else if (sumEl) {
+      sumEl.style.display = "none";
+    }
+
+    // Building-scoped KPI statistics (never mixes archived demo records into active totals)
+    const bldgSub = archivedList.length ? `${archivedList.length} archived separately` : "Active & in setup";
+    document.getElementById("adm-buildings").textContent = counts.non_archived_buildings ?? liveList.length;
+    const bSubEl = document.getElementById("adm-buildings-sub");
+    if (bSubEl) bSubEl.textContent = bldgSub;
+    const bkKpi = document.getElementById("adm-blocks-kpi");
+    if (bkKpi) bkKpi.textContent = activeBldg ? (activeBldg.block_count ?? 0) : 0;
+    document.getElementById("adm-floors").textContent = activeBldg ? (activeBldg.floor_count ?? 0) : 0;
+    const flSubEl = document.getElementById("adm-floors-sub");
+    if (flSubEl) {
+      const mCnt = activeBldg ? (activeBldg.maps_uploaded_count ?? 0) : 0;
+      flSubEl.textContent = activeBldg ? `${mCnt} / ${activeBldg.floor_count ?? 0} maps uploaded` : "Selected building";
+    }
+    document.getElementById("adm-rooms").textContent = activeBldg ? (activeBldg.room_count ?? 0) : 0;
+    const nKpi = document.getElementById("adm-graph-nodes");
+    if (nKpi) nKpi.textContent = activeBldg ? (activeBldg.node_count ?? 0) : 0;
+    document.getElementById("adm-graph").textContent = activeBldg ? (activeBldg.edge_count ?? 0) : 0;
+    document.getElementById("adm-blocked").textContent = activeBldg
+      ? `${activeBldg.blocked_edge_count ?? 0} blocked · ${activeVal ? activeVal.cross_floor_edges : 0} stair / ${activeVal ? activeVal.accessible_cross_floor_edges : 0} step-free`
+      : "Selected building";
+    const lmKpi = document.getElementById("adm-landmarks");
+    if (lmKpi) lmKpi.textContent = activeBldg ? (activeBldg.landmark_count ?? 0) : 0;
+    document.getElementById("adm-sessions").textContent = activeBldg ? (activeBldg.active_session_count ?? 0) : 0;
+    document.getElementById("adm-users").textContent = `${counts.users} total account(s)`;
+
+    // Render Registered Buildings table (live buildings only — archived separated below)
+    document.getElementById("adm-buildings-tbody").innerHTML = liveList.map((b) => {
       const loc = [b.city, b.state, b.country].filter(Boolean).join(", ");
-      const statusCls = b.status === "active" ? "badge-teal" : b.status === "draft" ? "badge-amber" : "badge-grey";
+      const st = formatBuildingStatus(b, graph_validations[b.id]);
       const blkTags = Array.isArray(b.blocks) && b.blocks.length
-        ? `<div style="margin-top:4px;">${b.blocks.map((bk) => `<span class="badge badge-navy" style="font-size:0.65rem;padding:2px 6px;margin-right:4px;">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)})</span>`).join("")}</div>`
-        : "";
+        ? b.blocks.map((bk) => `<span class="badge badge-navy" style="font-size:0.65rem;padding:2px 6px;margin:0 4px 2px 0;">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)})</span>`).join("")
+        : `<span class="text-xs text-muted">—</span>`;
       return `
         <tr>
-          <td><strong>${CP.escapeHtml(b.name)}</strong><br/><span class="text-xs text-muted">${CP.escapeHtml(loc || b.address || "No location set")}</span>${blkTags}</td>
+          <td><strong>${CP.escapeHtml(b.name)}</strong><br/><span class="text-xs text-muted">${CP.escapeHtml(loc || b.address || "Location not set")}</span></td>
           <td class="mono">${CP.escapeHtml(b.code)}</td>
           <td>${CP.escapeHtml(b.category)}</td>
-          <td><span class="badge ${statusCls}">${CP.escapeHtml(b.status || "active")}</span></td>
+          <td><span class="badge ${st.cls}">${CP.escapeHtml(st.label)}</span></td>
+          <td>${blkTags}</td>
           <td>${b.floor_count}</td>
           <td>${b.room_count}</td>
           <td>${b.landmark_count}</td>
-          <td><span class="badge ${b.is_demo ? "badge-amber" : "badge-teal"}">${b.is_demo ? "Sample" : "Live"}</span></td>
           <td>
             <div class="flex gap-2">
               <button type="button" class="btn btn-outline btn-sm" data-edit-bldg="${b.id}">Edit</button>
@@ -279,7 +359,30 @@
           </td>
         </tr>
       `;
-    }).join("");
+    }).join("") || `<tr><td colspan="9" class="text-muted">No active or in-setup buildings registered yet. Import a real building above to begin.</td></tr>`;
+
+    // Archived buildings kept strictly separate and untouched
+    const archWrap = document.getElementById("adm-archived-wrap");
+    const archSum = document.getElementById("adm-archived-summary");
+    const archBody = document.getElementById("adm-archived-tbody");
+    if (archWrap && archBody) {
+      if (archivedList.length) {
+        archWrap.style.display = "block";
+        if (archSum) archSum.textContent = `Archived Buildings (${archivedList.length}) — hidden from users`;
+        archBody.innerHTML = archivedList.map((b) => `
+          <tr>
+            <td>${CP.escapeHtml(b.name)}</td>
+            <td class="mono">${CP.escapeHtml(b.code)}</td>
+            <td><span class="badge badge-grey">Archived</span></td>
+            <td>${b.floor_count}</td>
+            <td>${b.room_count}</td>
+            <td><button type="button" class="btn btn-outline btn-sm" data-edit-bldg="${b.id}">View</button></td>
+          </tr>
+        `).join("");
+      } else {
+        archWrap.style.display = "none";
+      }
+    }
     document.querySelectorAll("[data-edit-bldg]").forEach((btn) => {
       btn.addEventListener("click", () => openEditBuilding(Number(btn.dataset.editBldg)));
     });
@@ -291,16 +394,19 @@
       });
     });
 
-    // Graph validation warnings banner
-    const val = state.buildingId ? graph_validations[state.buildingId] : null;
-    if (val && val.warnings && val.warnings.length) {
+    // Clear, actionable validation banner distinguishing staircases vs step-free lifts/ramps
+    if (activeVal && activeVal.warnings && activeVal.warnings.length) {
+      const cleanWarnings = formatActionableWarnings(activeVal.warnings);
+      const connNote = activeVal.cross_floor_edges > 0
+        ? `Staircase connections: ${activeVal.cross_floor_edges} · Step-free lift/ramp connections: ${activeVal.accessible_cross_floor_edges}. `
+        : "";
       banner.className = "alert alert-warn mb-3";
       banner.style.display = "flex";
-      banner.innerHTML = `<div><strong>Graph Validation Notice:</strong> ${val.warnings.map(CP.escapeHtml).join(" · ")}</div>`;
-    } else if (val) {
+      banner.innerHTML = `<div><strong>Setup Status:</strong> ${CP.escapeHtml(connNote)}${cleanWarnings.map(CP.escapeHtml).join(" · ")}</div>`;
+    } else if (activeVal && activeVal.healthy) {
       banner.className = "alert alert-info mb-3";
       banner.style.display = "flex";
-      banner.innerHTML = `<div><strong>Graph Healthy:</strong> ${val.node_count} nodes, ${val.edge_count} edges, ${val.floor_count} floor(s), ${val.cross_floor_edges} cross-floor link(s), ${val.accessible_cross_floor_edges} accessible lift link(s).</div>`;
+      banner.innerHTML = `<div><strong>Navigation Graph Ready:</strong> ${activeVal.node_count} nodes, ${activeVal.edge_count} edges, ${activeVal.floor_count} floor(s) · Staircase links: ${activeVal.cross_floor_edges} · Step-free lift/ramp links: ${activeVal.accessible_cross_floor_edges}.</div>`;
     } else {
       banner.style.display = "none";
     }

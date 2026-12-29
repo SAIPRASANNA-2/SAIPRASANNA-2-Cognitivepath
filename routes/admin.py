@@ -73,6 +73,19 @@ def api_overview():
         except Exception:
             return {}
 
+    def _safe_active_sessions():
+        try:
+            return (
+                sb.table("navigation_sessions")
+                .select("building_id, status")
+                .eq("status", "active")
+                .execute()
+                .data
+                or []
+            )
+        except Exception:
+            return []
+
     # Execute all independent Supabase reads concurrently in 1 network wave
     tasks = {
         "buildings": lambda: sb.table("buildings").select("*").execute().data or [],
@@ -85,6 +98,7 @@ def api_overview():
         "settings": lambda: sb.table("admin_settings").select("*").order("key").execute().data or [],
         "users_count": lambda: _count_rows(sb, "profiles"),
         "sessions_count": lambda: _count_rows(sb, "navigation_sessions"),
+        "active_sessions": _safe_active_sessions,
         "analytics": _fetch_analytics,
     }
     raw: dict = {}
@@ -102,8 +116,16 @@ def api_overview():
     all_edges = [dict(r) for r in raw["edges"]]
     settings_rows = [dict(r) for r in raw["settings"]]
 
+    active_session_counts = Counter(
+        s.get("building_id") for s in raw["active_sessions"] if s.get("building_id") is not None
+    )
+    non_archived_buildings = sum(1 for b in all_buildings if (b.get("status") or "").lower() != "archived")
+    archived_buildings = len(all_buildings) - non_archived_buildings
+
     counts = {
         "buildings": len(all_buildings),
+        "non_archived_buildings": non_archived_buildings,
+        "archived_buildings": archived_buildings,
         "floors": len(all_floors),
         "rooms": len(all_rooms),
         "landmarks": len(all_landmarks),
@@ -197,6 +219,12 @@ def api_overview():
         b["room_count"] = room_counts.get(bid, 0)
         b["landmark_count"] = lm_counts.get(bid, 0)
         b["node_count"] = len(b_nodes)
+        b["edge_count"] = len(b_edges)
+        b["blocked_edge_count"] = sum(1 for e in b_edges if e.get("is_blocked"))
+        b["active_session_count"] = active_session_counts.get(bid, 0)
+        b["maps_uploaded_count"] = sum(
+            1 for f in all_floors if f.get("building_id") == bid and f.get("map_image_path")
+        )
         b["has_indoor_map"] = bool(b["floor_count"] > 0 and (b["room_count"] > 0 or len(b_nodes) > 0))
         b["is_ready_for_navigation"] = bool(
             (b.get("status") or "").lower() == "active" and b["floor_count"] > 0 and len(b_nodes) > 0
