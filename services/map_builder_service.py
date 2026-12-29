@@ -179,9 +179,15 @@ def analyze_floor_plan_image(
             corridors.append(
                 {
                     "temp_id": f"cor-{len(corridors) + 1}",
-                    "suggested_name": f"Corridor Candidate {len(corridors) + 1}",
+                    "label": f"Corridor Band #{len(corridors) + 1}",
+                    "suggested_name": "",
+                    "suggested_code": "",
+                    "suggested_type": "facility",
+                    "ocr_detected": False,
+                    "needs_label": True,
                     **mapped,
                     "confidence": round(score * 0.85, 2),
+                    "source": "opencv_contour_only",
                     "verified": False,
                 }
             )
@@ -192,15 +198,17 @@ def analyze_floor_plan_image(
         candidates.append(
             {
                 "temp_id": f"rm-{idx}",
-                "suggested_name": ocr_text or f"Room Candidate {idx}",
+                "label": f"Boundary #{idx}",
+                "suggested_name": ocr_text if ocr_text else "",
                 "suggested_code": "",
                 "suggested_type": suggested_type,
                 "ocr_detected": bool(ocr_text),
+                "needs_label": not bool(ocr_text),
                 **mapped,
                 "door_node_x": round(mapped["svg_x"] + mapped["width"] / 2.0, 1),
                 "door_node_y": round(mapped["svg_y"] + mapped["height"] / 2.0, 1),
                 "confidence": round(score, 2),
-                "source": "opencv_contour+ocr" if ocr_text else "opencv_contour",
+                "source": "opencv_contour+ocr" if ocr_text else "opencv_contour_only",
                 "verified": False,
             }
         )
@@ -213,8 +221,8 @@ def analyze_floor_plan_image(
         "candidates": candidates,
         "corridors": corridors,
         "note": (
-            "Extracted candidates are unverified geometry. Review, rename, and confirm actual room positions "
-            "before approving them into Supabase."
+            "OpenCV extracts rectangle geometry only — it is NOT OCR and does not read room names. "
+            "Verify, adjust, and enter real room numbers and names before confirming."
         ),
     }
 
@@ -602,6 +610,7 @@ def validate_floor_editor_state(
     all_nodes_lookup = {**ext_nodes, **node_by_id}
 
     seen_room_names: set[str] = set()
+    seen_room_codes: set[str] = set()
     valid_rooms_for_wall: list[dict[str, Any]] = []
     for r in rooms:
         name = (r.get("name") or "").strip()
@@ -612,6 +621,13 @@ def validate_floor_editor_state(
         if key in seen_room_names:
             errors.append(f"Duplicate room name on this floor: '{name}'.")
         seen_room_names.add(key)
+
+        code = (r.get("code") or "").strip()
+        if code:
+            ckey = code.lower()
+            if ckey in seen_room_codes:
+                errors.append(f"Duplicate room number on this floor: '{code}'.")
+            seen_room_codes.add(ckey)
 
         rtype = (r.get("room_type") or "room").strip().lower()
         if rtype not in VALID_ROOM_TYPES:

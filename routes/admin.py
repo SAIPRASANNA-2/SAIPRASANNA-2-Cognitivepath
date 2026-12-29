@@ -994,17 +994,28 @@ def api_map_builder_analyze():
     file_obj = request.files.get("floor_plan")
     if not file_obj or not file_obj.filename:
         return jsonify({"ok": False, "error": "Choose a PNG, JPG, WebP, or PDF floor plan to analyze."}), 400
-    map_w = float(request.form.get("map_width") or 1000.0)
-    map_h = float(request.form.get("map_height") or 620.0)
+    try:
+        map_w = max(200.0, float(request.form.get("map_width") or 1000.0))
+        map_h = max(200.0, float(request.form.get("map_height") or 620.0))
+    except (TypeError, ValueError):
+        map_w, map_h = 1000.0, 620.0
     res = analyze_floor_plan_image(file_obj.read(), filename=file_obj.filename, map_width=map_w, map_height=map_h)
     return jsonify(res), (200 if res.get("ok") else 400)
+
+
+_GENERIC_CONTOUR_RE = _re.compile(
+    r"^(room candidate|corridor candidate|boundary|corridor band|unlabeled contour)\s*#?\d*$",
+    _re.IGNORECASE,
+)
 
 
 @admin_bp.route("/map-builder/approve-candidates", methods=["POST"])
 @admin_required
 def api_map_builder_approve():
-    """Insert ONLY admin-approved room candidates (never duplicates, never publishes automatically)."""
+    """Insert ONLY visually confirmed, manually labeled rooms (blocks generic labels & duplicate numbers/names)."""
     data = get_json_body()
+    if data.get("verified") is not True:
+        return jsonify({"ok": False, "error": "Complete the visual confirmation step before saving rooms."}), 400
     try:
         building_id = int(data.get("building_id"))
         floor_id = int(data.get("floor_id"))
@@ -1012,7 +1023,7 @@ def api_map_builder_approve():
         return jsonify({"ok": False, "error": "building_id and floor_id are required."}), 400
     items = data.get("candidates") or []
     if not isinstance(items, list) or not items:
-        return jsonify({"ok": False, "error": "Select at least one reviewed room candidate to save."}), 400
+        return jsonify({"ok": False, "error": "Select at least one verified room to save."}), 400
 
     sb = get_supabase_admin()
     f_rows = sb.table("floors").select("*").eq("id", floor_id).eq("building_id", building_id).limit(1).execute().data
@@ -1020,43 +1031,97 @@ def api_map_builder_approve():
         return jsonify({"ok": False, "error": "Floor does not belong to this building."}), 400
     floor_block_id = f_rows[0].get("block_id")
 
-    existing_names = {
-        (r.get("name") or "").strip().lower()
-        for r in (sb.table("rooms").select("name").eq("building_id", building_id).eq("floor_id", floor_id).execute().data or [])
-    }
+    existing_q = sb.table("rooms").select("name, code, block_id").eq("building_id", building_id).eq("floor_id", floor_id).execute().data or []
+    existing_same_block = [
+        r for r in existing_q if (r.get("block_id") == floor_block_id or r.get("block_id") is None)
+    ]
+    existing_names = {(r.get("name") or "").strip().lower() for r in existing_same_block if (r.get("name") or "").strip()}
+    existing_codes = {(r.get("code") or "").strip().lower() for r in existing_same_block if (r.get("code") or "").strip()}
+
     valid_types = {
         "department", "room", "facility", "entrance", "exit", "restroom",
-        "lab", "office", "auditorium", "library", "stairs", "lift", "reception"
+        "lab", "office", "auditorium", "library", "stairs", "lift", "reception",
     }
+
+    # Strict pre-validation before inserting any room
+    errors = []
+    batch_names = set()
+    batch_codes = set()
+    prepared = []
+    for idx, it in enumerate(items, start=1):
+        name = (it.get("name") or "").strip()
+        code = (it.get("code") or "").strip()
+        if not name and code:
+            name = code
+        if not name:
+            errors.append(f"Selected item #{idx} is missing a room name or room number.")
+            continue
+        if _GENERIC_CONTOUR_RE.match(name):
+            errors.append(f"Replace generic label '{name}' with an actual room name or room number.")
+            continue
+        if name.lower() in existing_names or name.lower() in batch_names:
+            errors.append(f"Duplicate room name on this building/block/floor: '{name}'.")
+            continue
+        if code and (code.lower() in existing_codes or code.lower() in batch_codes):
+            errors.append(f"Duplicate room number on this building/block/floor: '{code}'.")
+            continue
+        rtype = (it.get("room_type") or "room").strip().lower()
+        if rtype == "corridor":
+            rtype = "facility"
+        if rtype not in valid_types:
+            rtype = "room"
+        try:
+            sx = float(it.get("svg_x"))
+            sy = float(it.get("svg_y"))
+            rw = float(it.get("width"))
+            rh = float(it.get("height"))
+        except (TypeError, ValueError):
+            errors.append(f"Room '{name}' has invalid coordinates or dimensions.")
+            continue
+        if rw < 16.0 or rh < 16.0:
+            errors.append(f"Room '{name}' dimensions must be at least 16×16.")
+            continue
+        batch_names.add(name.lower())
+        if code:
+            batch_codes.add(code.lower())
+        is_corridor_zone = bool(it.get("is_corridor")) or (rtype == "facility" and "corridor" in name.lower())
+        prepared.append({
+            "name": name,
+            "code": code,
+            "room_type": rtype,
+            "svg_x": round(max(0.0, sx), 1),
+            "svg_y": round(max(0.0, sy), 1),
+            "width": round(rw, 1),
+            "height": round(rh, 1),
+            "create_node": bool(it.get("create_node", True)),
+            "keywords": f"{name.lower()} {code.lower()}{' corridor' if is_corridor_zone else ''}".strip(),
+        })
+
+    if errors:
+        return jsonify({"ok": False, "error": errors[0], "errors": errors}), 400
+    if not prepared:
+        return jsonify({"ok": False, "error": "No verified rooms ready to save."}), 400
+
     now = _utc_now()
     created_rooms = 0
     created_nodes = 0
-    skipped = []
-
-    for it in items:
-        name = (it.get("name") or "").strip()
-        if not name:
-            continue
-        if name.lower() in existing_names:
-            skipped.append(name)
-            continue
-        rtype = (it.get("room_type") or "room").strip().lower()
-        if rtype not in valid_types:
-            rtype = "room"
-        sx = float(it.get("svg_x") or 100.0)
-        sy = float(it.get("svg_y") or 100.0)
-        rw = max(40.0, float(it.get("width") or 120.0))
-        rh = max(40.0, float(it.get("height") or 80.0))
+    for p in prepared:
         node_id = None
-        if it.get("create_node", True):
-            ntype = "stairs" if rtype == "stairs" else ("lift" if rtype == "lift" else ("entrance" if rtype in ("entrance", "exit") else "room"))
+        if p["create_node"]:
+            ntype = (
+                "stairs" if p["room_type"] == "stairs"
+                else "lift" if p["room_type"] == "lift"
+                else "entrance" if p["room_type"] in ("entrance", "exit")
+                else "corridor" if p["room_type"] == "facility"
+                else "room"
+            )
             n_payload = {
                 "floor_id": floor_id,
-                "label": name,
+                "label": p["name"],
                 "node_type": ntype,
-                "svg_x": round(sx + rw / 2.0, 1),
-                "svg_y": round(sy + rh / 2.0, 1),
-                "accessible": 0 if rtype == "stairs" else 1,
+                "svg_x": round(p["svg_x"] + p["width"] / 2.0, 1),
+                "svg_y": round(p["svg_y"] + p["height"] / 2.0, 1),
+                "accessible": 0 if p["room_type"] == "stairs" else 1,
                 "created_at": now,
             }
             if floor_block_id is not None:
@@ -1067,25 +1132,24 @@ def api_map_builder_approve():
             "building_id": building_id,
             "floor_id": floor_id,
             "node_id": node_id,
-            "name": name,
-            "code": (it.get("code") or "").strip(),
-            "room_type": rtype,
-            "description": "Added via AI-Assisted Map Builder after administrator review.",
-            "svg_x": round(sx, 1),
-            "svg_y": round(sy, 1),
-            "width": round(rw, 1),
-            "height": round(rh, 1),
-            "is_accessible": 0 if rtype == "stairs" else 1,
-            "keywords": f"{name.lower()} {(it.get('code') or '').lower()}".strip(),
+            "name": p["name"],
+            "code": p["code"],
+            "room_type": p["room_type"],
+            "description": "Manually verified and approved via AI-Assisted Map Builder.",
+            "svg_x": p["svg_x"],
+            "svg_y": p["svg_y"],
+            "width": p["width"],
+            "height": p["height"],
+            "is_accessible": 0 if p["room_type"] == "stairs" else 1,
+            "keywords": p["keywords"],
             "created_at": now,
         }
         if floor_block_id is not None:
             r_payload["block_id"] = floor_block_id
         sb.table("rooms").insert(r_payload).execute()
-        existing_names.add(name.lower())
         created_rooms += 1
 
-    return jsonify({"ok": True, "created_rooms": created_rooms, "created_nodes": created_nodes, "skipped_existing": skipped}), 201
+    return jsonify({"ok": True, "created_rooms": created_rooms, "created_nodes": created_nodes, "skipped_existing": []}), 201
 
 
 @admin_bp.route("/map-builder/template-preview", methods=["POST"])

@@ -224,13 +224,36 @@
           </form>
           <div id="mb-analyze-status" class="text-xs text-muted mt-2"></div>
           <div id="mb-candidates-wrap" class="mt-2" style="display:none;">
-            <div class="table-wrap" style="max-height:240px;overflow-y:auto;">
+            <div class="vfe-toolbar mb-2" style="padding:8px 10px;">
+              <div class="vfe-tool-group">
+                <button type="button" class="vfe-tool-btn active" id="mb-tool-select">Select / Move / Resize</button>
+                <button type="button" class="vfe-tool-btn" id="mb-tool-draw">Draw Boundary</button>
+                <button type="button" class="btn btn-ghost btn-sm" id="mb-btn-del-selected" style="color:var(--danger);" disabled>Delete Selected</button>
+              </div>
+              <div class="vfe-tool-group">
+                <span id="mb-selected-dims" class="mono text-xs text-muted">Click a boundary to inspect coords</span>
+                <button type="button" class="btn btn-outline btn-sm" id="mb-ov-zoom-out" title="Zoom out">−</button>
+                <button type="button" class="btn btn-outline btn-sm" id="mb-ov-zoom-in" title="Zoom in">+</button>
+                <button type="button" class="btn btn-outline btn-sm" id="mb-ov-fit">Fit</button>
+              </div>
+            </div>
+            <div id="mb-overlay-wrap" class="vfe-canvas-wrap mb-2">
+              <div class="vfe-canvas-label" id="mb-overlay-label">Uploaded Floor Plan — Contour Geometry Overlay (Not OCR)</div>
+              <div class="map-viewport" style="height:360px;background:#140d1e;touch-action:none;">
+                <svg id="mb-overlay-svg" viewBox="0 0 1000 620"></svg>
+              </div>
+            </div>
+            <div class="text-xs text-muted mb-2">OpenCV draws rectangles only — enter actual room numbers (e.g. <code>8101</code>, <code>8102</code>) and names (e.g. <code>Lab A</code>, <code>Lab B</code>). Unlabeled items cannot be saved.</div>
+            <div class="table-wrap" style="max-height:280px;overflow-y:auto;">
               <table>
-                <thead><tr><th>Use</th><th>Room Name</th><th>Type</th><th>Coords (x,y,w,h)</th></tr></thead>
+                <thead><tr><th>Use</th><th>#</th><th>Room No.</th><th>Room Name</th><th>Type</th><th>Coords &amp; Size (X, Y, W, H)</th><th></th></tr></thead>
                 <tbody id="mb-candidates-tbody"></tbody>
               </table>
             </div>
-            <button id="btn-mb-approve" class="btn btn-navy btn-sm mt-2" type="button">Approve &amp; Save Selected Rooms</button>
+            <div class="flex flex-wrap gap-2 mt-2">
+              <button id="btn-mb-approve" class="btn btn-primary btn-sm" type="button">Review &amp; Confirm Selected Rooms</button>
+              <button id="btn-mb-clear-all" class="btn btn-outline btn-sm" type="button">Clear Overlay</button>
+            </div>
           </div>
         </div>
 
@@ -769,7 +792,31 @@
     </form>
   </div>
 </div>
+<!-- Visual Confirmation Modal for Map Builder Rooms -->
+<div id="mb-confirm-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="mb-confirm-title">
+  <div class="modal" style="max-width:780px;width:95vw;">
+    <h2 id="mb-confirm-title" class="card-title mb-1">Confirm Verified Floor-Plan Rooms</h2>
+    <p id="mb-confirm-target" class="text-xs text-muted mb-2"></p>
+    <div class="vfe-canvas-wrap mb-3">
+      <div class="vfe-canvas-label">Visual Preview — Only Highlighted Rooms Will Be Saved</div>
+      <div class="map-viewport" style="height:300px;background:#140d1e;">
+        <svg id="mb-confirm-svg" viewBox="0 0 1000 620"></svg>
+      </div>
+    </div>
+    <div id="mb-confirm-errors" class="alert alert-danger mb-2 text-xs" style="display:none;"></div>
+    <div class="table-wrap mb-3" style="max-height:190px;overflow-y:auto;">
+      <table>
+        <thead><tr><th>Room No.</th><th>Room Name</th><th>Type</th><th>Position (X, Y)</th><th>Size (W × H)</th></tr></thead>
+        <tbody id="mb-confirm-tbody"></tbody>
+      </table>
+    </div>
+    <div class="flex justify-between gap-2">
+      <button id="mb-confirm-cancel" class="btn btn-outline" type="button">Back to Edit</button>
+      <button id="mb-confirm-save" class="btn btn-primary" type="button">Confirm &amp; Save Verified Rooms</button>
+    </div>
+  </div>
+</div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229k"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229l"></script>
 <script src="{{ url_for('static', filename='js/floor_editor.js') }}?v=20261229a"></script>
 {% endblock %}

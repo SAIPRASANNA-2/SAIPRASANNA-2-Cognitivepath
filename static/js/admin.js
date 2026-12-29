@@ -1278,55 +1278,422 @@
         : `<div class="text-xs text-muted">All required setup checks passed.</div>`);
   }
 
-  function renderMbCandidates(candidates) {
+  const MB_SVG_NS = "http://www.w3.org/2000/svg";
+  const MB_ROOM_TYPES = [
+    { value: "room", label: "Classroom" },
+    { value: "lab", label: "Laboratory" },
+    { value: "auditorium", label: "Seminar Hall" },
+    { value: "office", label: "Faculty Cabin" },
+    { value: "facility", label: "Corridor" },
+    { value: "stairs", label: "Staircase" },
+    { value: "lift", label: "Lift" },
+    { value: "restroom", label: "Restroom" },
+  ];
+  const MB_GENERIC_RE = /^(room candidate|corridor candidate|boundary|corridor band|unlabeled contour)\s*#?\d*$/i;
+  const mbState = {
+    imageUrl: "",
+    mapWidth: 1000,
+    mapHeight: 620,
+    items: [],
+    selectedId: null,
+    tool: "select",
+    zoom: 1,
+    panX: 0,
+    panY: 0,
+    drag: null,
+    manualSeq: 1,
+    pendingSave: [],
+    overlayBound: false,
+  };
+
+  function mbSvgEl(tag, attrs = {}, text = null) {
+    const el = document.createElementNS(MB_SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) {
+      if (v !== null && v !== undefined) el.setAttribute(k, String(v));
+    }
+    if (text !== null) el.textContent = text;
+    return el;
+  }
+
+  function mbTypeLabel(val) {
+    const found = MB_ROOM_TYPES.find((t) => t.value === val);
+    return found ? found.label : val;
+  }
+
+  function mbUpdateSelectedDims() {
+    const lbl = document.getElementById("mb-selected-dims");
+    const delBtn = document.getElementById("mb-btn-del-selected");
+    const it = mbState.items.find((x) => x.temp_id === mbState.selectedId);
+    if (delBtn) delBtn.disabled = !it;
+    if (!lbl) return;
+    if (!it) {
+      lbl.textContent = "Click a boundary to inspect coords";
+      return;
+    }
+    lbl.textContent = `${it.label}: X=${Math.round(it.svg_x)}, Y=${Math.round(it.svg_y)}, W=${Math.round(it.width)}×H=${Math.round(it.height)}`;
+  }
+
+  function mbGetSvgPoint(svg, clientX, clientY) {
+    const pt = svg.createSVGPoint();
+    pt.x = clientX;
+    pt.y = clientY;
+    const ctm = svg.getScreenCTM();
+    if (!ctm) return { x: 0, y: 0 };
+    const p = pt.matrixTransform(ctm.inverse());
+    return { x: (p.x - mbState.panX) / mbState.zoom, y: (p.y - mbState.panY) / mbState.zoom };
+  }
+
+  function mbRenderOverlay(svgId = "mb-overlay-svg", itemsOverride = null, readOnly = false) {
+    const svg = document.getElementById(svgId);
+    if (!svg) return;
+    while (svg.firstChild) svg.removeChild(svg.firstChild);
+    const w = mbState.mapWidth;
+    const h = mbState.mapHeight;
+    svg.setAttribute("viewBox", `0 0 ${w} ${h}`);
+
+    const layer = mbSvgEl("g", { id: readOnly ? "mb-cfm-layer" : "mb-ov-layer" });
+    if (!readOnly) {
+      layer.setAttribute("transform", `translate(${mbState.panX}, ${mbState.panY}) scale(${mbState.zoom})`);
+    }
+    layer.appendChild(mbSvgEl("rect", { x: 0, y: 0, width: w, height: h, fill: "#140D1E" }));
+    if (mbState.imageUrl) {
+      layer.appendChild(mbSvgEl("image", {
+        href: mbState.imageUrl, x: 0, y: 0, width: w, height: h,
+        preserveAspectRatio: "xMidYMid meet", opacity: 0.92,
+      }));
+    }
+
+    const list = itemsOverride || mbState.items;
+    list.forEach((it) => {
+      const isSel = !readOnly && it.temp_id === mbState.selectedId;
+      const isCor = Boolean(it.is_corridor || it.room_type === "facility");
+      const active = readOnly ? true : Boolean(it.checked);
+      const fill = readOnly
+        ? "rgba(61,214,198,0.28)"
+        : !active ? "rgba(185,163,199,0.08)"
+          : isCor ? "rgba(167,43,174,0.18)" : "rgba(213,43,117,0.24)";
+      const stroke = readOnly
+        ? "#3DD6C6"
+        : isSel ? "#FFFFFF" : !active ? "rgba(185,163,199,0.45)" : isCor ? "#E28BE8" : "#FF4D9A";
+
+      const g = mbSvgEl("g", { "data-mb-rect": it.temp_id, style: readOnly ? "" : "cursor:pointer;" });
+      g.appendChild(mbSvgEl("rect", {
+        x: it.svg_x, y: it.svg_y, width: it.width, height: it.height, rx: 4,
+        fill, stroke,
+        "stroke-width": isSel || readOnly ? 2.6 : 1.8,
+        "stroke-dasharray": isCor ? "6 4" : (!active ? "4 4" : null),
+      }));
+      const disp = [it.code, it.name].filter(Boolean).join(" ") || it.label;
+      const cx = Number(it.svg_x) + Number(it.width) / 2;
+      const cy = Number(it.svg_y) + Number(it.height) / 2;
+      const badgeW = Math.min(Number(it.width) - 4, Math.max(44, disp.length * 6.5 + 10));
+      if (badgeW >= 34 && Number(it.height) >= 22) {
+        g.appendChild(mbSvgEl("rect", {
+          x: cx - badgeW / 2, y: cy - 9, width: badgeW, height: 18, rx: 4,
+          fill: "rgba(17,16,26,0.78)", "pointer-events": "none",
+        }));
+      }
+      g.appendChild(mbSvgEl("text", {
+        x: cx, y: cy + 3.5, "text-anchor": "middle",
+        "font-size": 10.5, "font-weight": 700, fill: readOnly ? "#E8FFF9" : "#FFFFFF", "pointer-events": "none",
+      }, disp.length > 20 ? disp.slice(0, 18) + "…" : disp));
+
+      if (isSel && !readOnly && mbState.tool === "select") {
+        g.appendChild(mbSvgEl("rect", {
+          x: Number(it.svg_x) + Number(it.width) - 6,
+          y: Number(it.svg_y) + Number(it.height) - 6,
+          width: 12, height: 12, rx: 2,
+          fill: "#D52B75", stroke: "#FFFFFF", "stroke-width": 1.6,
+          "data-mb-resize": it.temp_id, style: "cursor:nwse-resize;",
+        }));
+      }
+      layer.appendChild(g);
+    });
+
+    if (!readOnly && mbState.drag && mbState.drag.mode === "draw" && mbState.drag.preview) {
+      const r = mbState.drag.preview;
+      layer.appendChild(mbSvgEl("rect", {
+        x: r.x, y: r.y, width: r.w, height: r.h, rx: 4,
+        fill: "rgba(61,214,198,0.22)", stroke: "#3DD6C6", "stroke-width": 2.2, "stroke-dasharray": "6 4",
+      }));
+    }
+
+    svg.appendChild(layer);
+    if (!readOnly) mbUpdateSelectedDims();
+  }
+
+  function mbSyncRowInputs(it) {
+    const tr = document.querySelector(`#mb-candidates-tbody tr[data-mb-id="${it.temp_id}"]`);
+    if (!tr) return;
+    const xEl = tr.querySelector("[data-mb-x]");
+    const yEl = tr.querySelector("[data-mb-y]");
+    const wEl = tr.querySelector("[data-mb-w]");
+    const hEl = tr.querySelector("[data-mb-h]");
+    if (xEl) xEl.value = String(Math.round(it.svg_x));
+    if (yEl) yEl.value = String(Math.round(it.svg_y));
+    if (wEl) wEl.value = String(Math.round(it.width));
+    if (hEl) hEl.value = String(Math.round(it.height));
+  }
+
+  function mbHighlightTableRow() {
+    document.querySelectorAll("#mb-candidates-tbody tr").forEach((tr) => {
+      const active = tr.dataset.mbId === mbState.selectedId;
+      tr.style.outline = active ? "2px solid var(--pink)" : "";
+      tr.style.background = active ? "rgba(213,43,117,0.12)" : "";
+    });
+  }
+
+  function renderMbCandidates(items) {
     const tbody = document.getElementById("mb-candidates-tbody");
     const wrap = document.getElementById("mb-candidates-wrap");
     if (!tbody || !wrap) return;
-    const types = [
-      "room", "lab", "auditorium", "office", "department", "library",
-      "facility", "restroom", "reception", "entrance", "exit", "stairs", "lift",
-    ];
-    if (!candidates.length) {
+    mbState.items = Array.isArray(items) ? items : [];
+    if (!mbState.items.length) {
       tbody.innerHTML = "";
       wrap.style.display = "none";
+      mbState.selectedId = null;
+      mbRenderOverlay();
       return;
     }
-    tbody.innerHTML = candidates.map((c, idx) => {
-      const typeOpts = types.map(
-        (t) => `<option value="${t}" ${c.suggested_type === t ? "selected" : ""}>${t.charAt(0).toUpperCase() + t.slice(1)}</option>`
+    tbody.innerHTML = mbState.items.map((it) => {
+      const typeOpts = MB_ROOM_TYPES.map(
+        (t) => `<option value="${t.value}" ${it.room_type === t.value ? "selected" : ""}>${t.label}</option>`
       ).join("");
       return `
-        <tr data-mb-row="${idx}">
-          <td><input type="checkbox" data-mb-use checked aria-label="Include candidate ${idx + 1}" /></td>
-          <td><input class="form-control text-xs" style="min-width:130px;padding:4px 8px;" data-mb-name value="${CP.escapeHtml(c.suggested_name || "")}" /></td>
-          <td><select class="form-control text-xs" style="min-width:105px;padding:4px 6px;" data-mb-type>${typeOpts}</select></td>
+        <tr data-mb-id="${CP.escapeHtml(it.temp_id)}">
+          <td><input type="checkbox" data-mb-use ${it.checked ? "checked" : ""} aria-label="Include ${CP.escapeHtml(it.label)}" /></td>
+          <td class="mono text-xs text-muted" style="white-space:nowrap;cursor:pointer;" data-mb-pick>${CP.escapeHtml(it.label)}</td>
+          <td><input class="form-control text-xs mono" style="min-width:74px;padding:4px 6px;" data-mb-code value="${CP.escapeHtml(it.code || "")}" placeholder="e.g. 8102" /></td>
+          <td><input class="form-control text-xs" style="min-width:120px;padding:4px 6px;" data-mb-name value="${CP.escapeHtml(it.name || "")}" placeholder="${it.is_corridor ? "e.g. Central Corridor" : "e.g. Lab A"}" /></td>
+          <td><select class="form-control text-xs" style="min-width:110px;padding:4px 6px;" data-mb-type>${typeOpts}</select></td>
           <td>
-            <div class="flex gap-1" style="min-width:185px;">
-              <input class="form-control mono text-xs" style="width:48px;padding:4px;" type="number" step="0.1" data-mb-x value="${c.svg_x}" title="SVG X" />
-              <input class="form-control mono text-xs" style="width:48px;padding:4px;" type="number" step="0.1" data-mb-y value="${c.svg_y}" title="SVG Y" />
-              <input class="form-control mono text-xs" style="width:48px;padding:4px;" type="number" step="0.1" data-mb-w value="${c.width}" title="Width" />
-              <input class="form-control mono text-xs" style="width:48px;padding:4px;" type="number" step="0.1" data-mb-h value="${c.height}" title="Height" />
+            <div class="flex gap-1" style="min-width:190px;">
+              <input class="form-control mono text-xs" style="width:46px;padding:4px;" type="number" step="1" data-mb-x value="${Math.round(it.svg_x)}" title="X" />
+              <input class="form-control mono text-xs" style="width:46px;padding:4px;" type="number" step="1" data-mb-y value="${Math.round(it.svg_y)}" title="Y" />
+              <input class="form-control mono text-xs" style="width:46px;padding:4px;" type="number" min="16" step="1" data-mb-w value="${Math.round(it.width)}" title="Width" />
+              <input class="form-control mono text-xs" style="width:46px;padding:4px;" type="number" min="16" step="1" data-mb-h value="${Math.round(it.height)}" title="Height" />
             </div>
           </td>
+          <td><button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);padding:2px 6px;" data-mb-del title="Remove boundary">✕</button></td>
         </tr>`;
     }).join("");
+
+    tbody.querySelectorAll("tr").forEach((tr) => {
+      const id = tr.dataset.mbId;
+      const it = mbState.items.find((x) => x.temp_id === id);
+      if (!it) return;
+      const selectRow = () => {
+        mbState.selectedId = id;
+        mbHighlightTableRow();
+        mbRenderOverlay();
+      };
+      tr.querySelector("[data-mb-pick]")?.addEventListener("click", selectRow);
+      tr.querySelector("[data-mb-use]")?.addEventListener("change", (e) => {
+        it.checked = e.target.checked;
+        mbRenderOverlay();
+      });
+      tr.querySelector("[data-mb-code]")?.addEventListener("input", (e) => {
+        it.code = e.target.value;
+        mbRenderOverlay();
+      });
+      tr.querySelector("[data-mb-name]")?.addEventListener("input", (e) => {
+        it.name = e.target.value;
+        mbRenderOverlay();
+      });
+      tr.querySelector("[data-mb-type]")?.addEventListener("change", (e) => {
+        it.room_type = e.target.value;
+        it.is_corridor = e.target.value === "facility";
+        mbRenderOverlay();
+      });
+      ["x", "y", "w", "h"].forEach((k) => {
+        const keyMap = { x: "svg_x", y: "svg_y", w: "width", h: "height" };
+        tr.querySelector(`[data-mb-${k}]`)?.addEventListener("input", (e) => {
+          const val = Number(e.target.value);
+          if (!Number.isFinite(val)) return;
+          it[keyMap[k]] = (k === "w" || k === "h") ? Math.max(16, val) : Math.max(0, val);
+          mbRenderOverlay();
+        });
+      });
+      tr.querySelector("[data-mb-del]")?.addEventListener("click", () => {
+        mbState.items = mbState.items.filter((x) => x.temp_id !== id);
+        if (mbState.selectedId === id) mbState.selectedId = null;
+        renderMbCandidates(mbState.items);
+      });
+    });
+
     wrap.style.display = "block";
+    mbHighlightTableRow();
+    mbRenderOverlay();
+  }
+
+  function mbSetTool(tool) {
+    mbState.tool = tool;
+    document.getElementById("mb-tool-select")?.classList.toggle("active", tool === "select");
+    document.getElementById("mb-tool-draw")?.classList.toggle("active", tool === "draw");
+    const svg = document.getElementById("mb-overlay-svg");
+    if (svg) svg.style.cursor = tool === "draw" ? "crosshair" : "default";
+    mbRenderOverlay();
+  }
+
+  function mbBindOverlayEvents() {
+    if (mbState.overlayBound) return;
+    const svg = document.getElementById("mb-overlay-svg");
+    if (!svg) return;
+    mbState.overlayBound = true;
+
+    svg.addEventListener("wheel", (e) => {
+      e.preventDefault();
+      const next = Math.max(0.6, Math.min(4, mbState.zoom * (e.deltaY < 0 ? 1.15 : 0.87)));
+      const pt = mbGetSvgPoint(svg, e.clientX, e.clientY);
+      const ratio = next / mbState.zoom;
+      mbState.panX = pt.x - (pt.x - mbState.panX) * ratio;
+      mbState.panY = pt.y - (pt.y - mbState.panY) * ratio;
+      mbState.zoom = next;
+      mbRenderOverlay();
+    }, { passive: false });
+
+    svg.addEventListener("pointerdown", (e) => {
+      const pt = mbGetSvgPoint(svg, e.clientX, e.clientY);
+      const cx = Math.max(0, Math.min(mbState.mapWidth, pt.x));
+      const cy = Math.max(0, Math.min(mbState.mapHeight, pt.y));
+
+      if (mbState.tool === "draw") {
+        mbState.drag = { mode: "draw", sx: cx, sy: cy, preview: { x: cx, y: cy, w: 0, h: 0 } };
+        svg.setPointerCapture(e.pointerId);
+        return;
+      }
+      const resizeId = e.target.getAttribute && e.target.getAttribute("data-mb-resize");
+      if (resizeId) {
+        mbState.selectedId = resizeId;
+        mbState.drag = { mode: "resize", id: resizeId };
+        svg.setPointerCapture(e.pointerId);
+        return;
+      }
+      const g = e.target.closest("[data-mb-rect]");
+      if (g) {
+        const id = g.getAttribute("data-mb-rect");
+        const it = mbState.items.find((x) => x.temp_id === id);
+        if (it) {
+          mbState.selectedId = id;
+          mbState.drag = { mode: "move", id, offX: cx - it.svg_x, offY: cy - it.svg_y };
+          svg.setPointerCapture(e.pointerId);
+          mbHighlightTableRow();
+          const row = document.querySelector(`#mb-candidates-tbody tr[data-mb-id="${id}"]`);
+          if (row) row.scrollIntoView({ block: "nearest" });
+          mbRenderOverlay();
+        }
+        return;
+      }
+      mbState.selectedId = null;
+      mbHighlightTableRow();
+      mbRenderOverlay();
+    });
+
+    svg.addEventListener("pointermove", (e) => {
+      if (!mbState.drag) return;
+      const pt = mbGetSvgPoint(svg, e.clientX, e.clientY);
+      const cx = Math.max(0, Math.min(mbState.mapWidth, pt.x));
+      const cy = Math.max(0, Math.min(mbState.mapHeight, pt.y));
+      if (mbState.drag.mode === "draw") {
+        mbState.drag.preview = {
+          x: Math.min(mbState.drag.sx, cx),
+          y: Math.min(mbState.drag.sy, cy),
+          w: Math.abs(cx - mbState.drag.sx),
+          h: Math.abs(cy - mbState.drag.sy),
+        };
+        mbRenderOverlay();
+      } else if (mbState.drag.mode === "move") {
+        const it = mbState.items.find((x) => x.temp_id === mbState.drag.id);
+        if (it) {
+          it.svg_x = Math.round(Math.max(0, Math.min(mbState.mapWidth - it.width, cx - mbState.drag.offX)));
+          it.svg_y = Math.round(Math.max(0, Math.min(mbState.mapHeight - it.height, cy - mbState.drag.offY)));
+          mbSyncRowInputs(it);
+          mbRenderOverlay();
+        }
+      } else if (mbState.drag.mode === "resize") {
+        const it = mbState.items.find((x) => x.temp_id === mbState.drag.id);
+        if (it) {
+          it.width = Math.round(Math.max(16, Math.min(mbState.mapWidth - it.svg_x, cx - it.svg_x)));
+          it.height = Math.round(Math.max(16, Math.min(mbState.mapHeight - it.svg_y, cy - it.svg_y)));
+          mbSyncRowInputs(it);
+          mbRenderOverlay();
+        }
+      }
+    });
+
+    const end = () => {
+      if (!mbState.drag) return;
+      if (mbState.drag.mode === "draw") {
+        const r = mbState.drag.preview;
+        mbState.drag = null;
+        if (r && r.w >= 16 && r.h >= 16) {
+          const newId = `manual-${mbState.manualSeq++}`;
+          mbState.items.push({
+            temp_id: newId,
+            label: `Manual #${mbState.manualSeq - 1}`,
+            code: "",
+            name: "",
+            room_type: "room",
+            is_corridor: false,
+            svg_x: Math.round(r.x),
+            svg_y: Math.round(r.y),
+            width: Math.round(r.w),
+            height: Math.round(r.h),
+            checked: true,
+          });
+          mbState.selectedId = newId;
+          mbSetTool("select");
+          renderMbCandidates(mbState.items);
+          const codeIn = document.querySelector(`#mb-candidates-tbody tr[data-mb-id="${newId}"] [data-mb-code]`);
+          if (codeIn) codeIn.focus();
+        } else {
+          mbRenderOverlay();
+        }
+        return;
+      }
+      mbState.drag = null;
+    };
+    svg.addEventListener("pointerup", end);
+    svg.addEventListener("pointercancel", end);
   }
 
   function resetMbPanels() {
     const box = document.getElementById("mb-progress-box");
     const status = document.getElementById("mb-analyze-status");
-    const wrap = document.getElementById("mb-candidates-wrap");
     const out = document.getElementById("mb-tpl-output");
     const applyBtn = document.getElementById("btn-mb-tpl-apply");
     if (box) { box.style.display = "none"; box.innerHTML = ""; }
     if (status) status.textContent = "";
-    if (wrap) wrap.style.display = "none";
     if (out) out.textContent = "";
     if (applyBtn) applyBtn.disabled = true;
+    if (mbState.imageUrl) {
+      URL.revokeObjectURL(mbState.imageUrl);
+      mbState.imageUrl = "";
+    }
+    renderMbCandidates([]);
   }
 
   function bindMapBuilder() {
+    mbBindOverlayEvents();
+
+    document.getElementById("mb-tool-select")?.addEventListener("click", () => mbSetTool("select"));
+    document.getElementById("mb-tool-draw")?.addEventListener("click", () => mbSetTool("draw"));
+    document.getElementById("mb-btn-del-selected")?.addEventListener("click", () => {
+      if (!mbState.selectedId) return;
+      mbState.items = mbState.items.filter((x) => x.temp_id !== mbState.selectedId);
+      mbState.selectedId = null;
+      renderMbCandidates(mbState.items);
+    });
+    document.getElementById("mb-ov-zoom-in")?.addEventListener("click", () => { mbState.zoom = Math.min(4, mbState.zoom * 1.25); mbRenderOverlay(); });
+    document.getElementById("mb-ov-zoom-out")?.addEventListener("click", () => { mbState.zoom = Math.max(0.6, mbState.zoom / 1.25); mbRenderOverlay(); });
+    document.getElementById("mb-ov-fit")?.addEventListener("click", () => { mbState.zoom = 1; mbState.panX = 0; mbState.panY = 0; mbRenderOverlay(); });
+    document.getElementById("btn-mb-clear-all")?.addEventListener("click", () => {
+      mbState.selectedId = null;
+      renderMbCandidates([]);
+      const statusEl = document.getElementById("mb-analyze-status");
+      if (statusEl) statusEl.textContent = "Overlay cleared. No data was saved.";
+    });
+
     const progBtn = document.getElementById("btn-mb-refresh-progress");
     if (progBtn) {
       progBtn.addEventListener("click", async () => {
@@ -1344,75 +1711,209 @@
       analyzeForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         const statusEl = document.getElementById("mb-analyze-status");
-        const fd = new FormData(e.target);
-        const fid = Number(fd.get("floor_id") || 0);
+        const fileInput = document.getElementById("mb-plan-file");
+        const file = fileInput && fileInput.files && fileInput.files[0];
+        if (!file) { CP.toast("Select a floor plan image first.", "warn"); return; }
+
+        if (mbState.imageUrl) { URL.revokeObjectURL(mbState.imageUrl); mbState.imageUrl = ""; }
+        const fid = Number(document.getElementById("mb-floor-select")?.value || 0);
         const fl = (state.floors || []).find((f) => Number(f.id) === fid);
-        if (fl) {
-          fd.append("map_width", String(fl.map_width || 1000));
-          fd.append("map_height", String(fl.map_height || 620));
+        let targetW = fl ? Number(fl.map_width || 1000) : 1000;
+        let targetH = fl ? Number(fl.map_height || 620) : 620;
+
+        if (file.type && file.type.startsWith("image/")) {
+          const objUrl = URL.createObjectURL(file);
+          mbState.imageUrl = objUrl;
+          try {
+            await new Promise((resolve, reject) => {
+              const img = new Image();
+              img.onload = () => {
+                const nw = img.naturalWidth || 1000;
+                const nh = img.naturalHeight || 620;
+                const sc = Math.min(1, 1200 / Math.max(nw, nh));
+                targetW = Math.max(400, Math.round(nw * sc));
+                targetH = Math.max(300, Math.round(nh * sc));
+                resolve();
+              };
+              img.onerror = reject;
+              img.src = objUrl;
+            });
+          } catch (_) {}
         }
-        if (statusEl) statusEl.textContent = "Analyzing floor plan with OpenCV…";
+        mbState.mapWidth = targetW;
+        mbState.mapHeight = targetH;
+        mbState.zoom = 1;
+        mbState.panX = 0;
+        mbState.panY = 0;
+
+        const fd = new FormData(e.target);
+        fd.set("map_width", String(targetW));
+        fd.set("map_height", String(targetH));
+        if (statusEl) statusEl.textContent = "Extracting contour rectangles with OpenCV (not OCR)…";
         const res = await CP.apiFetch("/api/admin/map-builder/analyze", { method: "POST", body: fd });
         if (!res.ok) {
           if (statusEl) statusEl.textContent = (res.data && res.data.error) || "Analysis failed.";
           renderMbCandidates([]);
           return;
         }
-        const cands = res.data.candidates || [];
-        const cors = res.data.corridors || [];
+        const cands = (res.data.candidates || []).map((c) => ({
+          temp_id: c.temp_id,
+          label: c.label || c.temp_id,
+          code: c.suggested_code || "",
+          name: c.ocr_detected ? (c.suggested_name || "") : "",
+          room_type: c.suggested_type || "room",
+          is_corridor: false,
+          svg_x: Number(c.svg_x),
+          svg_y: Number(c.svg_y),
+          width: Number(c.width),
+          height: Number(c.height),
+          checked: false, // require explicit selection & labeling — never auto-select unlabeled contours!
+        }));
+        const cors = (res.data.corridors || []).map((c) => ({
+          temp_id: c.temp_id,
+          label: c.label || c.temp_id,
+          code: "",
+          name: "",
+          room_type: "facility",
+          is_corridor: true,
+          svg_x: Number(c.svg_x),
+          svg_y: Number(c.svg_y),
+          width: Number(c.width),
+          height: Number(c.height),
+          checked: false,
+        }));
         const ocrTxt = res.data.ocr_available
-          ? "OCR: Available"
-          : "OCR: Unavailable on server (contour geometry only — rename candidates before saving)";
+          ? "OCR available (still verify every label)"
+          : "OpenCV contour geometry only — NOT OCR";
         if (statusEl) {
           statusEl.textContent =
-            `Found ${cands.length} room candidate(s) and ${cors.length} corridor band(s) ` +
-            `(${res.data.image_size.width}×${res.data.image_size.height}px). ${ocrTxt}. ${res.data.note || ""}`;
+            `Overlaid ${cands.length} unlabeled room boundary(ies) and ${cors.length} corridor band(s) ` +
+            `(${res.data.image_size.width}×${res.data.image_size.height}px). ${ocrTxt}. Check only verified rooms after naming them.`;
         }
-        renderMbCandidates(cands);
+        renderMbCandidates(cands.concat(cors));
       });
     }
 
+    // Visual Confirmation Step before saving!
     const approveBtn = document.getElementById("btn-mb-approve");
     if (approveBtn) {
       approveBtn.addEventListener("click", async () => {
         if (!state.buildingId) { CP.toast("Select a building first.", "warn"); return; }
         const floorId = Number(document.getElementById("mb-floor-select")?.value || 0);
         if (!floorId) { CP.toast("Select a target floor first.", "warn"); return; }
-        const selected = [];
-        document.querySelectorAll("#mb-candidates-tbody tr").forEach((tr) => {
-          const cb = tr.querySelector("[data-mb-use]");
-          if (!cb || !cb.checked) return;
-          const name = (tr.querySelector("[data-mb-name]")?.value || "").trim();
-          if (!name) return;
-          selected.push({
-            name,
-            room_type: tr.querySelector("[data-mb-type]")?.value || "room",
-            svg_x: Number(tr.querySelector("[data-mb-x]")?.value || 100),
-            svg_y: Number(tr.querySelector("[data-mb-y]")?.value || 100),
-            width: Number(tr.querySelector("[data-mb-w]")?.value || 120),
-            height: Number(tr.querySelector("[data-mb-h]")?.value || 80),
-            create_node: true,
-          });
-        });
-        if (!selected.length) { CP.toast("Check at least one candidate with a name to save.", "warn"); return; }
-        approveBtn.disabled = true;
-        const res = await CP.apiFetch("/api/admin/map-builder/approve-candidates", {
-          method: "POST",
-          body: { building_id: state.buildingId, floor_id: floorId, candidates: selected },
-        });
-        approveBtn.disabled = false;
-        if (res.ok) {
-          const skipped = (res.data.skipped_existing || []).length;
-          CP.toast(`Saved ${res.data.created_rooms} room(s), ${res.data.created_nodes} node(s)${skipped ? ` (${skipped} duplicate skipped)` : ""}.`);
-          renderMbCandidates([]);
-          const statusEl = document.getElementById("mb-analyze-status");
-          if (statusEl) statusEl.textContent = "Approved candidates saved as draft. Connect corridor paths before publishing.";
-          loadOverview();
-        } else {
-          CP.toast((res.data && res.data.error) || "Failed to save candidates.", "error");
+        const fl = (state.floors || []).find((f) => Number(f.id) === floorId);
+        const bldg = (state.buildings || []).find((b) => Number(b.id) === Number(state.buildingId));
+
+        const chosen = mbState.items.filter((x) => x.checked);
+        if (!chosen.length) {
+          CP.toast("Check the room boundaries you have labeled and want to verify.", "warn");
+          return;
         }
+
+        // Check existing rooms on same building + block + floor for duplicate name or room number
+        const rRes = await CP.apiFetch(`/api/admin/rooms?building_id=${state.buildingId}`);
+        const existingFloorRooms = (rRes.ok ? (rRes.data.rooms || []) : []).filter(
+          (r) => Number(r.floor_id) === floorId && (fl ? (r.block_id || null) === (fl.block_id || null) : true)
+        );
+        const exNames = new Set(existingFloorRooms.map((r) => String(r.name || "").trim().toLowerCase()).filter(Boolean));
+        const exCodes = new Set(existingFloorRooms.map((r) => String(r.code || "").trim().toLowerCase()).filter(Boolean));
+
+        const errs = [];
+        const batchNames = new Set();
+        const batchCodes = new Set();
+        const prepared = chosen.map((it) => {
+          const code = String(it.code || "").trim();
+          const name = String(it.name || "").trim() || code;
+          if (!name) errs.push(`${it.label}: Enter an actual room number or room name.`);
+          else if (MB_GENERIC_RE.test(name)) errs.push(`${it.label}: Replace generic label '${name}' with an actual room name.`);
+          else if (exNames.has(name.toLowerCase()) || batchNames.has(name.toLowerCase())) errs.push(`Duplicate room name on this floor: '${name}'.`);
+          if (code && (exCodes.has(code.toLowerCase()) || batchCodes.has(code.toLowerCase()))) errs.push(`Duplicate room number on this floor: '${code}'.`);
+          if (name) batchNames.add(name.toLowerCase());
+          if (code) batchCodes.add(code.toLowerCase());
+          return {
+            temp_id: it.temp_id,
+            label: it.label,
+            code,
+            name,
+            room_type: it.room_type,
+            is_corridor: Boolean(it.is_corridor || it.room_type === "facility"),
+            svg_x: Math.round(it.svg_x),
+            svg_y: Math.round(it.svg_y),
+            width: Math.round(it.width),
+            height: Math.round(it.height),
+            create_node: true,
+          };
+        });
+
+        mbState.pendingSave = prepared;
+        const targetEl = document.getElementById("mb-confirm-target");
+        if (targetEl) {
+          targetEl.textContent = `Target: ${bldg ? bldg.name : "Building"} · ${fl ? ((fl.block_name ? fl.block_name + " · " : "") + fl.label + " (L" + fl.floor_number + ")") : "Floor"} — ${prepared.length} room(s) selected.`;
+        }
+        const errBox = document.getElementById("mb-confirm-errors");
+        const saveBtn = document.getElementById("mb-confirm-save");
+        if (errBox) {
+          if (errs.length) {
+            errBox.style.display = "block";
+            errBox.innerHTML = `<strong>Fix before saving:</strong><ul style="margin:4px 0 0;padding-left:16px;">${errs.map((m) => `<li>${CP.escapeHtml(m)}</li>`).join("")}</ul>`;
+          } else {
+            errBox.style.display = "none";
+            errBox.innerHTML = "";
+          }
+        }
+        if (saveBtn) saveBtn.disabled = errs.length > 0;
+
+        const tbody = document.getElementById("mb-confirm-tbody");
+        if (tbody) {
+          tbody.innerHTML = prepared.map((p) => `
+            <tr>
+              <td class="mono">${CP.escapeHtml(p.code || "—")}</td>
+              <td><strong>${CP.escapeHtml(p.name || "(missing)")}</strong></td>
+              <td>${CP.escapeHtml(mbTypeLabel(p.room_type))}</td>
+              <td class="mono text-xs">(${p.svg_x}, ${p.svg_y})</td>
+              <td class="mono text-xs">${p.width} × ${p.height}</td>
+            </tr>`).join("");
+        }
+        mbRenderOverlay("mb-confirm-svg", prepared, true);
+        document.getElementById("mb-confirm-modal")?.classList.add("open");
       });
     }
+
+    document.getElementById("mb-confirm-cancel")?.addEventListener("click", () => {
+      document.getElementById("mb-confirm-modal")?.classList.remove("open");
+    });
+
+    document.getElementById("mb-confirm-save")?.addEventListener("click", async () => {
+      const saveBtn = document.getElementById("mb-confirm-save");
+      const floorId = Number(document.getElementById("mb-floor-select")?.value || 0);
+      if (!state.buildingId || !floorId || !mbState.pendingSave.length) return;
+      saveBtn.disabled = true;
+      const res = await CP.apiFetch("/api/admin/map-builder/approve-candidates", {
+        method: "POST",
+        body: {
+          building_id: state.buildingId,
+          floor_id: floorId,
+          verified: true,
+          candidates: mbState.pendingSave,
+        },
+      });
+      saveBtn.disabled = false;
+      if (res.ok) {
+        document.getElementById("mb-confirm-modal")?.classList.remove("open");
+        CP.toast(`Saved ${res.data.created_rooms} verified room(s) and ${res.data.created_nodes} node(s).`);
+        renderMbCandidates([]);
+        const statusEl = document.getElementById("mb-analyze-status");
+        if (statusEl) statusEl.textContent = "Verified rooms saved as draft. Open Visual Floor Editor to connect corridor paths before publishing.";
+        loadOverview();
+      } else {
+        const errBox = document.getElementById("mb-confirm-errors");
+        if (errBox) {
+          errBox.style.display = "block";
+          errBox.textContent = (res.data && res.data.error) || "Unable to save verified rooms.";
+        }
+        CP.toast((res.data && res.data.error) || "Failed to save verified rooms.", "error");
+      }
+    });
 
     const srcSel = document.getElementById("mb-tpl-source");
     if (srcSel) srcSel.addEventListener("change", renderMbTemplateTargets);

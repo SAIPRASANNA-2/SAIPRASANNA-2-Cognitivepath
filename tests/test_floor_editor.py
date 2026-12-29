@@ -86,8 +86,8 @@ class FloorEditorTests(unittest.TestCase):
             "99": {"id": 99, "floor_id": 9, "label": "Stairs L2", "node_type": "stairs", "svg_x": 100, "svg_y": 300},
         }
         rooms = [
-            {"id": "1", "name": "Lab A", "room_type": "lab", "svg_x": 50, "svg_y": 50, "width": 120, "height": 90, "node_id": "1"},
-            {"id": "2", "name": "lab a", "room_type": "lab", "svg_x": 200, "svg_y": 50, "width": 120, "height": 90, "node_id": "1"},
+            {"id": "1", "name": "Lab A", "code": "8101", "room_type": "lab", "svg_x": 50, "svg_y": 50, "width": 120, "height": 90, "node_id": "1"},
+            {"id": "2", "name": "lab a", "code": "8101", "room_type": "lab", "svg_x": 200, "svg_y": 50, "width": 120, "height": 90, "node_id": "1"},
             {"id": "3", "name": "OutOfBounds", "room_type": "room", "svg_x": 950, "svg_y": 50, "width": 120, "height": 90, "node_id": "1"},
         ]
         edges = [
@@ -105,6 +105,7 @@ class FloorEditorTests(unittest.TestCase):
         self.assertFalse(res["valid"])
         joined = " | ".join(res["errors"])
         self.assertIn("Duplicate room name", joined)
+        self.assertIn("Duplicate room number", joined)
         self.assertIn("outside floor bounds", joined)
         self.assertIn("must use type 'stairs' or 'lift'", joined)
         self.assertIn("already used by landmark", joined)
