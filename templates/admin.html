@@ -145,29 +145,35 @@
 
       <div class="card">
         <h2 class="card-title mb-3">Internal Blocks / Wings &amp; Floors</h2>
-        <div class="mb-3" style="padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
+        <div class="mb-3" style="padding:14px;border-radius:12px;border:1px solid var(--border);background:var(--bg-surface);">
           <div class="flex items-center justify-between gap-2 mb-2">
-            <div class="text-xs" style="font-weight:700;">Internal Blocks / Wings inside Selected Building</div>
+            <div class="text-xs" style="font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);">Configured Blocks</div>
             <span id="adm-blocks-count" class="badge badge-grey">0 blocks</span>
           </div>
-          <div id="adm-blocks-list" class="text-xs text-muted mb-2">No internal blocks defined yet.</div>
-          <form id="form-block" class="flex flex-wrap gap-2 items-end">
-            <div class="form-group" style="margin:0;flex:1;min-width:140px;"><label class="form-label text-xs" for="blk-name">Block Name</label><input class="form-control" id="blk-name" name="name" required placeholder="e.g. CSE Block" /></div>
-            <div class="form-group" style="margin:0;width:100px;"><label class="form-label text-xs" for="blk-code">Code</label><input class="form-control" id="blk-code" name="code" required placeholder="e.g. CSE" /></div>
-            <button class="btn btn-outline btn-sm" type="submit">Add Block</button>
-          </form>
+          <div id="adm-blocks-list" class="flex flex-wrap gap-2 text-xs text-muted mb-2">No internal blocks defined yet.</div>
+          <details id="adm-add-block-details" class="mt-2" style="border-top:1px solid var(--border);padding-top:10px;">
+            <summary class="text-xs" style="cursor:pointer;font-weight:600;color:var(--pink-hover);">+ Add New Block</summary>
+            <form id="form-block" class="flex flex-wrap gap-2 items-end mt-2">
+              <div class="form-group" style="margin:0;flex:1;min-width:140px;"><label class="form-label text-xs" for="blk-name">Block Name</label><input class="form-control" id="blk-name" name="name" required placeholder="e.g. ECE Block" /></div>
+              <div class="form-group" style="margin:0;width:110px;"><label class="form-label text-xs" for="blk-code">Code</label><input class="form-control" id="blk-code" name="code" required placeholder="e.g. ECE" /></div>
+              <button class="btn btn-outline btn-sm" type="submit">Add Block</button>
+            </form>
+          </details>
         </div>
 
-        <form id="form-init-floors" class="mb-3" style="padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
-          <div class="text-xs" style="font-weight:700;margin-bottom:6px;">Set Exact Floor Count (Creates Empty Floor Levels)</div>
-          <div class="flex flex-wrap gap-2 items-end">
-            <div class="form-group" style="margin:0;min-width:130px;"><label class="form-label text-xs" for="init-block-select">Block / Wing</label><select class="form-control" id="init-block-select" name="block_id"><option value="">Whole Building</option></select></div>
-            <div class="form-group" style="margin:0;width:105px;"><label class="form-label text-xs" for="init-floor-count">Total Floors</label><input class="form-control" type="number" min="1" max="50" id="init-floor-count" name="floor_count" required placeholder="e.g. 4" /></div>
-            <div class="form-group" style="margin:0;width:100px;"><label class="form-label text-xs" for="init-start-level">Start Level</label><input class="form-control" type="number" id="init-start-level" name="start_level" value="0" /></div>
-            <button class="btn btn-primary btn-sm" type="submit">Create Floors</button>
+        <form id="form-init-floors" class="mb-3" style="padding:14px;border-radius:12px;border:1px solid var(--border);background:var(--bg-surface);">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+            <div class="text-xs" style="font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--text-muted);">Floor Configuration</div>
+            <span id="init-floors-status-badge" class="badge badge-grey" style="display:none;"></span>
           </div>
-          <div class="text-xs text-muted mt-1">Each block supports independent floor numbering (0 = Ground Floor). No fake rooms or plans are created.</div>
-          <div id="init-floors-preview" class="text-xs text-muted mt-2" style="display:none;line-height:1.6;"></div>
+          <div class="flex flex-wrap gap-2 items-end">
+            <div class="form-group" style="margin:0;flex:1;min-width:150px;"><label class="form-label text-xs" for="init-block-select">Block / Wing</label><select class="form-control" id="init-block-select" name="block_id"><option value="">Whole Building</option></select></div>
+            <div class="form-group" style="margin:0;width:105px;"><label class="form-label text-xs" for="init-floor-count">Total Floors</label><input class="form-control" type="number" min="1" max="50" id="init-floor-count" name="floor_count" required placeholder="e.g. 7" /></div>
+            <div class="form-group" style="margin:0;width:100px;"><label class="form-label text-xs" for="init-start-level">Start Level</label><input class="form-control" type="number" id="init-start-level" name="start_level" value="0" /></div>
+            <button id="btn-init-floors-submit" class="btn btn-primary btn-sm" type="submit">Create Floors</button>
+          </div>
+          <div class="text-xs text-muted mt-2">Each block supports independent floor numbering (0 = Ground Floor).</div>
+          <div id="init-floors-preview" class="text-xs text-muted mt-2" style="display:none;line-height:1.7;"></div>
         </form>
         <form id="form-floor" class="mb-4">
           <div class="form-group"><label class="form-label">Block / Wing (optional)</label><select class="form-control" name="block_id" id="floor-block-select"><option value="">Whole Building</option></select></div>
@@ -590,5 +596,5 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229h"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229i"></script>
 {% endblock %}

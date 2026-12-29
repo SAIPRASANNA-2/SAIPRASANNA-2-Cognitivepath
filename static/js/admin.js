@@ -103,8 +103,21 @@
     }
   }
 
+  function formatBlockLabel(bk) {
+    if (!bk) return "Whole Building";
+    const name = String(bk.name || "").trim();
+    const code = String(bk.code || "").trim();
+    if (!code) return name || "Block";
+    if (!name || code.toLowerCase().startsWith(name.toLowerCase()) || name.toLowerCase() === code.toLowerCase()) {
+      return code;
+    }
+    return `${name} (${code})`;
+  }
+
   function renderInitFloorsPreview() {
     const previewEl = document.getElementById("init-floors-preview");
+    const statusBadge = document.getElementById("init-floors-status-badge");
+    const submitBtn = document.getElementById("btn-init-floors-submit");
     const blkSel = document.getElementById("init-block-select");
     const cntEl = document.getElementById("init-floor-count");
     const startEl = document.getElementById("init-start-level");
@@ -115,6 +128,8 @@
     if (!Number.isFinite(count) || count < 1 || count > 50 || !Number.isFinite(start)) {
       previewEl.style.display = "none";
       previewEl.innerHTML = "";
+      if (statusBadge) statusBadge.style.display = "none";
+      if (submitBtn) { submitBtn.disabled = false; submitBtn.textContent = "Create Floors"; }
       return;
     }
     const selBlkId = blkSel && blkSel.value ? Number(blkSel.value) : null;
@@ -125,17 +140,30 @@
         .map((f) => Number(f.floor_number))
     );
     const items = [];
+    let configuredCount = 0;
     for (let lvl = start; lvl < start + count; lvl++) {
       const lbl = FLOOR_LABEL_WORDS[lvl] || (lvl > 0 ? `Floor ${lvl}` : `Basement ${Math.abs(lvl)}`);
       const exists = existingNums.has(lvl);
+      if (exists) configuredCount++;
       items.push(
-        `<span class="badge ${exists ? "badge-grey" : "badge-navy"}" style="margin:0 6px 4px 0;font-weight:500;">${lvl} – ${CP.escapeHtml(lbl)}${exists ? " (exists)" : ""}</span>`
+        `<span class="badge ${exists ? "badge-teal" : "badge-navy"}" style="margin:0 6px 6px 0;font-weight:500;">${lvl} ${CP.escapeHtml(lbl)}${exists ? " ✓" : ""}</span>`
       );
     }
-    const targetName = selBlk ? `${selBlk.name} (${selBlk.code})` : "Whole Building";
+    const allExist = configuredCount === count;
+    const targetName = selBlk ? formatBlockLabel(selBlk) : "Whole Building";
+    if (statusBadge) {
+      statusBadge.style.display = "inline-flex";
+      statusBadge.className = `badge ${allExist ? "badge-teal" : "badge-amber"}`;
+      statusBadge.textContent = `${configuredCount} of ${count} floors configured`;
+    }
+    if (submitBtn) {
+      submitBtn.disabled = allExist;
+      submitBtn.textContent = allExist ? "All Floors Configured" : "Create Floors";
+      submitBtn.title = allExist ? "All requested floor levels already exist for this block." : "Create missing floor levels";
+    }
     previewEl.style.display = "block";
     previewEl.innerHTML =
-      `<div style="margin-bottom:4px;font-weight:600;color:var(--text-primary);">Preview for ${CP.escapeHtml(targetName)} — click Create Floors to save:</div>` +
+      `<div style="margin-bottom:6px;font-weight:600;color:var(--text-primary);">${CP.escapeHtml(targetName)} — ${configuredCount} of ${count} floors configured${allExist ? "" : " (click Create Floors to add missing levels)"}:</div>` +
       `<div>${items.join("")}</div>`;
   }
 
@@ -210,11 +238,18 @@
     }
     if (blkListEl) {
       blkListEl.innerHTML = list.length
-        ? list.map((bk) => `<span class="badge badge-navy" style="margin:0 6px 4px 0;">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)}) · ${CP.escapeHtml(formatBlockStatus(bk.status))}</span>`).join("")
+        ? list.map((bk) => {
+            const label = formatBlockLabel(bk);
+            const rawStatus = String(bk.status || "draft").toLowerCase();
+            const statusTag = rawStatus === "active"
+              ? ` <span style="opacity:0.75;font-size:0.68rem;">· Published</span>`
+              : (rawStatus === "archived" ? ` <span style="opacity:0.7;font-size:0.68rem;">· Archived</span>` : "");
+            return `<span class="badge badge-navy" style="padding:5px 10px;">${CP.escapeHtml(label)}${statusTag}</span>`;
+          }).join("")
         : `No internal blocks defined yet.`;
     }
     const blkOpts = `<option value="">Whole Building</option>` + list.map(
-      (bk) => `<option value="${bk.id}">${CP.escapeHtml(bk.name)} (${CP.escapeHtml(bk.code)})</option>`
+      (bk) => `<option value="${bk.id}">${CP.escapeHtml(formatBlockLabel(bk))}</option>`
     ).join("");
     ["init-block-select", "floor-block-select"].forEach((id) => {
       const el = document.getElementById(id);
@@ -1109,6 +1144,11 @@
       initFloorsForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         if (!state.buildingId) { CP.toast("Select or import a building first.", "warn"); return; }
+        const submitBtn = document.getElementById("btn-init-floors-submit");
+        if (submitBtn && submitBtn.disabled) {
+          CP.toast("All requested floor levels already exist for this block.", "info");
+          return;
+        }
         const body = formToJson(e.target);
         if (body.block_id !== "" && body.block_id !== undefined && body.block_id !== null) {
           body.block_id = Number(body.block_id);
