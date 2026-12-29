@@ -299,6 +299,82 @@ def api_match_manual_text():
     return jsonify(match_manual_sign_text(sign_text, building_id))
 
 
+# ---------------- Universal AI Navigation Engine ----------------
+@locations_bp.route("/universal/parse-intent", methods=["POST"])
+def api_universal_parse_intent():
+    from services.universal_nav_service import parse_voice_intent
+
+    data = get_json_body()
+    q = (data.get("query") or "").strip()
+    if len(q) < 2:
+        return jsonify({"ok": False, "error": "Provide a destination query (at least 2 characters)."}), 400
+    return jsonify({"ok": True, "intent": parse_voice_intent(q, lang=str(data.get("lang") or "en"))})
+
+
+@locations_bp.route("/universal/resolve", methods=["POST"])
+def api_universal_resolve():
+    from routes.helpers import is_current_user_admin
+    from services.universal_nav_service import resolve_universal_destination
+
+    data = get_json_body()
+    q = (data.get("query") or "").strip()
+    if len(q) < 2:
+        return jsonify({"ok": False, "error": "Enter or speak at least 2 characters to search."}), 400
+    lat = data.get("lat")
+    lon = data.get("lon")
+    try:
+        lat = float(lat) if lat not in (None, "") else None
+        lon = float(lon) if lon not in (None, "") else None
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Invalid latitude or longitude."}), 400
+    limit = max(1, min(25, int(data.get("limit") or 12)))
+    return jsonify(
+        resolve_universal_destination(
+            query=q,
+            lat=lat,
+            lon=lon,
+            lang=str(data.get("lang") or "en"),
+            include_draft=is_current_user_admin(),
+            limit=limit,
+        )
+    )
+
+
+@locations_bp.route("/universal/plan-journey", methods=["POST"])
+def api_universal_plan_journey():
+    from routes.helpers import is_current_user_admin
+    from services.universal_nav_service import plan_combined_journey
+
+    data = get_json_body()
+
+    def _opt_float(key):
+        val = data.get(key)
+        if val in (None, ""):
+            return None
+        return float(val)
+
+    def _opt_int(key):
+        val = data.get(key)
+        if val in (None, ""):
+            return None
+        return int(val)
+
+    try:
+        res = plan_combined_journey(
+            building_id=_opt_int("building_id"),
+            target_node_id=_opt_int("target_node_id"),
+            dest_lat=_opt_float("dest_lat"),
+            dest_lon=_opt_float("dest_lon"),
+            user_lat=_opt_float("user_lat"),
+            user_lon=_opt_float("user_lon"),
+            accessible_only=bool(data.get("accessible_only", False)),
+            is_admin=is_current_user_admin(),
+        )
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Invalid coordinates or identifiers."}), 400
+    return jsonify(res)
+
+
 @locations_bp.route("/geo/search", methods=["GET"])
 def api_geo_search():
     """Global autocomplete for countries, states, UTs, districts, cities, towns, villages & settlements."""
