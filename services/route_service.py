@@ -553,11 +553,17 @@ def calculate_routes(
     }
 
 
-def validate_building_graph(building_id: int) -> dict:
+def validate_building_graph(
+    building_id: int,
+    nodes: list[dict] | None = None,
+    edges: list[dict] | None = None,
+    floor_bounds: dict[int, tuple[float, float]] | None = None,
+) -> dict:
     """Validate graph connectivity, floor reachability, and accessible lift paths for Admin."""
     from collections import deque
 
-    nodes, edges = get_building_graph(building_id)
+    if nodes is None or edges is None:
+        nodes, edges = get_building_graph(building_id)
     node_map = {n["id"]: n for n in nodes}
     degree = defaultdict(int)
     warnings = []
@@ -647,11 +653,12 @@ def validate_building_graph(building_id: int) -> dict:
     # Verify navigation node coordinates sit inside each floor's registered map bounds
     out_of_bounds_nodes = []
     try:
-        from models.building import list_floors
-        floor_bounds = {
-            f["id"]: (float(f.get("map_width") or 1000.0), float(f.get("map_height") or 620.0))
-            for f in list_floors(building_id)
-        }
+        if floor_bounds is None:
+            from models.building import list_floors
+            floor_bounds = {
+                f["id"]: (float(f.get("map_width") or 1000.0), float(f.get("map_height") or 620.0))
+                for f in list_floors(building_id)
+            }
         for n in nodes:
             w, h = floor_bounds.get(n["floor_id"], (1000.0, 620.0))
             x = float(n.get("svg_x") or 0.0)

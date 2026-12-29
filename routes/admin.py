@@ -51,30 +51,205 @@ def _count_rows(sb, table: str, filters: dict | None = None) -> int:
 @admin_bp.route("/overview", methods=["GET"])
 @admin_required
 def api_overview():
+    """Fast single-wave parallel Supabase fetch so Vercel serverless never times out."""
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+
+    import cv2 as _cv2
+
+    from services.landmark_service import PYTESSERACT_IMPORTED, _find_tesseract_binary
+
     sb = get_supabase_admin()
-    counts = {
-        "buildings": _count_rows(sb, "buildings"),
-        "floors": _count_rows(sb, "floors"),
-        "rooms": _count_rows(sb, "rooms"),
-        "landmarks": _count_rows(sb, "landmarks"),
-        "nodes": _count_rows(sb, "navigation_nodes"),
-        "edges": _count_rows(sb, "navigation_edges"),
-        "blocked_edges": _count_rows(sb, "navigation_edges", {"is_blocked": 1}),
-        "users": _count_rows(sb, "profiles"),
-        "sessions": _count_rows(sb, "navigation_sessions"),
+
+    def _safe_blocks():
+        try:
+            return sb.table("building_blocks").select("*").execute().data or []
+        except Exception:
+            return []
+
+    def _fetch_analytics():
+        try:
+            return get_analytics_summary(user_id=None)
+        except Exception:
+            return {}
+
+    # Execute all independent Supabase reads concurrently in 1 network wave
+    tasks = {
+        "buildings": lambda: sb.table("buildings").select("*").execute().data or [],
+        "blocks": _safe_blocks,
+        "floors": lambda: sb.table("floors").select("*").execute().data or [],
+        "rooms": lambda: sb.table("rooms").select("id, building_id, floor_id").execute().data or [],
+        "landmarks": lambda: sb.table("landmarks").select("id, building_id, qr_code_value, reference_image_path").execute().data or [],
+        "nodes": lambda: sb.table("navigation_nodes").select("*").execute().data or [],
+        "edges": lambda: sb.table("navigation_edges").select("*").execute().data or [],
+        "settings": lambda: sb.table("admin_settings").select("*").order("key").execute().data or [],
+        "users_count": lambda: _count_rows(sb, "profiles"),
+        "sessions_count": lambda: _count_rows(sb, "navigation_sessions"),
+        "analytics": _fetch_analytics,
     }
-    buildings = list_buildings(include_archived=True)
-    validations = {b["id"]: validate_building_graph(b["id"]) for b in buildings}
-    settings_rows = sb.table("admin_settings").select("*").order("key").execute().data or []
+    raw: dict = {}
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        futs = {k: pool.submit(fn) for k, fn in tasks.items()}
+        for k, fut in futs.items():
+            raw[k] = fut.result()
+
+    all_buildings = [dict(r) for r in raw["buildings"]]
+    all_blocks = [dict(r) for r in raw["blocks"]]
+    all_floors = [dict(r) for r in raw["floors"]]
+    all_rooms = raw["rooms"]
+    all_landmarks = raw["landmarks"]
+    all_nodes = [dict(r) for r in raw["nodes"]]
+    all_edges = [dict(r) for r in raw["edges"]]
+    settings_rows = [dict(r) for r in raw["settings"]]
+
+    counts = {
+        "buildings": len(all_buildings),
+        "floors": len(all_floors),
+        "rooms": len(all_rooms),
+        "landmarks": len(all_landmarks),
+        "nodes": len(all_nodes),
+        "edges": len(all_edges),
+        "blocked_edges": sum(1 for e in all_edges if e.get("is_blocked")),
+        "users": int(raw["users_count"] or 0),
+        "sessions": int(raw["sessions_count"] or 0),
+    }
+
+    # Index blocks, floors, rooms, landmarks, nodes, and edges in memory
+    blocks_by_id = {bk["id"]: bk for bk in all_blocks}
+    blocks_by_bldg: dict[int, list[dict]] = {}
+    for bk in all_blocks:
+        if (bk.get("status") or "").lower() != "archived":
+            blocks_by_bldg.setdefault(bk["building_id"], []).append(
+                {
+                    "id": bk["id"],
+                    "name": bk["name"],
+                    "code": bk["code"],
+                    "status": bk.get("status") or "draft",
+                }
+            )
+    for blist in blocks_by_bldg.values():
+        blist.sort(key=lambda x: (x.get("name") or "").lower())
+
+    floor_by_id = {f["id"]: f for f in all_floors}
+    floor_counts = Counter(f.get("building_id") for f in all_floors if f.get("building_id") is not None)
+    room_counts = Counter(r.get("building_id") for r in all_rooms if r.get("building_id") is not None)
+    lm_counts = Counter(l.get("building_id") for l in all_landmarks if l.get("building_id") is not None)
+
+    floors_by_bldg: dict[int, list[dict]] = {}
+    bounds_by_bldg: dict[int, dict[int, tuple[float, float]]] = {}
+    for f in all_floors:
+        bid = f["building_id"]
+        blk = blocks_by_id.get(f.get("block_id")) if f.get("block_id") else None
+        floors_by_bldg.setdefault(bid, []).append(
+            {
+                "id": f["id"],
+                "floor_number": f.get("floor_number"),
+                "label": f.get("label") or f"Floor {f.get('floor_number')}",
+                "block_id": f.get("block_id"),
+                "block_name": blk["name"] if blk else "",
+                "block_code": blk["code"] if blk else "",
+            }
+        )
+        bounds_by_bldg.setdefault(bid, {})[f["id"]] = (
+            float(f.get("map_width") or 1000.0),
+            float(f.get("map_height") or 620.0),
+        )
+    for flist in floors_by_bldg.values():
+        flist.sort(key=lambda x: ((x.get("block_name") or "").lower(), x.get("floor_number") or 0))
+
+    nodes_by_bldg: dict[int, list[dict]] = {}
+    node_bldg: dict[int, int] = {}
+    for n in all_nodes:
+        f = floor_by_id.get(n.get("floor_id"))
+        if not f:
+            continue
+        bid = f["building_id"]
+        node_bldg[n["id"]] = bid
+        nn = dict(n)
+        nn["floor_number"] = f.get("floor_number")
+        nn["floor_label"] = f.get("label") or f"Floor {f.get('floor_number')}"
+        nn["building_id"] = bid
+        nodes_by_bldg.setdefault(bid, []).append(nn)
+
+    edges_by_bldg: dict[int, list[dict]] = {}
+    for e in all_edges:
+        fb = node_bldg.get(e.get("from_node_id"))
+        tb = node_bldg.get(e.get("to_node_id"))
+        if fb is not None and fb == tb:
+            edges_by_bldg.setdefault(fb, []).append(e)
+
+    buildings_out = []
+    validations = {}
+    for b in all_buildings:
+        bid = b["id"]
+        b_floors = floors_by_bldg.get(bid, [])
+        b_blocks = blocks_by_bldg.get(bid, [])
+        b_nodes = nodes_by_bldg.get(bid, [])
+        b_edges = edges_by_bldg.get(bid, [])
+        b["floor_count"] = floor_counts.get(bid, 0)
+        b["block_count"] = len(b_blocks)
+        b["blocks"] = b_blocks
+        b["floors"] = b_floors
+        b["floor_labels"] = [
+            f"{f['block_name']} · {f['label']}" if f.get("block_name") else f["label"]
+            for f in b_floors
+        ]
+        b["room_count"] = room_counts.get(bid, 0)
+        b["landmark_count"] = lm_counts.get(bid, 0)
+        b["node_count"] = len(b_nodes)
+        b["has_indoor_map"] = bool(b["floor_count"] > 0 and (b["room_count"] > 0 or len(b_nodes) > 0))
+        b["is_ready_for_navigation"] = bool(
+            (b.get("status") or "").lower() == "active" and b["floor_count"] > 0 and len(b_nodes) > 0
+        )
+        buildings_out.append(b)
+        validations[bid] = validate_building_graph(
+            bid,
+            nodes=b_nodes,
+            edges=b_edges,
+            floor_bounds=bounds_by_bldg.get(bid, {}),
+        )
+
+    buildings_out.sort(key=lambda r: (int(bool(r.get("is_demo"))), (r.get("name") or "").lower()))
+
+    # Compute CV capabilities from already-fetched landmarks & settings (zero extra DB calls)
+    import os as _os
+    settings_map = {s.get("key"): str(s.get("value") or "") for s in settings_rows}
+    tesseract_bin = _find_tesseract_binary() if PYTESSERACT_IMPORTED else None
+    ocr_available = bool(PYTESSERACT_IMPORTED and tesseract_bin)
+    model_path = settings_map.get("cv_model_path", "").strip()
+    model_configured = bool(model_path and _os.path.isfile(model_path))
+    qr_count = sum(1 for lm in all_landmarks if lm.get("qr_code_value"))
+    ref_img_count = sum(1 for lm in all_landmarks if lm.get("reference_image_path"))
+    mode = (
+        "QR + ORB Reference Matching Active (OCR & Trained Model Optional)"
+        if not ocr_available and not model_configured
+        else ("OCR + QR + ORB Active" if ocr_available and not model_configured else "Full Recognition Pipeline Configured")
+    )
+    capabilities = {
+        "opencv_available": True,
+        "opencv_version": getattr(_cv2, "__version__", "unknown"),
+        "qr_detector_available": hasattr(_cv2, "QRCodeDetector"),
+        "pytesseract_installed": PYTESSERACT_IMPORTED,
+        "tesseract_binary_found": bool(tesseract_bin),
+        "ocr_available": ocr_available,
+        "orb_feature_matching_available": True,
+        "trained_model_path": model_path if model_configured else "",
+        "trained_model_configured": model_configured,
+        "registered_landmarks": len(all_landmarks),
+        "qr_registered_landmarks": qr_count,
+        "reference_image_landmarks": ref_img_count,
+        "mode_label": mode,
+    }
+
     return jsonify(
         {
             "ok": True,
             "counts": counts,
-            "buildings": buildings,
+            "buildings": buildings_out,
             "graph_validations": validations,
-            "analytics": get_analytics_summary(user_id=None),
-            "settings": [dict(r) for r in settings_rows],
-            "capabilities": get_cv_capabilities(),
+            "analytics": raw["analytics"],
+            "settings": settings_rows,
+            "capabilities": capabilities,
         }
     )
 

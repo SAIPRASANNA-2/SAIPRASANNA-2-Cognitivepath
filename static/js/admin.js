@@ -132,8 +132,37 @@
   }
 
   async function loadOverview() {
-    const res = await CP.apiFetch("/api/admin/overview");
-    if (!res.ok) return;
+    const sel = document.getElementById("admin-building-filter");
+    const banner = document.getElementById("graph-health-banner");
+    if (sel && !sel.options.length) {
+      sel.innerHTML = `<option value="">Loading buildings…</option>`;
+    }
+    let res;
+    try {
+      res = await CP.apiFetch("/api/admin/overview");
+    } catch (err) {
+      res = { ok: false, status: 0, data: { error: err && err.message ? err.message : "Unexpected error loading overview." } };
+    }
+    if (!res.ok) {
+      const errMsg = (res.data && res.data.error) || `Unable to load Admin Studio data (HTTP ${res.status || "error"}).`;
+      if (sel) sel.innerHTML = `<option value="">Failed to load buildings</option>`;
+      ["adm-buildings", "adm-rooms", "adm-graph", "adm-sessions"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = "Error";
+      });
+      if (banner) {
+        banner.className = "alert alert-danger mb-3";
+        banner.style.display = "flex";
+        banner.innerHTML =
+          `<div><strong>Could not load Admin Studio data:</strong> ${CP.escapeHtml(errMsg)}</div>` +
+          `<button type="button" class="btn btn-outline btn-sm" id="btn-retry-overview">Retry</button>`;
+        const retryBtn = document.getElementById("btn-retry-overview");
+        if (retryBtn) retryBtn.addEventListener("click", () => loadOverview());
+      }
+      renderBlocksUI([], errMsg);
+      CP.toast(errMsg, "error");
+      return;
+    }
     const { counts, buildings, graph_validations, settings } = res.data;
     state.buildings = buildings || [];
 
@@ -145,7 +174,6 @@
     document.getElementById("adm-sessions").textContent = counts.sessions;
     document.getElementById("adm-users").textContent = `${counts.users} registered user(s)`;
 
-    const sel = document.getElementById("admin-building-filter");
     const preferred = state.buildingId ? String(state.buildingId) : sel.value;
     sel.innerHTML = state.buildings.map((b) => `<option value="${b.id}">${CP.escapeHtml(b.name)}</option>`).join("");
     if (preferred && state.buildings.some((b) => String(b.id) === preferred)) sel.value = preferred;
@@ -196,7 +224,6 @@
     });
 
     // Graph validation warnings banner
-    const banner = document.getElementById("graph-health-banner");
     const val = state.buildingId ? graph_validations[state.buildingId] : null;
     if (val && val.warnings && val.warnings.length) {
       banner.className = "alert alert-warn mb-3";
