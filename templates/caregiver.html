@@ -108,9 +108,15 @@
           <button id="cg-voice-stop" class="btn btn-outline btn-sm" type="button">Stop Speaking</button>
           <button id="cg-voice-repeat" class="btn btn-outline btn-sm" type="button">Repeat Last</button>
         </div>
-        <div class="flex flex-wrap gap-2 items-center">
+        <div class="flex flex-wrap gap-2 items-center mb-2">
           <span id="cg-voice-active" class="text-xs text-muted">Checking available voices…</span>
         </div>
+
+        <details id="cg-voice-diag-details" class="text-xs" style="border-top:1px solid var(--border);padding-top:8px;">
+          <summary style="cursor:pointer;font-weight:600;color:var(--text-secondary);">Browser Voice Diagnostics &amp; Telugu Setup Help</summary>
+          <div id="cg-voice-diag" class="text-muted mt-2" style="line-height:1.55;">Loading browser voice list…</div>
+          <button id="cg-refresh-voices" class="btn btn-outline btn-sm mt-2" type="button">Refresh Voices</button>
+        </details>
       </section>
 
       <!-- Emergency Contact -->
@@ -224,5 +230,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/caregiver.js') }}?v=20261229a"></script>
+<script src="{{ url_for('static', filename='js/caregiver.js') }}?v=20261229b"></script>
 {% endblock %}

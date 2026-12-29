@@ -46,6 +46,25 @@
     btn.setAttribute("aria-pressed", String(muted));
   }
 
+  function renderVoiceDiagnostics(selectedLang) {
+    const box = el("cg-voice-diag");
+    if (!box || !window.CPVoice) return;
+    const diag = window.CPVoice.getDiagnostics(selectedLang);
+    if (!diag.supported) {
+      box.innerHTML = `<div style="color:var(--danger);">${CP.escapeHtml(diag.guidance)}</div>`;
+      return;
+    }
+    const teList = diag.teluguVoices.length
+      ? diag.teluguVoices.map((v) => `${CP.escapeHtml(v.name)} (<code>${CP.escapeHtml(v.lang)}</code> · ${v.localService ? "Local" : "Online"}${v.isDefault ? " · default" : ""})`).join("<br/>")
+      : `<span style="color:#FCD34D;">None detected (0 Telugu voices)</span>`;
+    const sampleLangs = diag.languages.slice(0, 14).join(", ") + (diag.languages.length > 14 ? ` … (+${diag.languages.length - 14} more)` : "");
+    box.innerHTML =
+      `<div><strong>Total browser voices:</strong> ${diag.totalVoices}</div>` +
+      `<div style="margin-top:4px;"><strong>Telugu (te / te-IN) voices:</strong><br/>${teList}</div>` +
+      `<div style="margin-top:4px;"><strong>Detected language tags:</strong> ${CP.escapeHtml(sampleLangs || "None yet")}</div>` +
+      `<div style="margin-top:6px;">${CP.escapeHtml(diag.guidance)}</div>`;
+  }
+
   function populateVoices(selectedLang, selectedVoiceKey = "") {
     const st = window.CPVoice
       ? window.CPVoice.resolveVoice(selectedLang, selectedVoiceKey)
@@ -54,6 +73,8 @@
     const active = el("cg-voice-active");
     const sel = el("cg-voice");
     const testBtn = el("cg-test-voice");
+
+    renderVoiceDiagnostics(selectedLang);
 
     if (!st.supported) {
       sel.innerHTML = `<option value="">Browser speech unsupported</option>`;
@@ -71,13 +92,19 @@
       testBtn.disabled = false; // Allow Test Voice to wait for async voices & report honestly
       warn.style.display = "flex";
       warn.textContent = st.message;
-      active.textContent = "Unavailable — will NOT silently switch languages.";
+      active.textContent = "Unavailable — will NOT silently switch to English.";
+      // Clear stale saved voiceKey when no matching voice exists
+      if (st.staleKey && window.CPVoice) window.CPVoice.savePrefs({ voiceKey: "" });
       return;
     }
 
     sel.disabled = false;
     testBtn.disabled = false;
     const chosenKey = window.CP_ALERTS.makeVoiceKey(st.voice);
+    // Cleanly replace stale/unavailable voice selection with actual live match
+    if (selectedVoiceKey && st.usedFallback && window.CPVoice) {
+      window.CPVoice.savePrefs({ language: selectedLang, voiceKey: chosenKey });
+    }
     sel.innerHTML = st.matches.map((v) => {
       const k = window.CP_ALERTS.makeVoiceKey(v);
       const tag = v.localService ? "Local" : "Online";
@@ -409,6 +436,26 @@
       const r = await window.CPVoice.repeatLast();
       if (!r.started) CP.toast(r.reason || "No previous instruction to repeat.", "warn");
     });
+    el("cg-refresh-voices")?.addEventListener("click", async () => {
+      const btn = el("cg-refresh-voices");
+      const curLang = el("cg-lang").value || "te";
+      if (btn) { btn.disabled = true; btn.textContent = "Checking…"; }
+      if (window.CPVoice) await window.CPVoice.waitForVoices(3500, curLang);
+      populateLanguages(curLang);
+      populateVoices(curLang, el("cg-voice").value || "");
+      if (btn) { btn.disabled = false; btn.textContent = "Refresh Voices"; }
+      const d = window.CPVoice ? window.CPVoice.getDiagnostics(curLang) : null;
+      CP.toast(d ? `Found ${d.totalVoices} browser voice(s), ${d.teluguVoices.length} Telugu.` : "Voices refreshed.");
+    });
+    // Retry discovery after page load for browsers that emit online Natural voices on a second wave
+    if (window.CPVoice) {
+      const initLang = el("cg-lang").value || (state.settings && state.settings.preferred_language) || "en";
+      window.CPVoice.waitForVoices(4500, initLang).then(() => {
+        const curLang = el("cg-lang").value || initLang;
+        populateLanguages(curLang);
+        populateVoices(curLang, el("cg-voice").value || "");
+      });
+    }
     el("cg-test-buzzer").addEventListener("click", () => {
       const vol = el("cg-buzzer-vol").value === "" ? 0.85 : Number(el("cg-buzzer-vol").value);
       const res = window.CP_ALERTS.playBuzzer({ force: true, volume: vol, source: "test" });

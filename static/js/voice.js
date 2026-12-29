@@ -139,11 +139,32 @@ window.CPVoice = (function () {
     return () => readyCallbacks.delete(cb);
   }
 
-  function waitForVoices(timeoutMs = 2500) {
+  function matchesLanguage(v, targetLang) {
+    if (!v) return false;
+    const t = baseLang(targetLang);
+    const vLang = String(v.lang || "").toLowerCase().replace(/_/g, "-");
+    const vName = String(v.name || "").toLowerCase();
+    if (vLang && baseLang(vLang) === t) return true;
+    // Handle browsers where lang tag is blank/und or regional while name identifies language
+    if (t === "te") return /telugu|తెలుగు|\bshruti\b|\bmohan\b/.test(vName);
+    if (t === "ta") return /tamil|தமிழ்|\bpallavi\b|\bvalluvar\b/.test(vName);
+    if (t === "hi") return /hindi|हिन्दी|\bswara\b|\bmadhur\b/.test(vName);
+    return false;
+  }
+
+  function waitForVoices(timeoutMs = 4500, desiredLang = null) {
     if (!isSupported()) return Promise.resolve([]);
     attachVoicesListener();
+    const target = desiredLang ? baseLang(desiredLang) : null;
+    const hasMatch = (list) => {
+      if (!list || !list.length) return false;
+      if (!target) return true;
+      return list.some((v) => matchesLanguage(v, target));
+    };
+
     const current = getVoices();
-    if (current.length) return Promise.resolve(current);
+    if (hasMatch(current)) return Promise.resolve(current);
+
     return new Promise((resolve) => {
       let done = false;
       const finish = (list) => {
@@ -155,14 +176,58 @@ window.CPVoice = (function () {
         resolve(list || getVoices());
       };
       const unsub = onVoicesReady((list) => {
-        if (list && list.length) finish(list);
+        // Keep waiting if only local English voices loaded and desired Telugu voice hasn't arrived yet!
+        if (hasMatch(list)) finish(list);
       });
       const pTimer = setInterval(() => {
         const list = getVoices();
-        if (list.length) finish(list);
-      }, 150);
+        if (hasMatch(list)) finish(list);
+      }, 200);
       const tTimer = setTimeout(() => finish(getVoices()), timeoutMs);
     });
+  }
+
+  function getDiagnostics(selectedLang = null) {
+    const supported = isSupported();
+    if (!supported) {
+      return {
+        supported: false,
+        totalVoices: 0,
+        languages: [],
+        matchingVoices: [],
+        teluguVoices: [],
+        hasTelugu: false,
+        guidance: "Your browser does not support window.speechSynthesis. Use Microsoft Edge, Google Chrome, or Firefox on desktop/Android.",
+      };
+    }
+    const prefs = getPrefs();
+    const target = baseLang(selectedLang || prefs.language || "en");
+    const all = getVoices();
+    const langSet = new Set();
+    all.forEach((v) => { if (v.lang) langSet.add(v.lang); });
+    const teluguVoices = all.filter((v) => matchesLanguage(v, "te")).map((v) => ({
+      name: v.name, lang: v.lang, localService: Boolean(v.localService), isDefault: Boolean(v.default),
+    }));
+    const matchingVoices = all.filter((v) => matchesLanguage(v, target)).map((v) => ({
+      name: v.name, lang: v.lang, localService: Boolean(v.localService), isDefault: Boolean(v.default),
+    }));
+    const guidance = teluguVoices.length
+      ? `${teluguVoices.length} Telugu voice(s) detected by this browser.`
+      : (
+          "No Telugu (te / te-IN) voice is exposed by this browser. " +
+          "On Windows: open Settings → Time & language → Speech (or Language & region) → add Telugu with Text-to-Speech, OR open CognitivePath in Microsoft Edge (which includes built-in online Natural Telugu voices when online). " +
+          "Chrome on desktop does not always expose Windows online Telugu voices."
+        );
+    return {
+      supported: true,
+      totalVoices: all.length,
+      languages: Array.from(langSet).sort(),
+      targetLang: target,
+      matchingVoices,
+      teluguVoices,
+      hasTelugu: teluguVoices.length > 0,
+      guidance,
+    };
   }
 
   function rankVoice(v, preferredLangFull = "") {
@@ -194,18 +259,22 @@ window.CPVoice = (function () {
     const excluded = excludeKeys instanceof Set ? excludeKeys : new Set();
 
     const all = getVoices();
-    const matches = all.filter((v) => baseLang(v.lang) === lang);
+    const matches = all.filter((v) => matchesLanguage(v, lang));
     if (!matches.length) {
+      const teHint = lang === "te"
+        ? " On Windows, install the Telugu Text-to-Speech pack in Settings → Time & language → Language & region, or use Microsoft Edge (online Natural te-IN voices). Chrome desktop often does not expose Telugu voices."
+        : "";
       return {
         supported: true,
         available: false,
         voice: null,
         matches: [],
         usedFallback: false,
+        staleKey: Boolean(desiredKey),
         fallbackReason: "",
         message: all.length
-          ? `No voice installed for ${getLanguageLabel(lang)} in this browser.`
-          : `No browser voices returned yet for ${getLanguageLabel(lang)}. Wait a moment or check browser speech settings.`,
+          ? `No voice installed for ${getLanguageLabel(lang)} (${all.length} other browser voice(s) detected).${teHint}`
+          : `Browser returned 0 voices so far. Click Refresh Voices and wait a moment.${teHint}`,
       };
     }
 
@@ -427,10 +496,12 @@ window.CPVoice = (function () {
         resolve({ started: false, ok: false, error: "unsupported", reason: msg });
         return;
       }
-      if (getVoices().length) {
+      const targetLang = opts.language || getPrefs().language || "en";
+      const hasTargetNow = getVoices().some((v) => matchesLanguage(v, targetLang));
+      if (hasTargetNow) {
         speakInternal(text, opts, new Set(), resolve);
       } else {
-        waitForVoices(2500).then(() => {
+        waitForVoices(opts.waitMs || 4500, targetLang).then(() => {
           speakInternal(text, opts, new Set(), resolve);
         });
       }
@@ -438,14 +509,15 @@ window.CPVoice = (function () {
   }
 
   async function testVoice(opts = {}) {
-    await waitForVoices(2500);
     const prefs = getPrefs();
     const lang = baseLang(opts.language || prefs.language || "en");
+    await waitForVoices(4500, lang);
     const sample = SAMPLE_TEXT[lang] || `CognitivePath voice test in ${getLanguageLabel(lang)}.`;
     return speak(sample, {
       ...opts,
       language: opts.language || prefs.language,
       ignoreMute: true,
+      waitMs: 1000,
     });
   }
 
@@ -486,6 +558,8 @@ window.CPVoice = (function () {
     savePrefs,
     getVoices,
     waitForVoices,
+    matchesLanguage,
+    getDiagnostics,
     onVoicesReady,
     resolveVoice,
     speak,
