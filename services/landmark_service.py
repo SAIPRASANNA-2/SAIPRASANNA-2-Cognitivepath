@@ -230,7 +230,7 @@ def identify_landmark_from_image(
     default_thresh = float(get_setting("landmark_confidence_threshold", "0.65") or 0.65)
     caps = get_cv_capabilities()
 
-    # 1. QR Code detection (real OpenCV decoding)
+    # 1. QR Code detection (real OpenCV decoding with low-light CLAHE retry)
     qr_text = ""
     if hasattr(cv2, "QRCodeDetector"):
         detector = cv2.QRCodeDetector()
@@ -240,17 +240,26 @@ def identify_landmark_from_image(
                 qr_text = decoded.strip()
         except cv2.error:
             qr_text = ""
+        if not qr_text:
+            try:
+                gray_qr = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+                enhanced_qr = cv2.createCLAHE(clipLimit=2.5, tileGridSize=(8, 8)).apply(gray_qr)
+                decoded_enh, _pts, _ = detector.detectAndDecode(enhanced_qr)
+                if decoded_enh:
+                    qr_text = decoded_enh.strip()
+            except cv2.error:
+                qr_text = ""
 
     if qr_text:
         matched_lm = None
-        # Check exact payload match against SQLite landmarks in the selected building first
+        # Check exact payload match against Supabase landmarks in the selected building first
         for lm in landmarks:
             stored = (lm.get("qr_code_value") or "").strip()
             if stored and stored == qr_text:
                 matched_lm = lm
                 break
 
-        # If not found in the selected building, search across all buildings in SQLite
+        # If not found in the selected building, search across all buildings in Supabase
         if matched_lm is None and building_id is not None:
             for lm in list_landmarks(building_id=None):
                 stored = (lm.get("qr_code_value") or "").strip()
@@ -261,13 +270,25 @@ def identify_landmark_from_image(
         if matched_lm is not None:
             confidence = 0.98
             threshold = float(matched_lm.get("confidence_threshold") or default_thresh)
-            confirmed = confidence >= threshold
+            has_node = matched_lm.get("node_id") is not None
+            confirmed = confidence >= threshold and has_node
             level_num = matched_lm.get("floor_number")
             floor_desc = (
                 f"{matched_lm['floor_label']} (Level {level_num})"
                 if level_num is not None
                 else matched_lm["floor_label"]
             )
+            block_desc = f", {matched_lm['block_name']}" if matched_lm.get("block_name") else ""
+            if not has_node:
+                msg = (
+                    f"QR landmark '{matched_lm['name']}' matched ({matched_lm['building_name']}{block_desc}, {floor_desc}), "
+                    "but it is not linked to a navigation node yet. Please select your starting point manually."
+                )
+            else:
+                msg = (
+                    f"QR landmark identified: {matched_lm['name']} — "
+                    f"{matched_lm['building_name']}{block_desc}, {floor_desc}."
+                )
             return {
                 "ok": True,
                 "matched": True,
@@ -280,10 +301,7 @@ def identify_landmark_from_image(
                 "landmark": matched_lm,
                 "quality": quality,
                 "capabilities": caps,
-                "message": (
-                    f"QR landmark identified: {matched_lm['name']} — "
-                    f"{matched_lm['building_name']}, {floor_desc}."
-                ),
+                "message": msg,
             }
         return {
             "ok": True,
@@ -317,7 +335,8 @@ def identify_landmark_from_image(
             lm, score = _match_text_against_landmarks(ocr_text, landmarks)
             if lm:
                 threshold = float(lm.get("confidence_threshold") or default_thresh)
-                confirmed = score >= threshold
+                has_node = lm.get("node_id") is not None
+                confirmed = score >= threshold and has_node
                 return {
                     "ok": True,
                     "matched": confirmed,
@@ -334,7 +353,11 @@ def identify_landmark_from_image(
                     "message": (
                         f"Sign recognized: {lm['name']} ({round(score * 100)}% match)."
                         if confirmed
-                        else f"Text detected ('{ocr_text[:60]}'), but best match ({lm['name']} at {round(score * 100)}%) is below the {round(threshold * 100)}% confidence threshold."
+                        else (
+                            f"Sign '{lm['name']}' matched, but it is not linked to a navigation node yet."
+                            if score >= threshold and not has_node
+                            else f"Text detected ('{ocr_text[:60]}'), but best match ({lm['name']} at {round(score * 100)}%) is below the {round(threshold * 100)}% confidence threshold."
+                        )
                     ),
                 }
 
@@ -343,7 +366,8 @@ def identify_landmark_from_image(
         lm, score, good_matches = _match_orb_reference(img, landmarks, static_root)
         if lm and good_matches >= 14:
             threshold = float(lm.get("confidence_threshold") or default_thresh)
-            confirmed = score >= threshold and good_matches >= 20
+            has_node = lm.get("node_id") is not None
+            confirmed = score >= threshold and good_matches >= 20 and has_node
             return {
                 "ok": True,
                 "matched": confirmed,
@@ -360,7 +384,11 @@ def identify_landmark_from_image(
                 "message": (
                     f"Visual reference matched: {lm['name']} ({good_matches} ORB keypoints, {round(score * 100)}% confidence)."
                     if confirmed
-                    else f"Weak visual similarity to {lm['name']} ({good_matches} keypoints). Position not updated to avoid false localization."
+                    else (
+                        f"Visual match for {lm['name']}, but it is not linked to a navigation node yet."
+                        if score >= threshold and good_matches >= 20 and not has_node
+                        else f"Weak visual similarity to {lm['name']} ({good_matches} keypoints). Position not updated to avoid false localization."
+                    )
                 ),
             }
 

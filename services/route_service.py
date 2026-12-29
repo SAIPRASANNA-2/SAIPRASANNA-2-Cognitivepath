@@ -592,6 +592,8 @@ def validate_building_graph(building_id: int) -> dict:
         for n in nodes
         if degree[n["id"]] == 0
     ]
+    if not nodes:
+        warnings.append("No navigation nodes have been added yet.")
     if isolated_nodes:
         warnings.append(f"{len(isolated_nodes)} disconnected node(s) have no connecting edges.")
 
@@ -678,7 +680,8 @@ def validate_building_graph(building_id: int) -> dict:
         "disconnected_groups": disconnected_floor_groups,
         "warnings": warnings,
         "healthy": (
-            len(isolated_nodes) == 0
+            len(nodes) > 0
+            and len(isolated_nodes) == 0
             and len(out_of_bounds_nodes) == 0
             and len(components) <= 1
             and (len(floors) <= 1 or cross_floor_edges > 0)

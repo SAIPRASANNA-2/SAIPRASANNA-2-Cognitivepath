@@ -128,24 +128,30 @@ def api_discover_buildings():
     })
 
 
+def _can_view_building(b: dict | None) -> bool:
+    if not b:
+        return False
+    return (b.get("status") or "").lower() == "active" or is_current_user_admin()
+
+
 @buildings_bp.route("/buildings/<int:building_id>", methods=["GET"])
 def api_building_detail(building_id: int):
     b = get_building(building_id)
-    if not b:
+    if not _can_view_building(b):
         return jsonify({"ok": False, "error": "Building not found."}), 404
     return jsonify({"ok": True, "building": b, "blocks": list_blocks(building_id), "floors": list_floors(building_id)})
 
 
 @buildings_bp.route("/buildings/<int:building_id>/blocks", methods=["GET"])
 def api_building_blocks(building_id: int):
-    if not get_building(building_id):
+    if not _can_view_building(get_building(building_id)):
         return jsonify({"ok": False, "error": "Building not found."}), 404
     return jsonify({"ok": True, "blocks": list_blocks(building_id)})
 
 
 @buildings_bp.route("/buildings/<int:building_id>/floors", methods=["GET"])
 def api_building_floors(building_id: int):
-    if not get_building(building_id):
+    if not _can_view_building(get_building(building_id)):
         return jsonify({"ok": False, "error": "Building not found."}), 404
     block_id = request.args.get("block_id", type=int)
     return jsonify({"ok": True, "floors": list_floors(building_id, block_id=block_id)})
@@ -156,12 +162,17 @@ def api_floor_map(floor_id: int):
     payload = get_floor_map_payload(floor_id)
     if not payload:
         return jsonify({"ok": False, "error": "Floor not found."}), 404
+    bid = (payload.get("floor") or {}).get("building_id")
+    if bid and not _can_view_building(get_building(int(bid))):
+        return jsonify({"ok": False, "error": "Floor not found."}), 404
     return jsonify({"ok": True, **payload})
 
 
 @buildings_bp.route("/rooms", methods=["GET"])
 def api_rooms():
     building_id = request.args.get("building_id", type=int)
+    if building_id is not None and not _can_view_building(get_building(building_id)):
+        return jsonify({"ok": False, "error": "Building not found."}), 404
     floor_id = request.args.get("floor_id", type=int)
     block_id = request.args.get("block_id", type=int)
     q = request.args.get("q", "", type=str)

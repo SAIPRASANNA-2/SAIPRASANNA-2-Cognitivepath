@@ -1997,7 +1997,7 @@
     if (els["steps-card"]) els["steps-card"].style.display = "none";
     if (els["guidance-box"]) els["guidance-box"].style.display = "none";
     if (els["journey-overview-strip"]) els["journey-overview-strip"].style.display = "none";
-    setSourceBadge("Indoor Location Unavailable");
+    setSourceBadge("No Start Selected");
     if (els["camera-detected-landmark"]) {
       els["camera-detected-landmark"].innerHTML = `<strong>Current Building &amp; Floor:</strong> Your location has not been identified yet.`;
     }
@@ -3409,7 +3409,7 @@
         state.currentNodeId = Number(els["nav-start"].value);
         if (map && map.focusOnNode) map.focusOnNode(state.currentNodeId, 1.25);
       } else {
-        setSourceBadge("Indoor Location Unavailable");
+        setSourceBadge("No Start Selected");
         state.currentNodeId = null;
       }
       renderDestinationPicker();
