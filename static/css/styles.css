@@ -1807,3 +1807,165 @@ body.focus-mode .guidance-instruction {
     grid-template-columns: 1fr;
   }
 }
+
+/* ============================================================
+   Interactive Visual Floor Plan Editor (Admin Studio)
+   ============================================================ */
+.vfe-floor-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+  margin-bottom: 10px;
+}
+
+.vfe-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-subtle);
+  margin-bottom: 10px;
+}
+
+.vfe-tool-group {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+
+.vfe-tool-btn {
+  padding: 6px 11px;
+  font-size: 0.78rem;
+  font-weight: 600;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+  color: var(--text-secondary);
+  cursor: pointer;
+  transition: all var(--transition);
+}
+.vfe-tool-btn:hover {
+  border-color: var(--pink);
+  color: var(--pure-white);
+}
+.vfe-tool-btn.active {
+  background: var(--pink);
+  border-color: var(--pink);
+  color: var(--pure-white);
+}
+
+.vfe-compact-select {
+  padding: 5px 8px !important;
+  font-size: 0.78rem !important;
+  min-height: 32px !important;
+  width: auto;
+}
+
+.vfe-layer-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  color: var(--text-secondary);
+  cursor: pointer;
+  user-select: none;
+}
+
+.vfe-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 310px;
+  gap: 14px;
+  align-items: start;
+}
+
+.vfe-canvases {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+}
+.vfe-canvases.is-comparing {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.vfe-canvas-wrap {
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  overflow: hidden;
+  background: #140d1e;
+}
+
+.vfe-canvas-label {
+  padding: 6px 12px;
+  font-size: 0.74rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  color: var(--text-secondary);
+  background: var(--bg-surface);
+  border-bottom: 1px solid var(--border);
+}
+
+.vfe-viewport {
+  height: 540px;
+  max-height: 70vh;
+  background: #140d1e;
+  touch-action: none;
+  outline: none;
+}
+.vfe-viewport.tool-draw-room,
+.vfe-viewport.tool-add-node,
+.vfe-viewport.tool-add-landmark { cursor: crosshair; }
+.vfe-viewport.tool-pan { cursor: grab; }
+.vfe-viewport.tool-connect { cursor: pointer; }
+
+.vfe-inspector {
+  display: flex;
+  flex-direction: column;
+}
+
+.vfe-panel {
+  padding: 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.vfe-dirty-dot {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--pink);
+  margin-left: 5px;
+  vertical-align: middle;
+}
+
+.vfe-val-list {
+  margin: 6px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+@media (max-width: 1100px) {
+  .vfe-layout {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vfe-canvases.is-comparing {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .vfe-viewport {
+    height: 440px;
+  }
+}

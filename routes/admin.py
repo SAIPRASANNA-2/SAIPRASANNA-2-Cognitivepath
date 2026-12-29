@@ -1131,6 +1131,75 @@ def api_map_builder_progress(building_id: int):
     return jsonify(res), (200 if res.get("ok") else 404)
 
 
+# ---------------- Interactive Visual Floor Plan Editor ----------------
+@admin_bp.route("/floor-editor/validate", methods=["POST"])
+@admin_required
+def api_floor_editor_validate():
+    from services.map_builder_service import validate_floor_editor_state
+
+    data = get_json_body()
+    try:
+        building_id = int(data.get("building_id"))
+        floor_id = int(data.get("floor_id"))
+        map_w = float(data.get("map_width") or 1000.0)
+        map_h = float(data.get("map_height") or 620.0)
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "building_id, floor_id, and numeric dimensions are required."}), 400
+
+    sb = get_supabase_admin()
+    f_rows = sb.table("floors").select("id").eq("id", floor_id).eq("building_id", building_id).limit(1).execute().data
+    if not f_rows:
+        return jsonify({"ok": False, "error": "Floor does not belong to this building."}), 404
+
+    bldg_floors = sb.table("floors").select("id").eq("building_id", building_id).execute().data or []
+    other_fids = [f["id"] for f in bldg_floors if f["id"] != floor_id]
+    ext_nodes = (
+        {
+            str(n["id"]): n
+            for n in (sb.table("navigation_nodes").select("id, floor_id, label, node_type, svg_x, svg_y").in_("floor_id", other_fids).execute().data or [])
+        }
+        if other_fids
+        else {}
+    )
+    all_qr = sb.table("landmarks").select("id, floor_id, name, qr_code_value").execute().data or []
+    ext_qr = {
+        str(r["qr_code_value"]).strip().lower(): (r["id"], r["name"])
+        for r in all_qr
+        if r.get("qr_code_value") and int(r.get("floor_id") or 0) != floor_id
+    }
+    res = validate_floor_editor_state(
+        floor_id=floor_id,
+        building_id=building_id,
+        rooms=list(data.get("rooms") or []),
+        nodes=list(data.get("nodes") or []),
+        edges=list(data.get("edges") or []),
+        landmarks=list(data.get("landmarks") or []),
+        map_width=map_w,
+        map_height=map_h,
+        external_nodes=ext_nodes,
+        external_qr_values=ext_qr,
+    )
+    return jsonify(res), 200
+
+
+@admin_bp.route("/floor-editor/save", methods=["POST"])
+@admin_required
+def api_floor_editor_save():
+    from services.map_builder_service import save_floor_editor_changeset
+
+    data = get_json_body()
+    try:
+        building_id = int(data.get("building_id"))
+        floor_id = int(data.get("floor_id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "building_id and floor_id are required."}), 400
+    changeset = data.get("changeset") or {}
+    if not isinstance(changeset, dict):
+        return jsonify({"ok": False, "error": "Invalid changeset payload."}), 400
+    res, code = save_floor_editor_changeset(building_id, floor_id, changeset)
+    return jsonify(res), code
+
+
 @admin_bp.route("/buildings/<int:building_id>", methods=["DELETE"])
 @admin_required
 def api_delete_building(building_id: int):

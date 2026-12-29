@@ -38,6 +38,7 @@
   <!-- Admin Navigation Tabs -->
   <div class="tabs" role="tablist">
     <button class="tab-btn active" type="button" data-tab="buildings">Buildings &amp; Floors</button>
+    <button class="tab-btn" type="button" data-tab="editor">Visual Floor Editor</button>
     <button class="tab-btn" type="button" data-tab="rooms">Rooms &amp; Destinations</button>
     <button class="tab-btn" type="button" data-tab="landmarks">Landmarks &amp; QR</button>
     <button class="tab-btn" type="button" data-tab="graph">Nodes, Edges &amp; Blocks</button>
@@ -206,6 +207,7 @@
           <p class="card-subtitle">Extract room candidates from a floor-plan image (review before saving), copy a verified floor layout to repeated floors, and inspect publish readiness.</p>
         </div>
         <button id="btn-mb-refresh-progress" class="btn btn-outline btn-sm" type="button">Check Progress</button>
+        <button id="btn-open-visual-editor" class="btn btn-primary btn-sm" type="button">Open Visual Floor Editor</button>
       </div>
 
       <div id="mb-progress-box" class="mb-3" style="display:none;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);"></div>
@@ -269,6 +271,125 @@
           </table>
         </div>
       </details>
+    </div>
+  </section>
+
+  <!-- TAB 1b: Interactive Visual Floor Plan Editor -->
+  <section id="tab-editor" class="tab-pane">
+    <div class="card mb-3">
+      <div class="card-header" style="align-items:flex-start;">
+        <div>
+          <h2 class="card-title">Interactive Visual Floor Plan Editor</h2>
+          <p class="card-subtitle">Draw room boundaries directly on uploaded PNG, JPG, WebP, or SVG floor plans, place navigation nodes, connect walkable paths with wall-crossing protection, link QR/visual landmarks, and explicitly save verified changes.</p>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center">
+          <span id="vfe-dirty-badge" class="badge badge-grey">No unsaved changes</span>
+          <button id="vfe-btn-validate" class="btn btn-outline btn-sm" type="button">Validate Floor</button>
+          <button id="vfe-btn-discard" class="btn btn-ghost btn-sm" type="button" disabled>Discard</button>
+          <button id="vfe-btn-save" class="btn btn-primary btn-sm" type="button" disabled>Save Changes</button>
+        </div>
+      </div>
+
+      <!-- Floor Switcher & Multi-Floor Actions -->
+      <div class="vfe-floor-bar">
+        <div id="vfe-floor-tabs" class="floor-tabs" role="tablist" aria-label="Floor switcher"></div>
+        <div class="flex flex-wrap gap-2 items-center">
+          <label class="text-xs text-muted" for="vfe-compare-select">Compare:</label>
+          <select id="vfe-compare-select" class="form-control vfe-compact-select" aria-label="Compare floor layout">
+            <option value="">Off</option>
+          </select>
+          <button id="vfe-btn-copy-template" class="btn btn-outline btn-sm" type="button">Copy From Floor…</button>
+          <label class="btn btn-navy btn-sm" style="cursor:pointer;margin:0;" title="Upload PNG, JPG, WebP or SVG preserving original proportions">
+            Upload Floor Image
+            <input id="vfe-upload-input" type="file" accept=".png,.jpg,.jpeg,.webp,.svg" hidden />
+          </label>
+        </div>
+      </div>
+
+      <!-- Drawing & Graph Toolbar -->
+      <div class="vfe-toolbar" role="toolbar" aria-label="Floor editor tools">
+        <div class="vfe-tool-group">
+          <button type="button" class="vfe-tool-btn active" data-vfe-tool="select" title="Select, move, or resize rooms, nodes, and landmarks (V)">Select / Move</button>
+          <button type="button" class="vfe-tool-btn" data-vfe-tool="pan" title="Drag canvas to pan view (H)">Pan</button>
+          <button type="button" class="vfe-tool-btn" data-vfe-tool="draw-room" title="Click and drag to draw a room boundary (R)">Draw Room</button>
+          <button type="button" class="vfe-tool-btn" data-vfe-tool="add-node" title="Click to place a navigation node (N)">Add Node</button>
+          <button type="button" class="vfe-tool-btn" data-vfe-tool="connect" title="Click two nodes to connect along corridor (C)">Connect Nodes</button>
+          <button type="button" class="vfe-tool-btn" data-vfe-tool="add-landmark" title="Click to place QR or visual landmark (L)">Add Landmark</button>
+        </div>
+        <div class="vfe-tool-group">
+          <button id="vfe-zoom-out" class="btn btn-outline btn-sm" type="button" title="Zoom out">−</button>
+          <span id="vfe-zoom-label" class="mono text-xs" style="min-width:44px;text-align:center;">100%</span>
+          <button id="vfe-zoom-in" class="btn btn-outline btn-sm" type="button" title="Zoom in">+</button>
+          <button id="vfe-fit" class="btn btn-outline btn-sm" type="button">Fit</button>
+          <label class="vfe-layer-toggle text-xs"><input type="checkbox" id="vfe-show-rooms" checked /> Rooms</label>
+          <label class="vfe-layer-toggle text-xs"><input type="checkbox" id="vfe-show-graph" checked /> Graph</label>
+          <label class="vfe-layer-toggle text-xs"><input type="checkbox" id="vfe-show-landmarks" checked /> Landmarks</label>
+          <label class="vfe-layer-toggle text-xs">Image <input type="range" id="vfe-img-opacity" min="0.15" max="1" step="0.05" value="0.92" style="width:68px;" /></label>
+        </div>
+      </div>
+
+      <div id="vfe-status-line" class="text-xs text-muted mb-2">Select a floor above to begin editing. OpenCV contour extraction is not OCR — draw or adjust room boundaries directly on your actual floor plan image.</div>
+
+      <!-- Main Workspace: Canvas (+ Optional Compare Pane) + Inspector -->
+      <div class="vfe-layout">
+        <div class="vfe-canvases" id="vfe-canvases">
+          <div class="vfe-canvas-wrap">
+            <div class="vfe-canvas-label" id="vfe-active-label">Active Floor</div>
+            <div id="vfe-viewport" class="map-viewport vfe-viewport" tabindex="0">
+              <svg id="vfe-svg" viewBox="0 0 1000 620"></svg>
+            </div>
+          </div>
+          <div class="vfe-canvas-wrap" id="vfe-compare-wrap" style="display:none;">
+            <div class="vfe-canvas-label" id="vfe-compare-label">Reference Floor (Read-Only)</div>
+            <div id="vfe-compare-viewport" class="map-viewport vfe-viewport">
+              <svg id="vfe-compare-svg" viewBox="0 0 1000 620"></svg>
+            </div>
+          </div>
+        </div>
+
+        <aside class="vfe-inspector">
+          <div id="vfe-inspector-body" class="vfe-panel">
+            <h3 class="card-title text-sm mb-1">Inspector</h3>
+            <p class="text-xs text-muted">Click any room, node, edge, or landmark to edit its properties — or choose <strong>Draw Room</strong>, <strong>Add Node</strong>, <strong>Connect Nodes</strong>, or <strong>Add Landmark</strong>.</p>
+          </div>
+
+          <div class="vfe-panel mt-3">
+            <h3 class="card-title text-sm mb-2">Cross-Floor Link (Stairs / Lift)</h3>
+            <div class="form-group mb-2">
+              <label class="form-label text-xs" for="vfe-cf-from">Current Floor Node</label>
+              <select id="vfe-cf-from" class="form-control vfe-compact-select" style="width:100%;"></select>
+            </div>
+            <div class="form-group mb-2">
+              <label class="form-label text-xs" for="vfe-cf-to">Other Floor Stairs / Lift Node</label>
+              <select id="vfe-cf-to" class="form-control vfe-compact-select" style="width:100%;"></select>
+            </div>
+            <div class="form-row mb-2">
+              <select id="vfe-cf-type" class="form-control vfe-compact-select">
+                <option value="stairs">Stairs (Non-Accessible)</option>
+                <option value="lift">Lift (Step-Free Accessible)</option>
+              </select>
+              <input id="vfe-cf-dist" class="form-control vfe-compact-select" type="number" step="0.5" min="1" value="4.5" title="Vertical distance in meters" />
+            </div>
+            <button id="vfe-btn-cf-link" class="btn btn-navy btn-sm" style="width:100%;" type="button">Stage Cross-Floor Link</button>
+          </div>
+
+          <div class="vfe-panel mt-3">
+            <div class="flex items-center justify-between gap-2 mb-2">
+              <h3 class="card-title text-sm" style="margin:0;">Floor Calibration</h3>
+            </div>
+            <div class="form-row">
+              <div class="form-group mb-1"><label class="form-label text-xs" for="vfe-scale-input">Scale (m/unit)</label><input id="vfe-scale-input" class="form-control vfe-compact-select" type="number" step="0.005" min="0.005" value="0.08" /></div>
+              <div class="form-group mb-1"><label class="form-label text-xs" for="vfe-dims-readonly">Canvas (W×H)</label><input id="vfe-dims-readonly" class="form-control vfe-compact-select mono" readonly /></div>
+            </div>
+            <div class="text-xs text-muted">Edge distances auto-compute from scale. Keep natural image proportions when uploading.</div>
+          </div>
+
+          <div class="vfe-panel mt-3">
+            <h3 class="card-title text-sm mb-2">Validation &amp; Missing Info</h3>
+            <div id="vfe-validation-box" class="text-xs text-muted">Click <strong>Validate Floor</strong> to check boundaries, duplicates, disconnected nodes, and wall crossings.</div>
+          </div>
+        </aside>
+      </div>
     </div>
   </section>
 
@@ -649,5 +770,6 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229j"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229k"></script>
+<script src="{{ url_for('static', filename='js/floor_editor.js') }}?v=20261229a"></script>
 {% endblock %}

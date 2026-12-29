@@ -726,6 +726,9 @@
       }
       await loadPreviewFloor(state.previewFloorId);
     }
+    if (window.CPFloorEditor && state.buildingId) {
+      window.CPFloorEditor.loadBuilding(state.buildingId, state.previewFloorId);
+    }
   }
 
   async function loadPreviewFloor(floorId) {
@@ -1486,6 +1489,8 @@
       });
     }
   }
+
+  window.CPAdminRefresh = () => loadOverview();
 
   document.addEventListener("DOMContentLoaded", () => {
     initTabs();

@@ -498,3 +498,561 @@ def get_building_setup_progress(building_id: int) -> dict[str, Any]:
         "ready_to_publish": ready,
         "next_actions": next_actions,
     }
+
+
+# ---------------- Visual Floor Plan Editor Validation & Batch Save ----------------
+VALID_ROOM_TYPES = {
+    "department", "room", "facility", "entrance", "exit", "restroom",
+    "lab", "office", "auditorium", "library", "stairs", "lift", "reception",
+}
+VALID_NODE_TYPES = {
+    "corridor", "room", "entrance", "exit", "stairs", "lift", "landmark", "junction",
+}
+VALID_EDGE_TYPES = {"corridor", "stairs", "lift", "entrance", "ramp"}
+VALID_LANDMARK_TYPES = {
+    "sign", "qr", "entrance", "stairs", "lift", "department",
+    "facility", "exit", "reception", "lab", "library",
+}
+
+
+def segment_intersects_rect_interior(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    rx: float,
+    ry: float,
+    rw: float,
+    rh: float,
+    margin: float = 4.0,
+) -> bool:
+    """Liang-Barsky segment vs. inset rectangle check for deterministic wall-crossing guard."""
+    if rw <= margin * 2 or rh <= margin * 2:
+        return False
+    min_x, max_x = rx + margin, rx + rw - margin
+    min_y, max_y = ry + margin, ry + rh - margin
+    dx, dy = x2 - x1, y2 - y1
+    t0, t1 = 0.0, 1.0
+    for p, q in ((-dx, x1 - min_x), (dx, max_x - x1), (-dy, y1 - min_y), (dy, max_y - y1)):
+        if abs(p) < 1e-9:
+            if q < 0:
+                return False
+        else:
+            r = q / p
+            if p < 0:
+                if r > t1:
+                    return False
+                if r > t0:
+                    t0 = r
+            else:
+                if r < t0:
+                    return False
+                if r < t1:
+                    t1 = r
+    return t0 < t1 - 1e-6
+
+
+def _point_in_rect(px: float, py: float, rx: float, ry: float, rw: float, rh: float, pad: float = 6.0) -> bool:
+    return (rx - pad) <= px <= (rx + rw + pad) and (ry - pad) <= py <= (ry + rh + pad)
+
+
+def _is_corridor_zone(room: dict[str, Any]) -> bool:
+    rtype = str(room.get("room_type") or "").lower()
+    name = str(room.get("name") or "").lower()
+    kw = str(room.get("keywords") or "").lower()
+    return rtype == "facility" and ("corridor" in name or "corridor" in kw or "hallway" in name)
+
+
+def validate_floor_editor_state(
+    floor_id: int,
+    building_id: int,
+    rooms: list[dict[str, Any]],
+    nodes: list[dict[str, Any]],
+    edges: list[dict[str, Any]],
+    landmarks: list[dict[str, Any]],
+    map_width: float = 1000.0,
+    map_height: float = 620.0,
+    external_nodes: dict[str, dict[str, Any]] | None = None,
+    external_qr_values: dict[str, tuple[int, str]] | None = None,
+) -> dict[str, Any]:
+    """Validate floor-editor geometry, duplicates, connectivity, and wall crossings before saving."""
+    errors: list[str] = []
+    warnings: list[str] = []
+    disconnected_node_ids: list[str] = []
+    wall_crossing_edges: list[dict[str, Any]] = []
+
+    node_by_id: dict[str, dict[str, Any]] = {}
+    for n in nodes:
+        nid = str(n.get("id"))
+        node_by_id[nid] = n
+        label = (n.get("label") or "").strip()
+        if not label:
+            errors.append(f"Navigation node {nid} is missing a label.")
+        ntype = (n.get("node_type") or "corridor").strip().lower()
+        if ntype not in VALID_NODE_TYPES:
+            errors.append(f"Node '{label or nid}' has invalid type '{ntype}'.")
+        try:
+            nx, ny = float(n.get("svg_x")), float(n.get("svg_y"))
+            if nx < 0 or ny < 0 or nx > map_width or ny > map_height:
+                errors.append(f"Node '{label or nid}' ({nx:.0f}, {ny:.0f}) lies outside floor bounds ({map_width:.0f}×{map_height:.0f}).")
+        except (TypeError, ValueError):
+            errors.append(f"Node '{label or nid}' has invalid coordinates.")
+
+    ext_nodes = {str(k): v for k, v in (external_nodes or {}).items()}
+    all_nodes_lookup = {**ext_nodes, **node_by_id}
+
+    seen_room_names: set[str] = set()
+    valid_rooms_for_wall: list[dict[str, Any]] = []
+    for r in rooms:
+        name = (r.get("name") or "").strip()
+        if not name:
+            errors.append("Every room boundary must have a name.")
+            continue
+        key = name.lower()
+        if key in seen_room_names:
+            errors.append(f"Duplicate room name on this floor: '{name}'.")
+        seen_room_names.add(key)
+
+        rtype = (r.get("room_type") or "room").strip().lower()
+        if rtype not in VALID_ROOM_TYPES:
+            errors.append(f"Room '{name}' has invalid category '{rtype}'.")
+        try:
+            rx, ry = float(r.get("svg_x")), float(r.get("svg_y"))
+            rw, rh = float(r.get("width")), float(r.get("height"))
+            if rw < 16 or rh < 16:
+                errors.append(f"Room '{name}' boundary is too small (minimum 16×16).")
+            elif rx < 0 or ry < 0 or (rx + rw) > map_width + 1 or (ry + rh) > map_height + 1:
+                errors.append(f"Room '{name}' boundary extends outside floor bounds ({map_width:.0f}×{map_height:.0f}).")
+            else:
+                valid_rooms_for_wall.append({**r, "_rx": rx, "_ry": ry, "_rw": rw, "_rh": rh})
+        except (TypeError, ValueError):
+            errors.append(f"Room '{name}' has invalid boundary coordinates.")
+
+        rnid = r.get("node_id")
+        if rnid in (None, ""):
+            warnings.append(f"Room '{name}' is not linked to a navigation node yet.")
+        elif str(rnid) not in all_nodes_lookup:
+            errors.append(f"Room '{name}' references a navigation node that does not exist in this building.")
+
+    degree: dict[str, int] = {str(n.get("id")): 0 for n in nodes}
+    seen_pairs: set[tuple[str, str]] = set()
+    for e in edges:
+        eid = str(e.get("id") or "")
+        u = str(e.get("from_node_id") or "")
+        v = str(e.get("to_node_id") or "")
+        etype = (e.get("edge_type") or "corridor").strip().lower()
+        if etype not in VALID_EDGE_TYPES:
+            errors.append(f"Edge {eid or f'{u}->{v}'} has invalid type '{etype}'.")
+            continue
+        if not u or not v or u not in all_nodes_lookup or v not in all_nodes_lookup:
+            errors.append(f"Edge {eid or f'{u}->{v}'} references a missing navigation node.")
+            continue
+        if u == v:
+            errors.append(f"Self-loop connection detected on node '{all_nodes_lookup[u].get('label', u)}'.")
+            continue
+        try:
+            dist = float(e.get("distance_m"))
+            if dist <= 0:
+                errors.append(f"Edge {all_nodes_lookup[u].get('label', u)} ↔ {all_nodes_lookup[v].get('label', v)} must have positive distance.")
+        except (TypeError, ValueError):
+            errors.append(f"Edge {all_nodes_lookup[u].get('label', u)} ↔ {all_nodes_lookup[v].get('label', v)} has invalid distance.")
+
+        pair = (min(u, v), max(u, v))
+        if pair in seen_pairs:
+            errors.append(f"Duplicate connection between '{all_nodes_lookup[u].get('label', u)}' and '{all_nodes_lookup[v].get('label', v)}'.")
+        seen_pairs.add(pair)
+
+        if u in degree:
+            degree[u] += 1
+        if v in degree:
+            degree[v] += 1
+
+        nu, nv = all_nodes_lookup[u], all_nodes_lookup[v]
+        fu = int(nu.get("floor_id") or floor_id)
+        fv = int(nv.get("floor_id") or floor_id)
+        if fu != fv:
+            if etype not in ("stairs", "lift"):
+                errors.append(
+                    f"Cross-floor edge '{nu.get('label', u)}' ↔ '{nv.get('label', v)}' must use type 'stairs' or 'lift'."
+                )
+            continue
+
+        # Same-floor wall-crossing check against unrelated room rectangles
+        if fu == int(floor_id) and etype in ("corridor", "ramp", "entrance"):
+            try:
+                x1, y1 = float(nu["svg_x"]), float(nu["svg_y"])
+                x2, y2 = float(nv["svg_x"]), float(nv["svg_y"])
+            except (KeyError, TypeError, ValueError):
+                continue
+            for rm in valid_rooms_for_wall:
+                if _is_corridor_zone(rm):
+                    continue
+                rnid_str = str(rm.get("node_id") or "")
+                # Skip rooms directly owned by either endpoint or containing either endpoint
+                if rnid_str in (u, v):
+                    continue
+                if _point_in_rect(x1, y1, rm["_rx"], rm["_ry"], rm["_rw"], rm["_rh"]) or _point_in_rect(
+                    x2, y2, rm["_rx"], rm["_ry"], rm["_rw"], rm["_rh"]
+                ):
+                    continue
+                if segment_intersects_rect_interior(x1, y1, x2, y2, rm["_rx"], rm["_ry"], rm["_rw"], rm["_rh"], margin=6.0):
+                    msg = (
+                        f"Blocked path: '{nu.get('label', u)}' ↔ '{nv.get('label', v)}' "
+                        f"cuts through '{rm['name']}' boundary."
+                    )
+                    errors.append(msg)
+                    wall_crossing_edges.append({"edge_id": eid, "from_node_id": u, "to_node_id": v, "room_name": rm["name"], "reason": msg})
+                    break
+
+    for nid, deg in degree.items():
+        if deg == 0:
+            disconnected_node_ids.append(nid)
+            warnings.append(f"Disconnected node: '{node_by_id[nid].get('label', nid)}' has no corridor/stair/lift connections.")
+
+    seen_qr: set[str] = set()
+    ext_qr = {k.lower(): v for k, v in (external_qr_values or {}).items()}
+    for lm in landmarks:
+        name = (lm.get("name") or "").strip()
+        if not name:
+            errors.append("Every landmark must have a name.")
+            continue
+        ltype = (lm.get("landmark_type") or "sign").strip().lower()
+        if ltype not in VALID_LANDMARK_TYPES:
+            errors.append(f"Landmark '{name}' has invalid type '{ltype}'.")
+        try:
+            lx, ly = float(lm.get("svg_x")), float(lm.get("svg_y"))
+            if lx < 0 or ly < 0 or lx > map_width or ly > map_height:
+                errors.append(f"Landmark '{name}' ({lx:.0f}, {ly:.0f}) lies outside floor bounds.")
+        except (TypeError, ValueError):
+            errors.append(f"Landmark '{name}' has invalid coordinates.")
+        lnid = lm.get("node_id")
+        if lnid in (None, ""):
+            warnings.append(f"Landmark '{name}' is not linked to a navigation node yet.")
+        elif str(lnid) not in all_nodes_lookup:
+            errors.append(f"Landmark '{name}' references a missing navigation node.")
+        qr = (lm.get("qr_code_value") or "").strip()
+        if qr:
+            qlow = qr.lower()
+            if qlow in seen_qr:
+                errors.append(f"Duplicate QR code on this floor: '{qr}'.")
+            elif qlow in ext_qr:
+                errors.append(f"QR code '{qr}' is already used by landmark '{ext_qr[qlow][1]}'.")
+            seen_qr.add(qlow)
+
+    return {
+        "ok": True,
+        "valid": len(errors) == 0,
+        "errors": errors,
+        "warnings": warnings,
+        "disconnected_node_ids": disconnected_node_ids,
+        "wall_crossing_edges": wall_crossing_edges,
+        "stats": {
+            "rooms": len(rooms),
+            "nodes": len(nodes),
+            "edges": len(edges),
+            "landmarks": len(landmarks),
+            "disconnected_nodes": len(disconnected_node_ids),
+            "wall_crossings": len(wall_crossing_edges),
+        },
+    }
+
+
+def _is_temp_id(val: Any) -> bool:
+    return isinstance(val, str) and (val.startswith("tmp") or not val.strip().isdigit())
+
+
+def _safe_int(val: Any) -> int | None:
+    if val in (None, ""):
+        return None
+    if isinstance(val, int):
+        return val
+    s = str(val).strip()
+    if s.isdigit() or (s.startswith("-") and s[1:].isdigit()):
+        return int(s)
+    return None
+
+
+def save_floor_editor_changeset(
+    building_id: int,
+    floor_id: int,
+    changeset: dict[str, Any],
+) -> tuple[dict[str, Any], int]:
+    """Validate and save an explicit Visual Floor Plan Editor changeset without modifying other floors."""
+    sb = get_supabase_admin()
+    f_rows = sb.table("floors").select("*").eq("id", floor_id).eq("building_id", building_id).limit(1).execute().data
+    if not f_rows:
+        return {"ok": False, "error": "Floor does not belong to this building."}, 404
+    floor = f_rows[0]
+    floor_block_id = floor.get("block_id")
+
+    fl_upd = changeset.get("floor_updates") or {}
+    map_width = float(fl_upd.get("map_width") or floor.get("map_width") or 1000.0)
+    map_height = float(fl_upd.get("map_height") or floor.get("map_height") or 620.0)
+    scale_m = float(fl_upd.get("scale_meters_per_unit") or floor.get("scale_meters_per_unit") or 0.08)
+    if map_width <= 0 or map_height <= 0 or scale_m <= 0:
+        return {"ok": False, "error": "Floor dimensions and scale must be positive numbers."}, 400
+
+    # Load current DB state for this floor + sibling nodes in same building
+    cur_rooms = sb.table("rooms").select("*").eq("building_id", building_id).eq("floor_id", floor_id).execute().data or []
+    cur_nodes = sb.table("navigation_nodes").select("*").eq("floor_id", floor_id).execute().data or []
+    cur_lms = sb.table("landmarks").select("*").eq("building_id", building_id).eq("floor_id", floor_id).execute().data or []
+    bldg_floors = sb.table("floors").select("id, floor_number, label").eq("building_id", building_id).execute().data or []
+    other_floor_ids = [f["id"] for f in bldg_floors if f["id"] != floor_id]
+    ext_node_rows = (
+        sb.table("navigation_nodes").select("id, floor_id, label, node_type, svg_x, svg_y").in_("floor_id", other_floor_ids).execute().data or []
+        if other_floor_ids
+        else []
+    )
+    ext_nodes_map = {str(n["id"]): n for n in ext_node_rows}
+    all_floor_node_ids = [n["id"] for n in cur_nodes]
+    cur_edges_raw = []
+    if all_floor_node_ids:
+        e_from = sb.table("navigation_edges").select("*").in_("from_node_id", all_floor_node_ids).execute().data or []
+        e_to = sb.table("navigation_edges").select("*").in_("to_node_id", all_floor_node_ids).execute().data or []
+        seen_e = set()
+        for e in e_from + e_to:
+            if e["id"] not in seen_e:
+                cur_edges_raw.append(e)
+                seen_e.add(e["id"])
+
+    # External QR codes across all other landmarks in DB
+    all_qr_rows = sb.table("landmarks").select("id, floor_id, name, qr_code_value").execute().data or []
+    ext_qr = {
+        str(r["qr_code_value"]).strip().lower(): (r["id"], r["name"])
+        for r in all_qr_rows
+        if r.get("qr_code_value") and int(r.get("floor_id") or 0) != floor_id
+    }
+
+    # Build merged post-save preview state for strict validation BEFORE writing
+    rooms_sec = changeset.get("rooms") or {}
+    nodes_sec = changeset.get("nodes") or {}
+    edges_sec = changeset.get("edges") or {}
+    lms_sec = changeset.get("landmarks") or {}
+
+    del_room_ids = {str(x) for x in (rooms_sec.get("delete_ids") or [])}
+    del_node_ids = {str(x) for x in (nodes_sec.get("delete_ids") or [])}
+    del_edge_ids = {str(x) for x in (edges_sec.get("delete_ids") or [])}
+    del_lm_ids = {str(x) for x in (lms_sec.get("delete_ids") or [])}
+
+    merged_nodes: dict[str, dict[str, Any]] = {
+        str(n["id"]): dict(n) for n in cur_nodes if str(n["id"]) not in del_node_ids
+    }
+    for n in nodes_sec.get("upsert") or []:
+        nid = str(n.get("id"))
+        merged_nodes[nid] = {**merged_nodes.get(nid, {}), **n, "id": nid, "floor_id": floor_id}
+
+    merged_rooms: dict[str, dict[str, Any]] = {
+        str(r["id"]): dict(r) for r in cur_rooms if str(r["id"]) not in del_room_ids
+    }
+    for r in rooms_sec.get("upsert") or []:
+        rid = str(r.get("id"))
+        merged_rooms[rid] = {**merged_rooms.get(rid, {}), **r, "id": rid, "building_id": building_id, "floor_id": floor_id}
+
+    merged_edges: dict[str, dict[str, Any]] = {
+        str(e["id"]): dict(e)
+        for e in cur_edges_raw
+        if str(e["id"]) not in del_edge_ids
+        and str(e["from_node_id"]) not in del_node_ids
+        and str(e["to_node_id"]) not in del_node_ids
+    }
+    for e in edges_sec.get("upsert") or []:
+        eid = str(e.get("id"))
+        merged_edges[eid] = {**merged_edges.get(eid, {}), **e, "id": eid}
+
+    merged_lms: dict[str, dict[str, Any]] = {
+        str(l["id"]): dict(l) for l in cur_lms if str(l["id"]) not in del_lm_ids
+    }
+    for l in lms_sec.get("upsert") or []:
+        lid = str(l.get("id"))
+        merged_lms[lid] = {**merged_lms.get(lid, {}), **l, "id": lid, "building_id": building_id, "floor_id": floor_id}
+
+    validation = validate_floor_editor_state(
+        floor_id=floor_id,
+        building_id=building_id,
+        rooms=list(merged_rooms.values()),
+        nodes=list(merged_nodes.values()),
+        edges=list(merged_edges.values()),
+        landmarks=list(merged_lms.values()),
+        map_width=map_width,
+        map_height=map_height,
+        external_nodes=ext_nodes_map,
+        external_qr_values=ext_qr,
+    )
+    if not validation["valid"]:
+        return {"ok": False, "error": validation["errors"][0], "errors": validation["errors"], "warnings": validation["warnings"], "validation": validation}, 400
+
+    # Apply changes safely: deletes (edges -> unlink/delete rooms/landmarks -> nodes), then upserts
+    now = _utc_now()
+    summary = {"nodes_saved": 0, "rooms_saved": 0, "edges_saved": 0, "landmarks_saved": 0, "deleted": 0}
+    node_id_map: dict[str, int] = {}
+    room_id_map: dict[str, int] = {}
+    edge_id_map: dict[str, int] = {}
+    lm_id_map: dict[str, int] = {}
+
+    def _resolve_nid(raw_nid: Any) -> int | None:
+        if raw_nid in (None, ""):
+            return None
+        key = str(raw_nid)
+        if key in node_id_map:
+            return node_id_map[key]
+        return _safe_int(raw_nid)
+
+    # 1. Explicit deletions (scoped strictly to this floor/building)
+    for eid in del_edge_ids:
+        iid = _safe_int(eid)
+        if iid:
+            sb.table("navigation_edges").delete().eq("id", iid).execute()
+            summary["deleted"] += 1
+    for lid in del_lm_ids:
+        iid = _safe_int(lid)
+        if iid:
+            sb.table("landmarks").delete().eq("id", iid).eq("floor_id", floor_id).eq("building_id", building_id).execute()
+            summary["deleted"] += 1
+    for rid in del_room_ids:
+        iid = _safe_int(rid)
+        if iid:
+            sb.table("rooms").delete().eq("id", iid).eq("floor_id", floor_id).eq("building_id", building_id).execute()
+            summary["deleted"] += 1
+    for nid in del_node_ids:
+        iid = _safe_int(nid)
+        if iid:
+            sb.table("navigation_nodes").delete().eq("id", iid).eq("floor_id", floor_id).execute()
+            summary["deleted"] += 1
+
+    # 2. Floor scale / dimension update (only when explicitly changed)
+    if fl_upd and ("scale_meters_per_unit" in fl_upd or "map_width" in fl_upd or "map_height" in fl_upd):
+        sb.table("floors").update(
+            {
+                "map_width": round(map_width, 1),
+                "map_height": round(map_height, 1),
+                "scale_meters_per_unit": round(scale_m, 4),
+            }
+        ).eq("id", floor_id).eq("building_id", building_id).execute()
+
+    # 3. Nodes upsert (temp IDs mapped first so rooms/edges/landmarks link cleanly)
+    for n in nodes_sec.get("upsert") or []:
+        raw_id = str(n.get("id"))
+        payload = {
+            "floor_id": floor_id,
+            "label": (n.get("label") or "").strip(),
+            "node_type": (n.get("node_type") or "corridor").strip().lower(),
+            "svg_x": round(float(n.get("svg_x")), 1),
+            "svg_y": round(float(n.get("svg_y")), 1),
+            "accessible": 1 if n.get("accessible", (n.get("node_type") or "") != "stairs") else 0,
+        }
+        if floor_block_id is not None:
+            payload["block_id"] = floor_block_id
+        if _is_temp_id(raw_id):
+            payload["created_at"] = now
+            ins = sb.table("navigation_nodes").insert(payload).execute().data[0]
+            node_id_map[raw_id] = int(ins["id"])
+        else:
+            iid = _safe_int(raw_id)
+            if iid:
+                sb.table("navigation_nodes").update(payload).eq("id", iid).eq("floor_id", floor_id).execute()
+                node_id_map[raw_id] = iid
+        summary["nodes_saved"] += 1
+
+    # 4. Rooms upsert
+    for r in rooms_sec.get("upsert") or []:
+        raw_id = str(r.get("id"))
+        rtype = (r.get("room_type") or "room").strip().lower()
+        name = (r.get("name") or "").strip()
+        code = (r.get("code") or "").strip()
+        kw = (r.get("keywords") or f"{name.lower()} {code.lower()}").strip()
+        payload = {
+            "building_id": building_id,
+            "floor_id": floor_id,
+            "node_id": _resolve_nid(r.get("node_id")),
+            "name": name,
+            "code": code,
+            "room_type": rtype,
+            "description": (r.get("description") or "").strip(),
+            "svg_x": round(float(r.get("svg_x")), 1),
+            "svg_y": round(float(r.get("svg_y")), 1),
+            "width": round(float(r.get("width")), 1),
+            "height": round(float(r.get("height")), 1),
+            "is_accessible": 1 if r.get("is_accessible", rtype != "stairs") else 0,
+            "keywords": kw,
+        }
+        if floor_block_id is not None:
+            payload["block_id"] = floor_block_id
+        if _is_temp_id(raw_id):
+            payload["created_at"] = now
+            ins = sb.table("rooms").insert(payload).execute().data[0]
+            room_id_map[raw_id] = int(ins["id"])
+        else:
+            iid = _safe_int(raw_id)
+            if iid:
+                sb.table("rooms").update(payload).eq("id", iid).eq("floor_id", floor_id).eq("building_id", building_id).execute()
+                room_id_map[raw_id] = iid
+        summary["rooms_saved"] += 1
+
+    # 5. Edges upsert
+    for e in edges_sec.get("upsert") or []:
+        raw_id = str(e.get("id"))
+        u_id = _resolve_nid(e.get("from_node_id"))
+        v_id = _resolve_nid(e.get("to_node_id"))
+        if not u_id or not v_id or u_id == v_id:
+            continue
+        etype = (e.get("edge_type") or "corridor").strip().lower()
+        payload = {
+            "from_node_id": u_id,
+            "to_node_id": v_id,
+            "distance_m": round(float(e.get("distance_m")), 2),
+            "edge_type": etype,
+            "is_accessible": 1 if e.get("is_accessible", etype != "stairs") else 0,
+            "is_blocked": 1 if e.get("is_blocked") else 0,
+            "block_reason": (e.get("block_reason") or "").strip(),
+            "bidirectional": 1 if e.get("bidirectional", True) else 0,
+        }
+        if _is_temp_id(raw_id):
+            payload["created_at"] = now
+            ins = sb.table("navigation_edges").insert(payload).execute().data[0]
+            edge_id_map[raw_id] = int(ins["id"])
+        else:
+            iid = _safe_int(raw_id)
+            if iid:
+                sb.table("navigation_edges").update(payload).eq("id", iid).execute()
+                edge_id_map[raw_id] = iid
+        summary["edges_saved"] += 1
+
+    # 6. Landmarks upsert
+    for lm in lms_sec.get("upsert") or []:
+        raw_id = str(lm.get("id"))
+        name = (lm.get("name") or "").strip()
+        qr_val = (lm.get("qr_code_value") or "").strip() or None
+        payload = {
+            "building_id": building_id,
+            "floor_id": floor_id,
+            "node_id": _resolve_nid(lm.get("node_id")),
+            "name": name,
+            "sign_text": (lm.get("sign_text") or name).strip().upper(),
+            "landmark_type": (lm.get("landmark_type") or ("qr" if qr_val else "sign")).strip().lower(),
+            "qr_code_value": qr_val,
+            "svg_x": round(float(lm.get("svg_x")), 1),
+            "svg_y": round(float(lm.get("svg_y")), 1),
+            "description": (lm.get("description") or "").strip(),
+            "confidence_threshold": min(0.99, max(0.3, float(lm.get("confidence_threshold") or 0.65))),
+        }
+        if floor_block_id is not None:
+            payload["block_id"] = floor_block_id
+        if _is_temp_id(raw_id):
+            payload["created_at"] = now
+            ins = sb.table("landmarks").insert(payload).execute().data[0]
+            lm_id_map[raw_id] = int(ins["id"])
+        else:
+            iid = _safe_int(raw_id)
+            if iid:
+                sb.table("landmarks").update(payload).eq("id", iid).eq("floor_id", floor_id).eq("building_id", building_id).execute()
+                lm_id_map[raw_id] = iid
+        summary["landmarks_saved"] += 1
+
+    return {
+        "ok": True,
+        "summary": summary,
+        "id_map": {"nodes": node_id_map, "rooms": room_id_map, "edges": edge_id_map, "landmarks": lm_id_map},
+        "warnings": validation["warnings"],
+        "validation": validation,
+        "building_graph": validate_building_graph(building_id),
+    }, 200
