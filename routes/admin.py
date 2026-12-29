@@ -1461,6 +1461,54 @@ def api_create_room():
     return jsonify({"ok": True, "id": res.data[0]["id"]}), 201
 
 
+@admin_bp.route("/rooms/<int:room_id>", methods=["PUT"])
+@admin_required
+def api_update_room(room_id: int):
+    data = get_json_body()
+    sb = get_supabase_admin()
+    rows = sb.table("rooms").select("*").eq("id", room_id).limit(1).execute().data
+    if not rows:
+        return jsonify({"ok": False, "error": "Room not found."}), 404
+    cur = rows[0]
+    room_type = (data.get("room_type") or cur["room_type"]).strip()
+    valid_types = {
+        "department", "room", "facility", "entrance", "exit", "restroom",
+        "lab", "office", "auditorium", "library", "stairs", "lift", "reception"
+    }
+    if room_type not in valid_types:
+        return jsonify({"ok": False, "error": "Invalid room_type."}), 400
+    name = (data.get("name") or cur["name"]).strip()
+    if not name:
+        return jsonify({"ok": False, "error": "Room name is required."}), 400
+    try:
+        svg_x = float(data.get("svg_x", cur["svg_x"]))
+        svg_y = float(data.get("svg_y", cur["svg_y"]))
+        width = max(40.0, float(data.get("width", cur["width"])))
+        height = max(40.0, float(data.get("height", cur["height"])))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Room coordinates and dimensions must be valid numbers."}), 400
+    node_id = cur.get("node_id")
+    if "node_id" in data:
+        node_id = int(data["node_id"]) if data.get("node_id") not in (None, "") else None
+        if node_id is not None and not _verify_node_in_building(sb, node_id, cur["building_id"]):
+            return jsonify({"ok": False, "error": "Selected navigation node does not belong to this building."}), 400
+    sb.table("rooms").update(
+        {
+            "name": name,
+            "code": (data.get("code", cur.get("code", "")) or "").strip(),
+            "room_type": room_type,
+            "node_id": node_id,
+            "svg_x": round(svg_x, 1),
+            "svg_y": round(svg_y, 1),
+            "width": round(width, 1),
+            "height": round(height, 1),
+            "is_accessible": 1 if data.get("is_accessible", cur.get("is_accessible", 1)) else 0,
+            "description": (data.get("description", cur.get("description", "")) or "").strip(),
+        }
+    ).eq("id", room_id).execute()
+    return jsonify({"ok": True, "id": room_id})
+
+
 @admin_bp.route("/rooms/<int:room_id>", methods=["DELETE"])
 @admin_required
 def api_delete_room(room_id: int):
@@ -1639,6 +1687,34 @@ def api_create_node():
         n_payload["block_id"] = eff_block_id
     res = sb.table("navigation_nodes").insert(n_payload).execute()
     return jsonify({"ok": True, "id": res.data[0]["id"]}), 201
+
+
+@admin_bp.route("/nodes/<int:node_id>", methods=["PUT"])
+@admin_required
+def api_update_node(node_id: int):
+    data = get_json_body()
+    sb = get_supabase_admin()
+    rows = sb.table("navigation_nodes").select("*").eq("id", node_id).limit(1).execute().data
+    if not rows:
+        return jsonify({"ok": False, "error": "Navigation node not found."}), 404
+    cur = rows[0]
+    try:
+        svg_x = float(data.get("svg_x", cur["svg_x"]))
+        svg_y = float(data.get("svg_y", cur["svg_y"]))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Coordinates must be valid numbers."}), 400
+    label = (data.get("label") or cur["label"]).strip()
+    if not label:
+        return jsonify({"ok": False, "error": "Node label is required."}), 400
+    sb.table("navigation_nodes").update(
+        {
+            "label": label,
+            "svg_x": round(svg_x, 1),
+            "svg_y": round(svg_y, 1),
+            "accessible": 1 if data.get("accessible", cur.get("accessible", 1)) else 0,
+        }
+    ).eq("id", node_id).execute()
+    return jsonify({"ok": True, "id": node_id})
 
 
 @admin_bp.route("/nodes/<int:node_id>", methods=["DELETE"])

@@ -381,9 +381,30 @@
         <td>${CP.escapeHtml(r.block_name ? `${r.block_name} · ${r.floor_label}` : r.floor_label)}</td>
         <td class="mono text-xs">(${r.svg_x}, ${r.svg_y}) ${r.width}×${r.height}</td>
         <td><span class="badge ${r.is_accessible ? "badge-teal" : "badge-grey"}">${r.is_accessible ? "Yes" : "No"}</span></td>
-        <td><button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-room="${r.id}">Delete</button></td>
+        <td><div class="flex gap-2"><button type="button" class="btn btn-outline btn-sm" data-edit-room="${r.id}">Edit</button><button type="button" class="btn btn-ghost btn-sm" style="color:var(--danger);" data-del-room="${r.id}">Delete</button></div></td>
       </tr>
     `).join("") || `<tr><td colspan="7" class="text-muted">No rooms yet.</td></tr>`;
+    document.querySelectorAll("[data-edit-room]").forEach((btn) => {
+      btn.addEventListener("click", async () => {
+        const rm = rooms.find((x) => x.id === Number(btn.dataset.editRoom));
+        if (!rm) return;
+        const name = prompt("Room name:", rm.name);
+        if (name === null || !name.trim()) return;
+        const coords = prompt("Position svg_x, svg_y (0–1000, 0–620):", `${rm.svg_x}, ${rm.svg_y}`);
+        if (coords === null) return;
+        const parts = coords.split(",").map((s) => Number(s.trim()));
+        if (parts.length !== 2 || !Number.isFinite(parts[0]) || !Number.isFinite(parts[1])) {
+          CP.toast("Enter two numbers like: 240, 390", "error");
+          return;
+        }
+        const ur = await CP.apiFetch(`/api/admin/rooms/${rm.id}`, {
+          method: "PUT",
+          body: { name: name.trim(), svg_x: parts[0], svg_y: parts[1] },
+        });
+        if (ur.ok) { CP.toast("Room updated."); loadOverview(); }
+        else CP.toast(ur.data.error || "Could not update room.", "error");
+      });
+    });
     document.querySelectorAll("[data-del-room]").forEach((btn) => {
       btn.addEventListener("click", async () => {
         const dr = await CP.apiFetch(`/api/admin/rooms/${btn.dataset.delRoom}`, { method: "DELETE" });
