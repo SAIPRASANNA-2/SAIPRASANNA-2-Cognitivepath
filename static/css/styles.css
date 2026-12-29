@@ -1969,3 +1969,125 @@ body.focus-mode .guidance-instruction {
     height: 440px;
   }
 }
+
+/* ============================================================
+   Enhanced Edit Building Modal (Admin Studio)
+   ============================================================ */
+.edit-bldg-modal {
+  max-width: 720px;
+  width: min(96vw, 720px);
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-card);
+}
+
+.edit-bldg-modal form {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+}
+
+.eb-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 18px 22px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+.eb-body {
+  padding: 16px 22px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  flex: 1;
+  min-height: 0;
+}
+
+.eb-section {
+  padding: 14px 16px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-surface);
+}
+
+.eb-section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 12px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+
+.eb-section-title {
+  margin: 0;
+  font-size: 0.86rem;
+  font-weight: 700;
+  color: var(--text-primary);
+  border-left: 3px solid var(--pink);
+  padding-left: 8px;
+}
+
+.eb-grid-2 {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.eb-grid-3 {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+}
+
+.eb-section .form-group {
+  margin-bottom: 10px;
+}
+
+.eb-loc-preview {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-card);
+}
+
+.eb-loc-preview.is-invalid {
+  border-color: var(--danger);
+  background: var(--danger-soft);
+}
+
+.eb-footer {
+  padding: 14px 22px;
+  border-top: 1px solid var(--border);
+  background: var(--bg-surface);
+  flex-shrink: 0;
+}
+
+@media (max-width: 640px) {
+  .eb-grid-2,
+  .eb-grid-3 {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .eb-header,
+  .eb-body,
+  .eb-footer {
+    padding-left: 14px;
+    padding-right: 14px;
+  }
+}

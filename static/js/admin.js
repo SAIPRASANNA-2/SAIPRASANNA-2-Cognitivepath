@@ -754,6 +754,139 @@
     return obj;
   }
 
+  const EB_ACC_FIELDS = [
+    { id: "edit-bldg-acc-entrances", label: "Accessible entrances" },
+    { id: "edit-bldg-acc-elevators", label: "Elevators & ramps" },
+    { id: "edit-bldg-acc-stairs", label: "Staircases" },
+    { id: "edit-bldg-acc-wheelchair", label: "Wheelchair accessibility" },
+    { id: "edit-bldg-acc-exits", label: "Emergency exits" },
+  ];
+  let editBldgInitialSnapshot = null;
+
+  function parseAccessibilityNotes(raw) {
+    const out = {
+      "edit-bldg-acc-entrances": "",
+      "edit-bldg-acc-elevators": "",
+      "edit-bldg-acc-stairs": "",
+      "edit-bldg-acc-wheelchair": "",
+      "edit-bldg-acc-exits": "",
+      "edit-bldg-acc": "",
+    };
+    const extra = [];
+    String(raw || "").split(/\r?\n/).forEach((line) => {
+      const trimmed = line.trim();
+      if (!trimmed) return;
+      const lower = trimmed.toLowerCase();
+      let matched = false;
+      for (const f of EB_ACC_FIELDS) {
+        const prefix = f.label.toLowerCase() + ":";
+        if (lower.startsWith(prefix)) {
+          out[f.id] = trimmed.slice(prefix.length).trim();
+          matched = true;
+          break;
+        }
+      }
+      if (!matched && lower.startsWith("additional notes:")) {
+        extra.push(trimmed.slice("additional notes:".length).trim());
+      } else if (!matched) {
+        extra.push(trimmed);
+      }
+    });
+    out["edit-bldg-acc"] = extra.filter(Boolean).join("\n");
+    return out;
+  }
+
+  function serializeAccessibilityNotes() {
+    const lines = [];
+    for (const f of EB_ACC_FIELDS) {
+      const val = (document.getElementById(f.id)?.value || "").trim();
+      if (val) lines.push(`${f.label}: ${val}`);
+    }
+    const extra = (document.getElementById("edit-bldg-acc")?.value || "").trim();
+    if (extra) lines.push(`Additional notes: ${extra}`);
+    return lines.join("\n");
+  }
+
+  function getEditBuildingSnapshot() {
+    return {
+      name: (document.getElementById("edit-bldg-name")?.value || "").trim(),
+      code: (document.getElementById("edit-bldg-code")?.value || "").trim().toUpperCase(),
+      organization: (document.getElementById("edit-bldg-org")?.value || "").trim(),
+      category: (document.getElementById("edit-bldg-cat")?.value || "").trim(),
+      city: (document.getElementById("edit-bldg-city")?.value || "").trim(),
+      state: (document.getElementById("edit-bldg-state")?.value || "").trim(),
+      country: (document.getElementById("edit-bldg-country")?.value || "").trim(),
+      address: (document.getElementById("edit-bldg-addr")?.value || "").trim(),
+      latitude: (document.getElementById("edit-bldg-lat")?.value || "").trim(),
+      longitude: (document.getElementById("edit-bldg-lon")?.value || "").trim(),
+      status: document.getElementById("edit-bldg-status")?.value || "draft",
+      is_demo: Boolean(document.getElementById("edit-bldg-demo")?.checked),
+      accessibility_notes: serializeAccessibilityNotes(),
+    };
+  }
+
+  function getEditBuildingChangedFields() {
+    if (!editBldgInitialSnapshot) return [];
+    const cur = getEditBuildingSnapshot();
+    const labels = {
+      name: "Building Name", code: "Unique Code", organization: "Organization",
+      category: "Category", city: "City", state: "State", country: "Country",
+      address: "Address", latitude: "Latitude", longitude: "Longitude",
+      status: "Status", is_demo: "Sample Building Flag", accessibility_notes: "Accessibility Information",
+    };
+    return Object.keys(labels).filter((k) => cur[k] !== editBldgInitialSnapshot[k]).map((k) => labels[k]);
+  }
+
+  function updateEditBuildingCoordsPreview() {
+    const box = document.getElementById("edit-bldg-loc-preview");
+    if (!box) return { valid: true };
+    const latRaw = (document.getElementById("edit-bldg-lat")?.value || "").trim();
+    const lonRaw = (document.getElementById("edit-bldg-lon")?.value || "").trim();
+    if (!latRaw && !lonRaw) {
+      box.classList.remove("is-invalid");
+      box.innerHTML = `<span class="text-xs text-muted">No new coordinates entered — existing saved coordinates will be preserved.</span>`;
+      return { valid: true };
+    }
+    const lat = Number(latRaw);
+    const lon = Number(lonRaw);
+    if (!latRaw || !lonRaw || !Number.isFinite(lat) || !Number.isFinite(lon)) {
+      box.classList.add("is-invalid");
+      box.innerHTML = `<span class="text-xs" style="color:var(--danger);">Enter both latitude and longitude as valid decimal numbers.</span>`;
+      return { valid: false, error: "Enter both latitude and longitude as valid decimal numbers." };
+    }
+    if (lat < -90 || lat > 90) {
+      box.classList.add("is-invalid");
+      box.innerHTML = `<span class="text-xs" style="color:var(--danger);">Latitude must be between -90 and 90.</span>`;
+      return { valid: false, error: "Latitude must be between -90 and 90." };
+    }
+    if (lon < -180 || lon > 180) {
+      box.classList.add("is-invalid");
+      box.innerHTML = `<span class="text-xs" style="color:var(--danger);">Longitude must be between -180 and 180.</span>`;
+      return { valid: false, error: "Longitude must be between -180 and 180." };
+    }
+    box.classList.remove("is-invalid");
+    const osmUrl = `https://www.openstreetmap.org/?mlat=${encodeURIComponent(lat)}&mlon=${encodeURIComponent(lon)}#map=17/${encodeURIComponent(lat)}/${encodeURIComponent(lon)}`;
+    box.innerHTML =
+      `<span class="text-xs mono">Preview: <strong>${lat.toFixed(6)}, ${lon.toFixed(6)}</strong> <span class="text-muted">(not auto-saved)</span></span>` +
+      `<a class="btn btn-outline btn-sm" href="${osmUrl}" target="_blank" rel="noopener noreferrer" style="padding:4px 10px;font-size:0.74rem;">OpenStreetMap Preview ↗</a>`;
+    return { valid: true };
+  }
+
+  function updateEditBuildingDirtyUI() {
+    const changed = getEditBuildingChangedFields();
+    const coordCheck = updateEditBuildingCoordsPreview();
+    const badge = document.getElementById("edit-bldg-dirty-badge");
+    const saveBtn = document.getElementById("edit-bldg-save");
+    const dirty = changed.length > 0;
+    if (badge) {
+      badge.className = `badge ${dirty ? "badge-amber" : "badge-grey"}`;
+      badge.textContent = dirty ? `${changed.length} unsaved change${changed.length === 1 ? "" : "s"}` : "No changes";
+    }
+    if (saveBtn) {
+      saveBtn.disabled = !dirty || !coordCheck.valid;
+    }
+  }
+
   function openEditBuilding(id) {
     const b = state.buildings.find((x) => x.id === id);
     if (!b) return;
@@ -768,13 +901,21 @@
     document.getElementById("edit-bldg-addr").value = b.address || "";
     document.getElementById("edit-bldg-lat").value = b.latitude ?? "";
     document.getElementById("edit-bldg-lon").value = b.longitude ?? "";
-    document.getElementById("edit-bldg-status").value = b.status || "active";
-    document.getElementById("edit-bldg-acc").value = b.accessibility_notes || "";
+    document.getElementById("edit-bldg-status").value = b.status || "draft";
     document.getElementById("edit-bldg-demo").checked = Boolean(b.is_demo);
+
+    const parsedAcc = parseAccessibilityNotes(b.accessibility_notes || "");
+    Object.entries(parsedAcc).forEach(([elId, val]) => {
+      const el = document.getElementById(elId);
+      if (el) el.value = val;
+    });
+
     const errBox = document.getElementById("edit-bldg-error");
     if (errBox) { errBox.style.display = "none"; errBox.innerHTML = ""; }
     const saveBtn = document.getElementById("edit-bldg-save");
-    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = "Save Changes"; }
+    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Save Changes"; }
+    editBldgInitialSnapshot = getEditBuildingSnapshot();
+    updateEditBuildingDirtyUI();
     document.getElementById("edit-bldg-modal").classList.add("open");
   }
 
@@ -1044,8 +1185,24 @@
       }
     });
 
-    document.getElementById("edit-bldg-cancel").addEventListener("click", () => {
+    const editForm = document.getElementById("form-edit-building");
+    if (editForm) {
+      editForm.addEventListener("input", updateEditBuildingDirtyUI);
+      editForm.addEventListener("change", updateEditBuildingDirtyUI);
+    }
+
+    const requestCloseEditModal = () => {
+      const changed = getEditBuildingChangedFields();
+      if (changed.length > 0 && !confirm("Discard unsaved building changes?")) return;
       document.getElementById("edit-bldg-modal").classList.remove("open");
+      editBldgInitialSnapshot = null;
+    };
+
+    document.getElementById("edit-bldg-cancel").addEventListener("click", requestCloseEditModal);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && document.getElementById("edit-bldg-modal")?.classList.contains("open")) {
+        requestCloseEditModal();
+      }
     });
 
     document.getElementById("form-edit-building").addEventListener("submit", async (e) => {
@@ -1067,20 +1224,36 @@
       if (saveBtn && saveBtn.disabled) return;
       if (errBox) { errBox.style.display = "none"; errBox.innerHTML = ""; }
 
-      const body = formToJson(e.target);
-      const id = Number(body.id);
+      const id = Number(document.getElementById("edit-bldg-id")?.value);
       if (!Number.isInteger(id) || id <= 0) {
         showErr("Missing valid building ID. Close and reopen the modal.");
         return;
       }
-      delete body.id;
-      body.name = String(body.name || "").trim();
-      body.code = String(body.code || "").trim().toUpperCase();
-      if (!body.name || !body.code) {
-        showErr("Building name and code are required.");
+
+      const snap = getEditBuildingSnapshot();
+      if (!snap.name || !snap.code) {
+        showErr("Building name and unique code are required.");
         return;
       }
-      body.strict_publish = body.status === "active";
+      const coordCheck = updateEditBuildingCoordsPreview();
+      if (!coordCheck.valid) {
+        showErr(coordCheck.error || "Invalid coordinates.");
+        return;
+      }
+      const changed = getEditBuildingChangedFields();
+      if (!changed.length) {
+        updateEditBuildingDirtyUI();
+        return;
+      }
+
+      const confirmMsg =
+        `Save changes to "${snap.name}"?\n\nModified fields:\n- ${changed.join("\n- ")}` +
+        (snap.status === "active" && editBldgInitialSnapshot && editBldgInitialSnapshot.status !== "active"
+          ? "\n\nNote: Changing status to Active requires full validation before publishing."
+          : "");
+      if (!confirm(confirmMsg)) return;
+
+      const body = { ...snap, strict_publish: snap.status === "active" };
 
       if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Saving…"; }
       if (cancelBtn) cancelBtn.disabled = true;
@@ -1097,12 +1270,14 @@
 
       if (res && res.ok && res.data && res.data.id) {
         document.getElementById("edit-bldg-modal").classList.remove("open");
+        editBldgInitialSnapshot = null;
         const warns = res.data.validation && res.data.validation.warnings;
         CP.toast(warns && warns.length ? `Building updated (${warns.length} validation warning(s)).` : "Building updated successfully.");
         await loadOverview();
       } else {
         const warns = (res && res.data && res.data.validation && res.data.validation.warnings) || [];
         showErr((res && res.data && res.data.error) || "Failed to update building.", warns);
+        updateEditBuildingDirtyUI();
       }
     });
 

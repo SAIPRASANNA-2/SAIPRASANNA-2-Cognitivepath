@@ -785,40 +785,121 @@
 {% block scripts %}
 <!-- Edit Building Modal -->
 <div id="edit-bldg-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="edit-bldg-title">
-  <div class="modal">
-    <h2 id="edit-bldg-title" class="card-title mb-3">Edit Building</h2>
-    <form id="form-edit-building">
+  <div class="modal edit-bldg-modal">
+    <div class="eb-header">
+      <div>
+        <div class="page-eyebrow" style="margin-bottom:2px;">Building Configuration</div>
+        <h2 id="edit-bldg-title" class="card-title" style="margin:0;">Edit Building</h2>
+      </div>
+      <span id="edit-bldg-dirty-badge" class="badge badge-grey">No changes</span>
+    </div>
+
+    <form id="form-edit-building" novalidate>
       <input type="hidden" name="id" id="edit-bldg-id" />
-      <div class="form-row">
-        <div class="form-group"><label class="form-label">Name</label><input class="form-control" name="name" id="edit-bldg-name" required /></div>
-        <div class="form-group"><label class="form-label">Code</label><input class="form-control" name="code" id="edit-bldg-code" required /></div>
+
+      <div class="eb-body">
+        <!-- Section 1: Building Identity -->
+        <section class="eb-section" aria-labelledby="eb-sec-identity">
+          <div class="eb-section-head">
+            <h3 id="eb-sec-identity" class="eb-section-title">Building Identity</h3>
+            <span class="badge badge-navy" style="font-size:0.65rem;">Core Record</span>
+          </div>
+          <div class="eb-grid-2">
+            <div class="form-group"><label class="form-label" for="edit-bldg-name">Building Name *</label><input class="form-control" name="name" id="edit-bldg-name" required /></div>
+            <div class="form-group"><label class="form-label" for="edit-bldg-code">Unique Code *</label><input class="form-control mono" name="code" id="edit-bldg-code" required /></div>
+          </div>
+          <div class="eb-grid-2">
+            <div class="form-group"><label class="form-label" for="edit-bldg-org">Organization</label><input class="form-control" name="organization" id="edit-bldg-org" /></div>
+            <div class="form-group"><label class="form-label" for="edit-bldg-cat">Category</label><input class="form-control" name="category" id="edit-bldg-cat" list="adm-categories-dl" /></div>
+          </div>
+          <datalist id="adm-categories-dl"></datalist>
+          <div class="eb-grid-3">
+            <div class="form-group"><label class="form-label" for="edit-bldg-city">City</label><input class="form-control" name="city" id="edit-bldg-city" list="adm-cities-dl" /></div>
+            <div class="form-group"><label class="form-label" for="edit-bldg-state">State</label><input class="form-control" name="state" id="edit-bldg-state" list="adm-states-dl" /></div>
+            <div class="form-group"><label class="form-label" for="edit-bldg-country">Country</label><input class="form-control" name="country" id="edit-bldg-country" list="adm-countries-dl" /></div>
+          </div>
+          <div class="form-group" style="margin-bottom:0;"><label class="form-label" for="edit-bldg-addr">Address</label><input class="form-control" name="address" id="edit-bldg-addr" /></div>
+        </section>
+
+        <!-- Section 2: Location & Operational Settings -->
+        <section class="eb-section" aria-labelledby="eb-sec-ops">
+          <div class="eb-section-head">
+            <h3 id="eb-sec-ops" class="eb-section-title">Location &amp; Operational Settings</h3>
+            <span class="badge badge-amber" style="font-size:0.65rem;">Editable</span>
+          </div>
+          <div class="eb-grid-3">
+            <div class="form-group">
+              <label class="form-label" for="edit-bldg-lat">Latitude</label>
+              <input class="form-control mono" type="number" step="any" min="-90" max="90" name="latitude" id="edit-bldg-lat" placeholder="-90 to 90" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-bldg-lon">Longitude</label>
+              <input class="form-control mono" type="number" step="any" min="-180" max="180" name="longitude" id="edit-bldg-lon" placeholder="-180 to 180" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-bldg-status">Status</label>
+              <select class="form-control" name="status" id="edit-bldg-status">
+                <option value="draft">Draft (In Setup)</option>
+                <option value="active">Active (Published)</option>
+                <option value="archived">Archived</option>
+              </select>
+            </div>
+          </div>
+          <div id="edit-bldg-loc-preview" class="eb-loc-preview">
+            <span class="text-xs text-muted">Enter valid latitude and longitude to preview on OpenStreetMap.</span>
+          </div>
+          <div class="text-xs text-muted mt-2">Status remains <strong>Draft</strong> until indoor and outdoor navigation configuration is verified and you explicitly publish.</div>
+          <label class="checkbox-row mt-2"><input type="checkbox" name="is_demo" id="edit-bldg-demo" /><span>Mark as sample building</span></label>
+        </section>
+
+        <!-- Section 3: Structured Accessibility Information -->
+        <section class="eb-section" aria-labelledby="eb-sec-acc">
+          <div class="eb-section-head">
+            <h3 id="eb-sec-acc" class="eb-section-title">Accessibility Information</h3>
+            <span class="badge badge-grey" style="font-size:0.65rem;">Structured Notes</span>
+          </div>
+          <div class="eb-grid-2">
+            <div class="form-group">
+              <label class="form-label" for="edit-bldg-acc-entrances">Accessible Entrances</label>
+              <input class="form-control" id="edit-bldg-acc-entrances" placeholder="e.g. Main north gate step-free entrance" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-bldg-acc-elevators">Elevators &amp; Ramps</label>
+              <input class="form-control" id="edit-bldg-acc-elevators" placeholder="e.g. None verified yet / Ramp at entrance" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-bldg-acc-stairs">Staircase Availability</label>
+              <input class="form-control" id="edit-bldg-acc-stairs" placeholder="e.g. Left, Right & Back staircases (L0–L6)" />
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="edit-bldg-acc-wheelchair">Wheelchair Accessibility</label>
+              <input class="form-control" id="edit-bldg-acc-wheelchair" list="eb-wheelchair-dl" placeholder="e.g. Not verified yet" />
+              <datalist id="eb-wheelchair-dl">
+                <option value="Not verified yet">
+                <option value="Full step-free access">
+                <option value="Partial (ground floor only)">
+                <option value="Staircase-only (no step-free multi-floor route)">
+                <option value="Not wheelchair accessible">
+              </datalist>
+            </div>
+          </div>
+          <div class="form-group">
+            <label class="form-label" for="edit-bldg-acc-exits">Emergency Exits</label>
+            <input class="form-control" id="edit-bldg-acc-exits" placeholder="e.g. Ground floor east & west exits" />
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="edit-bldg-acc">Additional Accessibility Information</label>
+            <textarea class="form-control" id="edit-bldg-acc" rows="2" placeholder="Braille signage, tactile paving, caregiver notes, or pending verification details…"></textarea>
+          </div>
+        </section>
       </div>
-      <div class="form-row">
-        <div class="form-group"><label class="form-label">Organization</label><input class="form-control" name="organization" id="edit-bldg-org" /></div>
-        <div class="form-group"><label class="form-label">Category</label><input class="form-control" name="category" id="edit-bldg-cat" list="adm-categories-dl" /></div>
-      </div>
-      <datalist id="adm-categories-dl"></datalist>
-      <div class="form-row-3">
-        <div class="form-group"><label class="form-label">City</label><input class="form-control" name="city" id="edit-bldg-city" list="adm-cities-dl" /></div>
-        <div class="form-group"><label class="form-label">State</label><input class="form-control" name="state" id="edit-bldg-state" list="adm-states-dl" /></div>
-        <div class="form-group"><label class="form-label">Country</label><input class="form-control" name="country" id="edit-bldg-country" list="adm-countries-dl" /></div>
-      </div>
-      <div class="form-group"><label class="form-label">Address</label><input class="form-control" name="address" id="edit-bldg-addr" /></div>
-      <div class="form-row-3">
-        <div class="form-group"><label class="form-label">Latitude</label><input class="form-control" type="number" step="any" name="latitude" id="edit-bldg-lat" /></div>
-        <div class="form-group"><label class="form-label">Longitude</label><input class="form-control" type="number" step="any" name="longitude" id="edit-bldg-lon" /></div>
-        <div class="form-group"><label class="form-label">Status</label>
-          <select class="form-control" name="status" id="edit-bldg-status">
-            <option value="active">Active</option><option value="draft">Draft</option><option value="archived">Archived</option>
-          </select>
+
+      <div class="eb-footer">
+        <div id="edit-bldg-error" class="alert alert-danger mb-2 text-xs" style="display:none;" role="alert"></div>
+        <div class="flex justify-between items-center gap-2">
+          <button id="edit-bldg-cancel" class="btn btn-outline" type="button">Cancel</button>
+          <button id="edit-bldg-save" class="btn btn-primary" type="submit" disabled>Save Changes</button>
         </div>
-      </div>
-      <div class="form-group"><label class="form-label">Accessibility Notes</label><input class="form-control" name="accessibility_notes" id="edit-bldg-acc" /></div>
-      <label class="checkbox-row mb-3"><input type="checkbox" name="is_demo" id="edit-bldg-demo" /><span>Mark as sample building</span></label>
-      <div id="edit-bldg-error" class="alert alert-danger mb-3 text-xs" style="display:none;" role="alert"></div>
-      <div class="flex justify-between gap-2">
-        <button id="edit-bldg-cancel" class="btn btn-outline" type="button">Cancel</button>
-        <button id="edit-bldg-save" class="btn btn-primary" type="submit">Save Changes</button>
       </div>
     </form>
   </div>
@@ -848,6 +929,6 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229n"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229o"></script>
 <script src="{{ url_for('static', filename='js/floor_editor.js') }}?v=20261229b"></script>
 {% endblock %}
