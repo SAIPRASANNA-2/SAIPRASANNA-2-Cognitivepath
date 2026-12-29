@@ -20,14 +20,13 @@
 
   function populateLanguages(selectedLang = "en") {
     const installed = new Set();
-    if ("speechSynthesis" in window) {
-      (window.speechSynthesis.getVoices() || []).forEach((v) => {
-        if (v.lang) installed.add(window.CP_ALERTS.baseLang(v.lang));
-      });
-    }
+    const list = window.CPVoice ? window.CPVoice.getVoices() : ("speechSynthesis" in window ? (window.speechSynthesis.getVoices() || []) : []);
+    list.forEach((v) => {
+      if (v.lang) installed.add(window.CP_ALERTS.baseLang(v.lang));
+    });
     const opts = PRIORITY_LANGS.map((l) => ({
       code: l.code,
-      label: `${l.label}${installed.size && !installed.has(l.code) ? " — voice not installed" : ""}`,
+      label: `${l.label}${installed.size && !installed.has(l.code) ? " — no voice installed" : ""}`,
     }));
     installed.forEach((code) => {
       if (!PRIORITY_LANGS.some((p) => p.code === code)) {
@@ -39,8 +38,18 @@
     ).join("");
   }
 
+  function updateMuteButton() {
+    const btn = el("cg-voice-mute");
+    if (!btn || !window.CPVoice) return;
+    const muted = window.CPVoice.getPrefs().muted;
+    btn.textContent = muted ? "🔇 Unmute" : "🔊 Mute";
+    btn.setAttribute("aria-pressed", String(muted));
+  }
+
   function populateVoices(selectedLang, selectedVoiceKey = "") {
-    const st = window.CP_ALERTS.getVoiceStatus(selectedLang, selectedVoiceKey);
+    const st = window.CPVoice
+      ? window.CPVoice.resolveVoice(selectedLang, selectedVoiceKey)
+      : window.CP_ALERTS.getVoiceStatus(selectedLang, selectedVoiceKey);
     const warn = el("cg-voice-warn");
     const active = el("cg-voice-active");
     const sel = el("cg-voice");
@@ -52,29 +61,46 @@
       testBtn.disabled = true;
       warn.style.display = "flex";
       warn.textContent = st.message;
-      active.textContent = "";
+      active.textContent = "Speech synthesis unavailable in this browser.";
       return;
     }
 
     if (!st.available) {
       sel.innerHTML = `<option value="">No voice installed for ${CP.escapeHtml(window.CP_ALERTS.getLanguageLabel(selectedLang))}</option>`;
       sel.disabled = true;
-      testBtn.disabled = true;
+      testBtn.disabled = false; // Allow Test Voice to wait for async voices & report honestly
       warn.style.display = "flex";
       warn.textContent = st.message;
-      active.textContent = "Will NOT silently switch languages.";
+      active.textContent = "Unavailable — will NOT silently switch languages.";
       return;
     }
 
     sel.disabled = false;
     testBtn.disabled = false;
-    warn.style.display = "none";
     const chosenKey = window.CP_ALERTS.makeVoiceKey(st.voice);
     sel.innerHTML = st.matches.map((v) => {
       const k = window.CP_ALERTS.makeVoiceKey(v);
-      return `<option value="${CP.escapeHtml(k)}" ${k === chosenKey ? "selected" : ""}>${CP.escapeHtml(v.name)} (${CP.escapeHtml(v.lang)})</option>`;
+      const tag = v.localService ? "Local" : "Online";
+      return `<option value="${CP.escapeHtml(k)}" ${k === chosenKey ? "selected" : ""}>${CP.escapeHtml(v.name)} (${CP.escapeHtml(v.lang)} · ${tag})</option>`;
     }).join("");
-    active.textContent = `Active: ${st.voice.name} (${st.voice.lang})`;
+
+    if (st.usedFallback && st.fallbackReason) {
+      warn.style.display = "flex";
+      warn.textContent = st.fallbackReason;
+    } else {
+      warn.style.display = "none";
+    }
+
+    // Never display a voice as "Active" unless playback has actually started & been verified!
+    const lastV = window.CPVoice ? window.CPVoice.getLastVerified() : null;
+    if (lastV && lastV.voiceKey === chosenKey && lastV.ok) {
+      active.textContent = `Verified & ready: ${st.voice.name} (${st.voice.lang})`;
+    } else if (lastV && lastV.voiceKey === chosenKey && !lastV.ok) {
+      active.textContent = `Last test failed (${lastV.error || "error"}). Try another voice or Test Voice again.`;
+    } else {
+      active.textContent = `Available (not tested yet): ${st.voice.name} (${st.voice.lang})`;
+    }
+    updateMuteButton();
   }
 
   function applySettingsToForm(s) {
@@ -121,6 +147,14 @@
     if (res.ok) {
       applySettingsToForm(res.data.settings);
       // Sync voice prefs into navigation.js localStorage as well so both pages share the exact mother-tongue voice!
+    if (window.CPVoice) {
+      window.CPVoice.savePrefs({
+        language: payload.preferred_language,
+        voiceKey: payload.preferred_voice_key,
+        rate: payload.voice_rate,
+        volume: payload.voice_volume,
+      });
+    } else {
       try {
         const existing = JSON.parse(localStorage.getItem("cp_voice_prefs_v2") || "{}");
         localStorage.setItem(
@@ -134,6 +168,7 @@
           })
         );
       } catch (_) {}
+    }
       await window.CP_ALERTS.reload();
       el("cg-settings-status").className = "badge badge-teal";
       el("cg-settings-status").textContent = "Saved";
@@ -314,13 +349,20 @@
     await Promise.all([loadReminders(), loadHistory()]);
     updateNotifBtn();
 
-    if ("speechSynthesis" in window) {
-      window.speechSynthesis.onvoiceschanged = () => {
+    if (window.CPVoice) {
+      window.CPVoice.onVoicesReady(() => {
         const curLang = el("cg-lang").value || (state.settings && state.settings.preferred_language) || "en";
         const curVoice = el("cg-voice").value || (state.settings && state.settings.preferred_voice_key) || "";
         populateLanguages(curLang);
         populateVoices(curLang, curVoice);
-      };
+      });
+    } else if ("speechSynthesis" in window) {
+      window.speechSynthesis.addEventListener("voiceschanged", () => {
+        const curLang = el("cg-lang").value || (state.settings && state.settings.preferred_language) || "en";
+        const curVoice = el("cg-voice").value || (state.settings && state.settings.preferred_voice_key) || "";
+        populateLanguages(curLang);
+        populateVoices(curLang, curVoice);
+      });
     }
 
     el("cg-settings-form").addEventListener("submit", saveSettings);
@@ -333,17 +375,39 @@
       el("cg-buzzer-vol-val").textContent = `${Math.round(Number(e.target.value) * 100)}%`;
     });
     el("cg-voice-rate").addEventListener("input", (e) => {
-      el("cg-voice-rate-val").textContent = `${Number(e.target.value).toFixed(2)}×`;
+      const val = Number(e.target.value);
+      el("cg-voice-rate-val").textContent = `${val.toFixed(2)}×`;
+      if (window.CPVoice) window.CPVoice.savePrefs({ rate: val });
     });
     el("cg-voice-vol").addEventListener("input", (e) => {
-      el("cg-voice-vol-val").textContent = `${Math.round(Number(e.target.value) * 100)}%`;
+      const val = Number(e.target.value);
+      el("cg-voice-vol-val").textContent = `${Math.round(val * 100)}%`;
+      if (window.CPVoice) window.CPVoice.savePrefs({ volume: val });
     });
     el("cg-lang").addEventListener("change", () => {
-      populateVoices(el("cg-lang").value, "");
+      const lang = el("cg-lang").value;
+      if (window.CPVoice) window.CPVoice.savePrefs({ language: lang, voiceKey: "" });
+      populateVoices(lang, "");
     });
     el("cg-voice").addEventListener("change", () => {
-      const st = window.CP_ALERTS.getVoiceStatus(el("cg-lang").value, el("cg-voice").value);
-      if (st.voice) el("cg-voice-active").textContent = `Active: ${st.voice.name} (${st.voice.lang})`;
+      const vKey = el("cg-voice").value;
+      if (window.CPVoice) window.CPVoice.savePrefs({ language: el("cg-lang").value, voiceKey: vKey });
+      populateVoices(el("cg-lang").value, vKey);
+    });
+    el("cg-voice-mute")?.addEventListener("click", () => {
+      if (!window.CPVoice) return;
+      const muted = window.CPVoice.toggleMute();
+      updateMuteButton();
+      CP.toast(muted ? "Voice guidance muted." : "Voice guidance unmuted.");
+    });
+    el("cg-voice-stop")?.addEventListener("click", () => {
+      if (window.CPVoice) window.CPVoice.stop();
+      CP.toast("Speech stopped.");
+    });
+    el("cg-voice-repeat")?.addEventListener("click", async () => {
+      if (!window.CPVoice) return;
+      const r = await window.CPVoice.repeatLast();
+      if (!r.started) CP.toast(r.reason || "No previous instruction to repeat.", "warn");
     });
     el("cg-test-buzzer").addEventListener("click", () => {
       const vol = el("cg-buzzer-vol").value === "" ? 0.85 : Number(el("cg-buzzer-vol").value);
@@ -353,17 +417,63 @@
       else if (res.reason === "zero_volume") CP.toast("Buzzer volume is set to 0%. Move the slider up to hear it.", "warn");
       else CP.toast(`Buzzer unavailable: ${res.reason}`, "warn");
     });
-    el("cg-test-voice").addEventListener("click", () => {
+    el("cg-test-voice").addEventListener("click", async () => {
+      const btn = el("cg-test-voice");
+      const active = el("cg-voice-active");
+      const warn = el("cg-voice-warn");
       const lang = el("cg-lang").value || "en";
-      const pack = window.CP_ALERTS.MOTHER_TONGUE_TEXT[lang] || window.CP_ALERTS.MOTHER_TONGUE_TEXT.en;
-      const res = window.CP_ALERTS.speakMotherTongue(pack.test, {
-        language: lang,
-        voiceKey: el("cg-voice").disabled ? "" : el("cg-voice").value,
-        rate: Number(el("cg-voice-rate").value || 0.95),
-        volume: Number(el("cg-voice-vol").value || 1.0),
-      });
-      if (res.ok) CP.toast(`Speaking test in ${res.voice} (${res.lang}).`);
-      else CP.toast(res.reason, "warn");
+      const voiceKey = el("cg-voice").disabled ? "" : el("cg-voice").value;
+      const rate = Number(el("cg-voice-rate").value || 0.95);
+      const volume = Number(el("cg-voice-vol").value || 1.0);
+
+      btn.disabled = true;
+      btn.textContent = "Testing…";
+      active.textContent = "Waiting for browser voices & audio start…";
+      warn.style.display = "none";
+
+      let res;
+      if (window.CPVoice) {
+        window.CPVoice.savePrefs({ language: lang, voiceKey, rate, volume });
+        res = await window.CPVoice.testVoice({
+          language: lang,
+          voiceKey,
+          rate,
+          volume,
+          onStart: (info) => {
+            active.textContent = `Speaking: ${info.voice} (${info.lang})${info.usedFallback ? " [fallback]" : ""}`;
+          },
+          onEnd: (info) => {
+            active.textContent = `Verified & ready: ${info.voice} (${info.lang})`;
+          },
+          onError: (info) => {
+            active.textContent = `Playback failed: ${info.error}`;
+          },
+        });
+      } else {
+        const pack = window.CP_ALERTS.MOTHER_TONGUE_TEXT[lang] || window.CP_ALERTS.MOTHER_TONGUE_TEXT.en;
+        res = window.CP_ALERTS.speakMotherTongue(pack.test, { language: lang, voiceKey, rate, volume, ignoreMute: true });
+        res = { started: Boolean(res.ok), ...res };
+      }
+
+      btn.disabled = false;
+      btn.textContent = "Test Voice";
+
+      if (res && res.started) {
+        populateLanguages(lang);
+        if (res.usedFallback && res.fallbackReason) {
+          warn.style.display = "flex";
+          warn.textContent = res.fallbackReason;
+          CP.toast(res.fallbackReason, "warn");
+        } else {
+          CP.toast(`Voice playback confirmed: ${res.voice} (${res.lang}).`);
+        }
+      } else {
+        const msg = (res && res.reason) || "Voice playback did not start.";
+        warn.style.display = "flex";
+        warn.textContent = msg;
+        active.textContent = "Not verified — playback failed or voice unavailable.";
+        CP.toast(msg, "error");
+      }
     });
 
     el("cg-enable-notif-btn").addEventListener("click", async () => {

@@ -1,0 +1,501 @@
+/* CognitivePath — Centralized Reliable Voice & Text-to-Speech Service
+ * Shared across Dashboard, Indoor/Outdoor Navigation, Ask/Go, Alerts, and Family Support.
+ * - Handles async voice loading (voiceschanged + brief retry polling) without clobbering listeners.
+ * - Prevents overlapping speech & Chromium utterance garbage collection.
+ * - Never claims playback succeeded until browser fires utterance.onstart.
+ * - Supports same-language fallback (e.g. alternate Telugu voice) when an online voice fails,
+ *   and honestly warns when no voice exists for the requested language.
+ */
+window.CPVoice = (function () {
+  const PREFS_KEY = "cp_voice_prefs_v2";
+  const DEFAULT_PREFS = {
+    language: "en",
+    voiceKey: "",
+    rate: 0.95,
+    volume: 1.0,
+    muted: false,
+  };
+
+  const SAMPLE_TEXT = {
+    en: "CognitivePath voice guidance is ready. Everything sounds calm and clear.",
+    te: "కాగ్నిటివ్‌పాత్ వాయిస్ గైడెన్స్ సిద్ధంగా ఉంది. స్పష్టంగా మరియు ప్రశాంతంగా ఉంది.",
+    ta: "காக்னிட்டிவ்பாத் குரல் வழிகாட்டுதல் தயாராக உள்ளது. அமைதியாகவும் தெளிவாகவும் கேட்கிறது.",
+    hi: "कॉग्निटिवपाथ वॉयस गाइडेंस तैयार है। आवाज़ शांत और स्पष्ट है।",
+  };
+
+  const LANG_LABELS = {
+    en: "English",
+    te: "Telugu (తెలుగు)",
+    ta: "Tamil (தமிழ்)",
+    hi: "Hindi (हिन्दी)",
+  };
+
+  let speechSeq = 0;
+  let speakTimer = null;
+  let startWatchdog = null;
+  let activeUtterance = null; // keep strong ref to prevent Chromium GC cutoff
+  let lastInstruction = null; // { text, language, voiceKey, ts }
+  let lastVerified = null;    // { voiceKey, name, lang, ok, ts }
+  let speaking = false;
+  let voicesListenerAttached = false;
+  const readyCallbacks = new Set();
+
+  function isSupported() {
+    return typeof window !== "undefined" &&
+      "speechSynthesis" in window &&
+      "SpeechSynthesisUtterance" in window;
+  }
+
+  function baseLang(tag) {
+    return String(tag || "").toLowerCase().replace("_", "-").split("-")[0] || "en";
+  }
+
+  function makeVoiceKey(v) {
+    if (!v) return "";
+    return `${v.voiceURI || ""}||${v.name || ""}||${v.lang || ""}`;
+  }
+
+  function getLanguageLabel(code) {
+    const c = baseLang(code);
+    if (LANG_LABELS[c]) return LANG_LABELS[c];
+    try {
+      if (typeof Intl !== "undefined" && Intl.DisplayNames) {
+        return new Intl.DisplayNames(["en"], { type: "language" }).of(c) || c.toUpperCase();
+      }
+    } catch (_) {}
+    return c.toUpperCase();
+  }
+
+  function getPrefs() {
+    try {
+      const raw = JSON.parse(localStorage.getItem(PREFS_KEY) || "{}");
+      return {
+        language: baseLang(raw.language || DEFAULT_PREFS.language),
+        voiceKey: typeof raw.voiceKey === "string" ? raw.voiceKey : "",
+        rate: Number.isFinite(Number(raw.rate)) ? Math.max(0.6, Math.min(1.5, Number(raw.rate))) : DEFAULT_PREFS.rate,
+        volume: Number.isFinite(Number(raw.volume)) ? Math.max(0, Math.min(1, Number(raw.volume))) : DEFAULT_PREFS.volume,
+        muted: Boolean(raw.muted),
+      };
+    } catch (_) {
+      return { ...DEFAULT_PREFS };
+    }
+  }
+
+  function savePrefs(partial = {}) {
+    const next = { ...getPrefs(), ...partial };
+    next.language = baseLang(next.language || "en");
+    next.rate = Math.max(0.6, Math.min(1.5, Number(next.rate) || 0.95));
+    next.volume = Math.max(0, Math.min(1, Number.isFinite(Number(next.volume)) ? Number(next.volume) : 1.0));
+    next.muted = Boolean(next.muted);
+    next.voiceKey = typeof next.voiceKey === "string" ? next.voiceKey : "";
+    try {
+      localStorage.setItem(PREFS_KEY, JSON.stringify(next));
+    } catch (_) {}
+    try {
+      window.dispatchEvent(new CustomEvent("cp:voice-prefs", { detail: next }));
+    } catch (_) {}
+    return next;
+  }
+
+  function getVoices() {
+    if (!isSupported()) return [];
+    try {
+      return window.speechSynthesis.getVoices() || [];
+    } catch (_) {
+      return [];
+    }
+  }
+
+  function attachVoicesListener() {
+    if (!isSupported() || voicesListenerAttached) return;
+    voicesListenerAttached = true;
+    const notify = () => {
+      const list = getVoices();
+      readyCallbacks.forEach((cb) => {
+        try { cb(list); } catch (_) {}
+      });
+    };
+    try {
+      if (typeof window.speechSynthesis.addEventListener === "function") {
+        window.speechSynthesis.addEventListener("voiceschanged", notify);
+      } else {
+        const prev = window.speechSynthesis.onvoiceschanged;
+        window.speechSynthesis.onvoiceschanged = () => {
+          if (typeof prev === "function") prev();
+          notify();
+        };
+      }
+    } catch (_) {}
+  }
+
+  function onVoicesReady(cb) {
+    if (typeof cb !== "function") return () => {};
+    attachVoicesListener();
+    readyCallbacks.add(cb);
+    const now = getVoices();
+    if (now.length) {
+      try { cb(now); } catch (_) {}
+    }
+    return () => readyCallbacks.delete(cb);
+  }
+
+  function waitForVoices(timeoutMs = 2500) {
+    if (!isSupported()) return Promise.resolve([]);
+    attachVoicesListener();
+    const current = getVoices();
+    if (current.length) return Promise.resolve(current);
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = (list) => {
+        if (done) return;
+        done = true;
+        clearTimeout(tTimer);
+        clearInterval(pTimer);
+        unsub();
+        resolve(list || getVoices());
+      };
+      const unsub = onVoicesReady((list) => {
+        if (list && list.length) finish(list);
+      });
+      const pTimer = setInterval(() => {
+        const list = getVoices();
+        if (list.length) finish(list);
+      }, 150);
+      const tTimer = setTimeout(() => finish(getVoices()), timeoutMs);
+    });
+  }
+
+  function rankVoice(v, preferredLangFull = "") {
+    let score = 0;
+    const vLang = String(v.lang || "").toLowerCase().replace("_", "-");
+    if (preferredLangFull && vLang === preferredLangFull) score += 20;
+    if (vLang.endsWith("-in")) score += 6;
+    if (v.default) score += 3;
+    if (v.localService) score += 2; // local voices don't hang offline
+    return score;
+  }
+
+  function resolveVoice(langCode = null, voiceKey = null, excludeKeys = null) {
+    if (!isSupported()) {
+      return {
+        supported: false,
+        available: false,
+        voice: null,
+        matches: [],
+        usedFallback: false,
+        fallbackReason: "",
+        message: "Web Speech API is not supported in this browser.",
+      };
+    }
+    const prefs = getPrefs();
+    const rawLang = String(langCode || prefs.language || "en").toLowerCase().replace("_", "-");
+    const lang = baseLang(rawLang);
+    const desiredKey = voiceKey !== null ? String(voiceKey || "") : prefs.voiceKey;
+    const excluded = excludeKeys instanceof Set ? excludeKeys : new Set();
+
+    const all = getVoices();
+    const matches = all.filter((v) => baseLang(v.lang) === lang);
+    if (!matches.length) {
+      return {
+        supported: true,
+        available: false,
+        voice: null,
+        matches: [],
+        usedFallback: false,
+        fallbackReason: "",
+        message: all.length
+          ? `No voice installed for ${getLanguageLabel(lang)} in this browser.`
+          : `No browser voices returned yet for ${getLanguageLabel(lang)}. Wait a moment or check browser speech settings.`,
+      };
+    }
+
+    const eligible = matches.filter((v) => !excluded.has(makeVoiceKey(v)));
+    const exact = desiredKey ? eligible.find((v) => makeVoiceKey(v) === desiredKey) : null;
+    if (exact) {
+      return {
+        supported: true,
+        available: true,
+        voice: exact,
+        matches,
+        usedFallback: false,
+        fallbackReason: "",
+        message: "",
+      };
+    }
+
+    const sorted = (eligible.length ? eligible : matches).slice().sort(
+      (a, b) => rankVoice(b, rawLang.includes("-") ? rawLang : "") - rankVoice(a, rawLang.includes("-") ? rawLang : "")
+    );
+    const chosen = sorted[0];
+    const usedFallback = Boolean(desiredKey) && makeVoiceKey(chosen) !== desiredKey;
+    const fallbackReason = usedFallback
+      ? `Selected voice is unavailable; using ${chosen.name} (${chosen.lang}).`
+      : "";
+    return {
+      supported: true,
+      available: true,
+      voice: chosen,
+      matches,
+      usedFallback,
+      fallbackReason,
+      message: fallbackReason,
+    };
+  }
+
+  function clearTimers() {
+    if (speakTimer) { clearTimeout(speakTimer); speakTimer = null; }
+    if (startWatchdog) { clearTimeout(startWatchdog); startWatchdog = null; }
+  }
+
+  function stop() {
+    speechSeq += 1;
+    clearTimers();
+    activeUtterance = null;
+    speaking = false;
+    if (isSupported()) {
+      try { window.speechSynthesis.cancel(); } catch (_) {}
+    }
+    try {
+      window.dispatchEvent(new CustomEvent("cp:voice-state", { detail: { state: "stopped" } }));
+    } catch (_) {}
+  }
+
+  function speakInternal(text, opts, attemptExclude, resolvePromise) {
+    const prefs = getPrefs();
+    const cleanText = String(text || "").trim();
+    if (!cleanText) {
+      if (opts.onError) opts.onError({ error: "empty", reason: "No instruction text to speak." });
+      resolvePromise({ started: false, ok: false, error: "empty", reason: "No instruction text to speak." });
+      return;
+    }
+    if (prefs.muted && !opts.ignoreMute) {
+      resolvePromise({ started: false, ok: false, error: "muted", reason: "Voice guidance is muted." });
+      return;
+    }
+    if (!isSupported()) {
+      const msg = "Web Speech API is not supported in this browser.";
+      if (opts.onError) opts.onError({ error: "unsupported", reason: msg });
+      resolvePromise({ started: false, ok: false, error: "unsupported", reason: msg });
+      return;
+    }
+
+    const lang = opts.language || prefs.language || "en";
+    const key = opts.voiceKey !== undefined ? opts.voiceKey : prefs.voiceKey;
+    const st = resolveVoice(lang, key, attemptExclude);
+    if (!st.available || !st.voice) {
+      if (opts.onError) opts.onError({ error: "no_voice", reason: st.message });
+      resolvePromise({ started: false, ok: false, error: "no_voice", reason: st.message });
+      return;
+    }
+
+    const rate = Math.max(0.6, Math.min(1.5, Number(opts.rate ?? prefs.rate ?? 0.95)));
+    const volume = Math.max(0, Math.min(1, Number.isFinite(Number(opts.volume)) ? Number(opts.volume) : prefs.volume));
+    const chosenVoice = st.voice;
+    const chosenKey = makeVoiceKey(chosenVoice);
+    const mySeq = ++speechSeq;
+
+    lastInstruction = {
+      text: cleanText,
+      language: lang,
+      voiceKey: key,
+      ts: Date.now(),
+    };
+
+    clearTimers();
+    try { window.speechSynthesis.cancel(); } catch (_) {}
+
+    // Small settle delay prevents Chromium/Edge online voices from dropping queued speech after cancel()
+    speakTimer = setTimeout(() => {
+      if (mySeq !== speechSeq) return;
+      try {
+        if (window.speechSynthesis.paused) {
+          window.speechSynthesis.resume();
+        }
+        const utter = new SpeechSynthesisUtterance(cleanText);
+        utter.voice = chosenVoice;
+        utter.lang = chosenVoice.lang || lang;
+        utter.rate = rate;
+        utter.volume = volume;
+        utter.pitch = 1.0;
+        activeUtterance = utter;
+
+        let started = false;
+        let settled = false;
+
+        const maybeRetryFallback = (errCode, errReason) => {
+          if (settled || mySeq !== speechSeq) return;
+          const nextExclude = new Set(attemptExclude || []);
+          nextExclude.add(chosenKey);
+          const remaining = st.matches.filter((v) => !nextExclude.has(makeVoiceKey(v)));
+          if (remaining.length && (errCode === "synthesis-failed" || errCode === "network" || errCode === "timeout" || errCode === "voice-unavailable")) {
+            settled = true;
+            clearTimers();
+            speakInternal(cleanText, opts, nextExclude, resolvePromise);
+            return;
+          }
+          settled = true;
+          clearTimers();
+          speaking = false;
+          activeUtterance = null;
+          lastVerified = { voiceKey: chosenKey, name: chosenVoice.name, lang: chosenVoice.lang, ok: false, error: errCode, ts: Date.now() };
+          try { window.dispatchEvent(new CustomEvent("cp:voice-state", { detail: { state: "error", error: errCode, reason: errReason, voice: chosenVoice.name } })); } catch (_) {}
+          if (opts.onError) opts.onError({ error: errCode, reason: errReason, voice: chosenVoice.name, lang: chosenVoice.lang });
+          resolvePromise({ started: false, ok: false, error: errCode, reason: errReason, voice: chosenVoice.name, lang: chosenVoice.lang });
+        };
+
+        // Guard against online Microsoft Natural voices silently hanging with no onstart/onerror
+        const watchdogMs = chosenVoice.localService ? 3000 : 4800;
+        startWatchdog = setTimeout(() => {
+          if (!started && mySeq === speechSeq) {
+            try { window.speechSynthesis.cancel(); } catch (_) {}
+            maybeRetryFallback(
+              "timeout",
+              `Voice "${chosenVoice.name}" (${chosenVoice.lang}) did not start playback. It may be offline or blocked by the browser.`
+            );
+          }
+        }, watchdogMs);
+
+        utter.onstart = () => {
+          if (mySeq !== speechSeq || settled) return;
+          started = true;
+          settled = true;
+          clearTimeout(startWatchdog);
+          startWatchdog = null;
+          speaking = true;
+          lastVerified = { voiceKey: chosenKey, name: chosenVoice.name, lang: chosenVoice.lang, ok: true, ts: Date.now() };
+          const info = {
+            started: true,
+            ok: true,
+            voice: chosenVoice.name,
+            lang: chosenVoice.lang,
+            voiceKey: chosenKey,
+            usedFallback: st.usedFallback || (attemptExclude && attemptExclude.size > 0),
+            fallbackReason: st.fallbackReason || ((attemptExclude && attemptExclude.size > 0) ? `Fell back to ${chosenVoice.name} (${chosenVoice.lang}).` : ""),
+            rate,
+            volume,
+          };
+          try { window.dispatchEvent(new CustomEvent("cp:voice-state", { detail: { state: "speaking", ...info } })); } catch (_) {}
+          if (opts.onStart) opts.onStart(info);
+          resolvePromise(info);
+        };
+
+        utter.onend = () => {
+          if (mySeq !== speechSeq) return;
+          clearTimers();
+          speaking = false;
+          activeUtterance = null;
+          try { window.dispatchEvent(new CustomEvent("cp:voice-state", { detail: { state: "idle", voice: chosenVoice.name, lang: chosenVoice.lang } })); } catch (_) {}
+          if (opts.onEnd) opts.onEnd({ voice: chosenVoice.name, lang: chosenVoice.lang });
+        };
+
+        utter.onerror = (ev) => {
+          if (mySeq !== speechSeq) return;
+          const code = (ev && ev.error) || "synthesis-failed";
+          if (code === "canceled" || code === "interrupted") {
+            speaking = false;
+            return;
+          }
+          const reason = code === "not-allowed"
+            ? "Browser blocked automatic speech playback. Click Test Voice or interact with the page first."
+            : code === "network"
+              ? `Online voice "${chosenVoice.name}" could not reach the speech service.`
+              : `Voice "${chosenVoice.name}" (${chosenVoice.lang}) failed: ${code}.`;
+          maybeRetryFallback(code, reason);
+        };
+
+        window.speechSynthesis.speak(utter);
+      } catch (err) {
+        const msg = err && err.message ? err.message : "Speech synthesis failed.";
+        maybeRetryFallbackSafe(msg);
+      }
+
+      function maybeRetryFallbackSafe(msg) {
+        clearTimers();
+        speaking = false;
+        activeUtterance = null;
+        if (opts.onError) opts.onError({ error: "exception", reason: msg });
+        resolvePromise({ started: false, ok: false, error: "exception", reason: msg });
+      }
+    }, 80);
+  }
+
+  function speak(text, opts = {}) {
+    return new Promise((resolve) => {
+      if (!isSupported()) {
+        const msg = "Web Speech API is not supported in this browser.";
+        if (opts.onError) opts.onError({ error: "unsupported", reason: msg });
+        resolve({ started: false, ok: false, error: "unsupported", reason: msg });
+        return;
+      }
+      if (getVoices().length) {
+        speakInternal(text, opts, new Set(), resolve);
+      } else {
+        waitForVoices(2500).then(() => {
+          speakInternal(text, opts, new Set(), resolve);
+        });
+      }
+    });
+  }
+
+  async function testVoice(opts = {}) {
+    await waitForVoices(2500);
+    const prefs = getPrefs();
+    const lang = baseLang(opts.language || prefs.language || "en");
+    const sample = SAMPLE_TEXT[lang] || `CognitivePath voice test in ${getLanguageLabel(lang)}.`;
+    return speak(sample, {
+      ...opts,
+      language: opts.language || prefs.language,
+      ignoreMute: true,
+    });
+  }
+
+  function repeatLast(opts = {}) {
+    if (!lastInstruction || !lastInstruction.text) {
+      return Promise.resolve({ started: false, ok: false, error: "none", reason: "No previous instruction to repeat yet." });
+    }
+    return speak(lastInstruction.text, {
+      ...opts,
+      language: opts.language || lastInstruction.language,
+      ignoreMute: true,
+    });
+  }
+
+  function toggleMute() {
+    const cur = getPrefs();
+    const next = savePrefs({ muted: !cur.muted });
+    if (next.muted) stop();
+    return next.muted;
+  }
+
+  function setMuted(muted) {
+    const next = savePrefs({ muted: Boolean(muted) });
+    if (next.muted) stop();
+    return next.muted;
+  }
+
+  attachVoicesListener();
+
+  return {
+    SAMPLE_TEXT,
+    LANG_LABELS,
+    isSupported,
+    baseLang,
+    makeVoiceKey,
+    getLanguageLabel,
+    getPrefs,
+    savePrefs,
+    getVoices,
+    waitForVoices,
+    onVoicesReady,
+    resolveVoice,
+    speak,
+    testVoice,
+    stop,
+    repeatLast,
+    toggleMute,
+    setMuted,
+    isSpeaking: () => speaking,
+    getLastInstruction: () => lastInstruction,
+    getLastVerified: () => lastVerified,
+  };
+})();

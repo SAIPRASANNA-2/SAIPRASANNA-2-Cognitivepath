@@ -102,9 +102,14 @@
           </div>
         </div>
 
+        <div class="flex flex-wrap gap-2 items-center mb-2">
+          <button id="cg-test-voice" class="btn btn-primary btn-sm" type="button">Test Voice</button>
+          <button id="cg-voice-mute" class="btn btn-outline btn-sm" type="button" aria-pressed="false">🔊 Mute</button>
+          <button id="cg-voice-stop" class="btn btn-outline btn-sm" type="button">Stop Speaking</button>
+          <button id="cg-voice-repeat" class="btn btn-outline btn-sm" type="button">Repeat Last</button>
+        </div>
         <div class="flex flex-wrap gap-2 items-center">
-          <button id="cg-test-voice" class="btn btn-outline" type="button">Test Voice</button>
-          <span id="cg-voice-active" class="text-xs text-muted"></span>
+          <span id="cg-voice-active" class="text-xs text-muted">Checking available voices…</span>
         </div>
       </section>
 
@@ -219,5 +224,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/caregiver.js') }}?v=20261227d"></script>
+<script src="{{ url_for('static', filename='js/caregiver.js') }}?v=20261229a"></script>
 {% endblock %}

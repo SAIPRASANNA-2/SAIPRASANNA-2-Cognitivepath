@@ -90,11 +90,13 @@ window.CP_ALERTS = (function () {
   }
 
   function getVoices() {
+    if (window.CPVoice) return window.CPVoice.getVoices();
     if (!("speechSynthesis" in window)) return [];
     return window.speechSynthesis.getVoices() || [];
   }
 
   function getLanguageLabel(code) {
+    if (window.CPVoice) return window.CPVoice.getLanguageLabel(code);
     const c = baseLang(code);
     if (MOTHER_TONGUE_TEXT[c]) return MOTHER_TONGUE_TEXT[c].label;
     try {
@@ -106,6 +108,12 @@ window.CP_ALERTS = (function () {
   }
 
   function getVoiceStatus(langCode = null, voiceKey = null) {
+    if (window.CPVoice) {
+      return window.CPVoice.resolveVoice(
+        langCode || state.settings.preferred_language || "en",
+        voiceKey !== null ? voiceKey : state.settings.preferred_voice_key
+      );
+    }
     const supported = "speechSynthesis" in window && "SpeechSynthesisUtterance" in window;
     if (!supported) {
       return { supported: false, available: false, voice: null, message: "Web Speech API is not supported in this browser." };
@@ -351,13 +359,32 @@ window.CP_ALERTS = (function () {
   function speakMotherTongue(text, opts = {}) {
     const lang = baseLang(opts.language || state.settings.preferred_language || "en");
     const key = opts.voiceKey !== undefined ? opts.voiceKey : state.settings.preferred_voice_key;
+    const rate = Math.max(0.6, Math.min(1.5, Number(opts.rate ?? state.settings.voice_rate ?? 0.95)));
+    const volume = Math.max(0, Math.min(1, Number(opts.volume ?? state.settings.voice_volume ?? 1.0)));
+
+    if (window.CPVoice) {
+      const status = window.CPVoice.resolveVoice(lang, key);
+      if (!status.supported || !status.available || !status.voice) {
+        return { ok: false, reason: status.message || "Selected language voice is unavailable." };
+      }
+      // Returns promise in .promise while preserving synchronous status object for legacy callers
+      const promise = window.CPVoice.speak(String(text || ""), {
+        language: lang,
+        voiceKey: key,
+        rate,
+        volume,
+        ignoreMute: Boolean(opts.ignoreMute),
+        onStart: opts.onStart,
+        onEnd: opts.onEnd,
+        onError: opts.onError,
+      });
+      return { ok: true, pending: true, voice: status.voice.name, lang: status.voice.lang, usedFallback: status.usedFallback, promise };
+    }
+
     const status = getVoiceStatus(lang, key);
     if (!status.supported || !status.available || !status.voice) {
       return { ok: false, reason: status.message || "Selected language voice is unavailable." };
     }
-    const rate = Math.max(0.6, Math.min(1.5, Number(opts.rate ?? state.settings.voice_rate ?? 0.95)));
-    const volume = Math.max(0, Math.min(1, Number(opts.volume ?? state.settings.voice_volume ?? 1.0)));
-
     try {
       clearTimeout(state.speechTimer);
       window.speechSynthesis.cancel();

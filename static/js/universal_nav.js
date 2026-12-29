@@ -56,11 +56,17 @@
   }
 
   function speakBrief(text) {
-    if (!voiceReplies || !text || !("speechSynthesis" in window)) return;
+    if (!voiceReplies || !text) return;
+    const lang = (modal && modal.querySelector("#univ-lang-select") && modal.querySelector("#univ-lang-select").value) || "en-IN";
+    if (window.CPVoice) {
+      window.CPVoice.speak(text, { language: lang }).catch(() => {});
+      return;
+    }
+    if (!("speechSynthesis" in window)) return;
     try {
       window.speechSynthesis.cancel();
       const u = new SpeechSynthesisUtterance(text);
-      u.lang = (modal && modal.querySelector("#univ-lang-select").value) || "en-IN";
+      u.lang = lang;
       u.rate = 0.96;
       window.speechSynthesis.speak(u);
     } catch (_) {}

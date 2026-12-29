@@ -407,6 +407,10 @@
       clearTimeout(speechTimer);
       speechTimer = null;
     }
+    if (window.CPVoice) {
+      window.CPVoice.stop();
+      return;
+    }
     if (!state.voiceSupported) return;
     try {
       window.speechSynthesis.cancel();
@@ -418,6 +422,39 @@
     const stepKey = opts.stepKey || null;
     if (!text) return false;
     if (state.voiceMuted && !opts.ignoreMute) return false;
+    if (window.CPVoice) {
+      if (stepKey && !force && state.spokenSteps.has(stepKey)) return false;
+      if (stepKey) state.spokenSteps.add(stepKey);
+      const mySeq = ++speechSeq;
+      window.CPVoice.speak(String(text), {
+        language: state.selectedLanguage || undefined,
+        voiceKey: state.selectedVoiceKey || "",
+        rate: state.speechRate,
+        volume: state.speechVolume,
+        ignoreMute: Boolean(opts.ignoreMute),
+        onStart: (info) => {
+          if (mySeq !== speechSeq) return;
+          setVoiceBadge("Speaking…", "badge-amber", info.usedFallback ? info.fallbackReason : "");
+          const liveV = getExactSelectedVoice();
+          if (liveV) updateActiveVoiceInfo(liveV, `verified · ${info.rate.toFixed(2)}× · ${Math.round(info.volume * 100)}%`);
+        },
+        onEnd: () => {
+          if (mySeq !== speechSeq) return;
+          setVoiceBadge(state.voiceMuted ? "Voice Off" : "Ready", state.voiceMuted ? "badge-grey" : "badge-teal", "");
+        },
+        onError: (info) => {
+          if (mySeq !== speechSeq) return;
+          if (info.error === "muted" || info.error === "canceled" || info.error === "interrupted") return;
+          if (info.error === "not-allowed") {
+            setVoiceBadge("Tap to Enable Audio", "badge-amber", info.reason);
+          } else {
+            setVoiceBadge("Audio Error", "badge-danger", info.reason || "Unable to play speech.");
+          }
+          if (force) CP.toast(info.reason || "Voice playback failed.", "warn");
+        },
+      });
+      return true;
+    }
     if (!state.voiceSupported) {
       if (force) CP.toast("Web Speech API is not supported in this browser.", "warn");
       return false;
@@ -537,6 +574,7 @@
 
   function toggleVoiceEnabled() {
     state.voiceMuted = !state.voiceMuted;
+    if (window.CPVoice) window.CPVoice.setMuted(state.voiceMuted);
     if (state.voiceMuted) {
       cancelSpeech();
     }
@@ -3465,6 +3503,22 @@
     els["nav-voice-mute-top"].addEventListener("click", toggleVoiceEnabled);
     els["btn-voice-toggle"].addEventListener("click", toggleVoiceEnabled);
     els["btn-voice-test"].addEventListener("click", testVoice);
+    document.getElementById("btn-voice-stop")?.addEventListener("click", () => {
+      cancelSpeech();
+      setVoiceBadge(state.voiceMuted ? "Voice Off" : "Ready", state.voiceMuted ? "badge-grey" : "badge-teal", "");
+      CP.toast("Speech stopped.");
+    });
+    document.getElementById("btn-voice-repeat")?.addEventListener("click", async () => {
+      if (window.CPVoice && window.CPVoice.getLastInstruction()) {
+        const r = await window.CPVoice.repeatLast({ rate: state.speechRate, volume: state.speechVolume });
+        if (!r.started) CP.toast(r.reason || "Could not repeat instruction.", "warn");
+      } else if (state.activeRoute && state.activeRoute.steps && state.activeRoute.steps[state.stepIndex]) {
+        const curStep = state.activeRoute.steps[state.stepIndex];
+        speak(curStep.simple_instruction || curStep.instruction, { force: true, ignoreMute: true });
+      } else {
+        CP.toast("No previous instruction to repeat yet.", "warn");
+      }
+    });
     els["voice-lang-select"].addEventListener("change", (e) => {
       cancelSpeech();
       state.selectedLanguage = e.target.value;
