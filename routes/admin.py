@@ -1195,6 +1195,15 @@ def api_map_builder_progress(building_id: int):
     return jsonify(res), (200 if res.get("ok") else 404)
 
 
+@admin_bp.route("/audit/<int:building_id>", methods=["GET"])
+@admin_required
+def api_building_quality_audit(building_id: int):
+    from services.map_builder_service import build_building_quality_audit
+
+    res = build_building_quality_audit(building_id)
+    return jsonify(res), (200 if res.get("ok") else 404)
+
+
 # ---------------- Interactive Visual Floor Plan Editor ----------------
 @admin_bp.route("/floor-editor/validate", methods=["POST"])
 @admin_required
@@ -1423,6 +1432,16 @@ def api_upload_floor_map(floor_id: int):
     if not rows:
         return jsonify({"ok": False, "error": "Floor not found."}), 404
     floor = rows[0]
+
+    existing_map = (floor.get("map_image_path") or "").strip()
+    confirm_replace = str(request.form.get("confirm_replace") or "").strip().lower() in ("1", "true", "yes")
+    if existing_map and not confirm_replace:
+        return jsonify({
+            "ok": False,
+            "requires_confirm": True,
+            "current_map_path": existing_map,
+            "error": "This floor already has an uploaded map. Confirm replacement first (the existing Storage file will be preserved).",
+        }), 409
 
     file_obj = request.files.get("map_file")
     rel_url, err = safe_save_upload(

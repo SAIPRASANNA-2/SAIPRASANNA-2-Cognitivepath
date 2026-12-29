@@ -1340,6 +1340,13 @@
       }
 
       const fd = new FormData();
+      if (floor.map_image_path) {
+        const ok = confirm(
+          `Floor '${floor.label}' already has an uploaded map.\n\nReplace the active map reference? (The existing file in Supabase Storage will be preserved.)`
+        );
+        if (!ok) { e.target.value = ""; return; }
+        fd.append("confirm_replace", "true");
+      }
       fd.append("map_file", file);
       fd.append("map_width", String(targetW));
       fd.append("map_height", String(targetH));

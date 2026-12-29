@@ -1072,3 +1072,244 @@ def save_floor_editor_changeset(
         "validation": validation,
         "building_graph": validate_building_graph(building_id),
     }, 200
+
+
+def build_building_quality_audit(building_id: int) -> dict[str, Any]:
+    """Read-only, record-ID-level audit of rooms, nodes, edges, maps, accessibility, and QR coverage."""
+    import json
+    from collections import Counter, defaultdict
+
+    bldg = get_building(building_id)
+    if not bldg:
+        return {"ok": False, "error": "Building not found."}
+
+    floors = list_floors(building_id)
+    rooms = list_rooms(building_id=building_id)
+    nodes, edges = get_building_graph(building_id)
+    lms = list_landmarks(building_id=building_id)
+
+    fl_by_id = {f["id"]: f for f in floors}
+    node_by_id = {n["id"]: n for n in nodes}
+
+    # Rooms audit (verified vs unverified draft/AI candidates, duplicates, mismatches)
+    verified_rooms = 0
+    unverified_rooms = 0
+    unverified_room_ids: list[int] = []
+    seen_rname = defaultdict(list)
+    seen_rcode = defaultdict(list)
+    room_issues: list[str] = []
+
+    for r in rooms:
+        fl = fl_by_id.get(r["floor_id"])
+        if not fl:
+            room_issues.append(f"Room #{r['id']} ('{r['name']}') points to missing floor #{r['floor_id']}.")
+        elif r.get("block_id") is not None and fl.get("block_id") is not None and r["block_id"] != fl["block_id"]:
+            room_issues.append(f"Room #{r['id']} ('{r['name']}') block #{r['block_id']} != floor #{fl['id']} block #{fl['block_id']}.")
+        nid = r.get("node_id")
+        if not nid:
+            room_issues.append(f"Room #{r['id']} ('{r['name']}') is not linked to a navigation node.")
+        elif nid not in node_by_id:
+            room_issues.append(f"Room #{r['id']} ('{r['name']}') links to missing node #{nid}.")
+        elif node_by_id[nid]["floor_id"] != r["floor_id"]:
+            room_issues.append(f"Room #{r['id']} ('{r['name']}') links to node #{nid} on a different floor.")
+
+        seen_rname[(r["floor_id"], r.get("block_id"), (r["name"] or "").strip().lower())].append(r["id"])
+        code = (r.get("code") or "").strip()
+        if code:
+            seen_rcode[(r["floor_id"], r.get("block_id"), code.lower())].append(r["id"])
+
+        desc = (r.get("description") or "").lower()
+        nm = (r.get("name") or "").lower()
+        if any(k in desc for k in ("draft schematic", "unverified", "candidate", "copied from", "ai-assisted")) or "candidate" in nm:
+            unverified_rooms += 1
+            unverified_room_ids.append(r["id"])
+        else:
+            verified_rooms += 1
+
+    duplicate_room_names = [{"key": k[2], "floor_id": k[0], "ids": v} for k, v in seen_rname.items() if len(v) > 1]
+    duplicate_room_codes = [{"key": k[2], "floor_id": k[0], "ids": v} for k, v in seen_rcode.items() if len(v) > 1]
+
+    # Nodes & edges audit
+    deg = Counter()
+    edge_issues: list[str] = []
+    stair_edges: list[dict[str, Any]] = []
+    step_free_cross_edges = 0
+    seen_epairs = defaultdict(list)
+
+    for e in edges:
+        u = node_by_id.get(e["from_node_id"])
+        v = node_by_id.get(e["to_node_id"])
+        if not u or not v:
+            edge_issues.append(f"Edge #{e['id']} references a missing node endpoint.")
+            continue
+        deg[u["id"]] += 1
+        deg[v["id"]] += 1
+        if u["id"] == v["id"]:
+            edge_issues.append(f"Edge #{e['id']} is a self-loop on node #{u['id']}.")
+        if float(e.get("distance_m") or 0) <= 0:
+            edge_issues.append(f"Edge #{e['id']} has non-positive distance.")
+        seen_epairs[(min(u["id"], v["id"]), max(u["id"], v["id"]))].append(e["id"])
+
+        if u["floor_id"] != v["floor_id"]:
+            fu = fl_by_id[u["floor_id"]]["floor_number"]
+            fv = fl_by_id[v["floor_id"]]["floor_number"]
+            if e["edge_type"] == "stairs":
+                stair_edges.append({
+                    "id": e["id"],
+                    "from_node_id": u["id"],
+                    "to_node_id": v["id"],
+                    "from_level": fu,
+                    "to_level": fv,
+                    "level_gap": abs(fu - fv),
+                    "is_accessible": bool(e.get("is_accessible")),
+                })
+                if e.get("is_accessible"):
+                    edge_issues.append(f"Staircase edge #{e['id']} is incorrectly marked accessible.")
+                if abs(fu - fv) != 1:
+                    edge_issues.append(f"Staircase edge #{e['id']} skips floor(s) (L{fu} to L{fv}).")
+            elif e["edge_type"] in ("lift", "ramp") and e.get("is_accessible"):
+                step_free_cross_edges += 1
+            else:
+                edge_issues.append(f"Cross-floor edge #{e['id']} uses invalid type '{e['edge_type']}'.")
+
+    duplicate_edges = [{"pair": list(k), "ids": v} for k, v in seen_epairs.items() if len(v) > 1]
+    disconnected_nodes = [
+        {"id": n["id"], "floor_id": n["floor_id"], "label": n["label"]}
+        for n in nodes if deg[n["id"]] == 0
+    ]
+
+    seen_nlabel = defaultdict(list)
+    for n in nodes:
+        seen_nlabel[(n["floor_id"], (n["label"] or "").strip().lower())].append(n["id"])
+    duplicate_nodes = [{"floor_id": k[0], "label": k[1], "ids": v} for k, v in seen_nlabel.items() if len(v) > 1]
+
+    def _component_count(edge_list: list[dict[str, Any]]) -> int:
+        adj = defaultdict(set)
+        for ed in edge_list:
+            if ed.get("is_blocked"):
+                continue
+            adj[ed["from_node_id"]].add(ed["to_node_id"])
+            adj[ed["to_node_id"]].add(ed["from_node_id"])
+        vis = set()
+        comps = 0
+        for nd in nodes:
+            if nd["id"] in vis:
+                continue
+            comps += 1
+            stack = [nd["id"]]
+            vis.add(nd["id"])
+            while stack:
+                cur = stack.pop()
+                for nxt in adj[cur]:
+                    if nxt not in vis:
+                        vis.add(nxt)
+                        stack.append(nxt)
+        return comps
+
+    full_components = _component_count(edges) if nodes else 0
+    step_free_edges = [e for e in edges if e.get("is_accessible") and e.get("edge_type") != "stairs"]
+    step_free_components = _component_count(step_free_edges) if nodes else 0
+    floors_with_nodes = len({n["floor_id"] for n in nodes})
+    step_free_route_available = (floors_with_nodes <= 1 and len(nodes) > 0 and step_free_components == 1) or (
+        floors_with_nodes > 1 and step_free_cross_edges > 0 and step_free_components == 1
+    )
+
+    # Per-floor map & QR landmark coverage
+    per_floor = []
+    missing_maps = []
+    missing_qr_floors = []
+    floors_with_qr = 0
+    for f in floors:
+        fid = f["id"]
+        f_rooms = [r for r in rooms if r["floor_id"] == fid]
+        f_nodes = [n for n in nodes if n["floor_id"] == fid]
+        f_lms = [l for l in lms if l["floor_id"] == fid]
+        f_qr = [l for l in f_lms if (l.get("qr_code_value") or "").strip()]
+        f_unlinked_qr = [l for l in f_qr if not l.get("node_id")]
+        raw_cal = f.get("calibration_json") or "{}"
+        try:
+            cal = json.loads(raw_cal) if isinstance(raw_cal, str) else (raw_cal if isinstance(raw_cal, dict) else {})
+        except Exception:
+            cal = {}
+        has_map = bool(f.get("map_image_path"))
+        geo_verified = bool(cal.get("geometry_verified"))
+        if not has_map:
+            missing_maps.append({"id": fid, "floor_number": f["floor_number"], "label": f["label"], "block_name": f.get("block_name") or ""})
+        if f_qr:
+            floors_with_qr += 1
+        else:
+            missing_qr_floors.append({"id": fid, "floor_number": f["floor_number"], "label": f["label"], "block_name": f.get("block_name") or ""})
+        per_floor.append({
+            "id": fid,
+            "floor_number": f["floor_number"],
+            "label": f["label"],
+            "block_id": f.get("block_id"),
+            "block_name": f.get("block_name") or "",
+            "has_map": has_map,
+            "map_image_path": f.get("map_image_path") or "",
+            "geometry_verified": geo_verified,
+            "room_count": len(f_rooms),
+            "node_count": len(f_nodes),
+            "landmark_count": len(f_lms),
+            "qr_count": len(f_qr),
+            "unlinked_qr_count": len(f_unlinked_qr),
+        })
+
+    blocking_count = (
+        len(duplicate_room_names) + len(duplicate_room_codes) + len(room_issues) +
+        len(edge_issues) + len(duplicate_edges) + len(disconnected_nodes) + len(missing_maps)
+    )
+    ready = (
+        blocking_count == 0
+        and len(floors) > 0
+        and len(rooms) > 0
+        and unverified_rooms == 0
+        and floors_with_qr == len(floors)
+        and full_components == 1
+    )
+    status_label = (
+        "Published" if (bldg.get("status") or "").lower() == "active"
+        else "Ready for Publish Review" if ready
+        else "Issues Found — Fix Before Publish" if (duplicate_room_names or duplicate_room_codes or edge_issues or duplicate_edges)
+        else "Setup In Progress — Draft"
+    )
+
+    return {
+        "ok": True,
+        "building": {"id": bldg["id"], "name": bldg["name"], "status": bldg.get("status")},
+        "summary": {
+            "total_floors": len(floors),
+            "maps_uploaded": len(floors) - len(missing_maps),
+            "missing_maps_count": len(missing_maps),
+            "total_rooms": len(rooms),
+            "verified_rooms": verified_rooms,
+            "unverified_rooms": unverified_rooms,
+            "total_nodes": len(nodes),
+            "connected_nodes": len(nodes) - len(disconnected_nodes),
+            "disconnected_nodes": len(disconnected_nodes),
+            "total_edges": len(edges),
+            "staircase_edges": len(stair_edges),
+            "step_free_cross_edges": step_free_cross_edges,
+            "full_graph_components": full_components,
+            "step_free_components": step_free_components,
+            "step_free_route_available": step_free_route_available,
+            "total_landmarks": len(lms),
+            "floors_with_qr": floors_with_qr,
+            "total_qr_floors": len(floors),
+            "ready_to_publish": ready,
+            "status_label": status_label,
+        },
+        "floors": per_floor,
+        "issues": {
+            "duplicate_room_names": duplicate_room_names,
+            "duplicate_room_codes": duplicate_room_codes,
+            "room_issues": room_issues,
+            "duplicate_nodes": duplicate_nodes,
+            "disconnected_nodes": disconnected_nodes,
+            "duplicate_edges": duplicate_edges,
+            "edge_issues": edge_issues,
+            "missing_maps": missing_maps,
+            "missing_qr_floors": missing_qr_floors,
+        },
+        "unverified_room_ids": unverified_room_ids,
+    }

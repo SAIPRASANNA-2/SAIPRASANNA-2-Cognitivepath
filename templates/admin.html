@@ -200,6 +200,36 @@
       </div>
     </div>
 
+    <div class="card mt-4" id="adm-quality-audit-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">Data Quality Audit, Accessibility &amp; QR Coverage</h2>
+          <p class="card-subtitle">Live read-only verification of rooms, nodes, edges, floor maps, step-free routes, and QR landmarks — never modifies records automatically.</p>
+        </div>
+        <div class="flex flex-wrap gap-2 items-center">
+          <span id="adm-audit-status-badge" class="badge badge-grey">Not run yet</span>
+          <button id="btn-run-audit" class="btn btn-outline btn-sm" type="button">Refresh Audit</button>
+        </div>
+      </div>
+
+      <div class="stats-grid mb-3">
+        <div class="stat-card"><div class="stat-label">Verified / Draft Rooms</div><div class="stat-value" id="audit-rooms-val" style="font-size:1.3rem;">—</div><div class="stat-sub" id="audit-rooms-sub">Manual review vs draft</div></div>
+        <div class="stat-card"><div class="stat-label">Connected / Disconnected</div><div class="stat-value" id="audit-nodes-val" style="font-size:1.3rem;">—</div><div class="stat-sub" id="audit-nodes-sub">Navigation nodes</div></div>
+        <div class="stat-card"><div class="stat-label">Floor Map Completion</div><div class="stat-value" id="audit-maps-val" style="font-size:1.3rem;">—</div><div class="stat-sub" id="audit-maps-sub">Exact missing floor shown below</div></div>
+        <div class="stat-card"><div class="stat-label">QR Landmark Coverage</div><div class="stat-value" id="audit-qr-val" style="font-size:1.3rem;">—</div><div class="stat-sub" id="audit-qr-sub">Floors with linked QR</div></div>
+      </div>
+
+      <div id="audit-accessibility-banner" class="alert alert-info mb-3 text-sm" style="display:none;"></div>
+      <div id="adm-audit-issues-box" class="alert alert-warn mb-3 text-xs" style="display:none;"></div>
+
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Floor</th><th>Block</th><th>Floor Map Status</th><th>Rooms</th><th>Nodes</th><th>QR Markers</th><th>Readiness</th></tr></thead>
+          <tbody id="adm-audit-floors-tbody"><tr><td colspan="7" class="text-muted">Click Refresh Audit to inspect every floor.</td></tr></tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="card mt-4" id="ai-map-builder-card">
       <div class="card-header">
         <div>
@@ -817,6 +847,6 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229l"></script>
-<script src="{{ url_for('static', filename='js/floor_editor.js') }}?v=20261229a"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229m"></script>
+<script src="{{ url_for('static', filename='js/floor_editor.js') }}?v=20261229b"></script>
 {% endblock %}

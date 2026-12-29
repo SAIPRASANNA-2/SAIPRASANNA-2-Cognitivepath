@@ -497,9 +497,15 @@
       el.innerHTML = floorOpts;
       if (prev && state.floors.some((f) => String(f.id) === prev)) {
         el.value = prev;
+      } else if (id === "mb-tpl-source") {
+        // Prefer First Floor (L1) as the default repeated-floor template (CSE Block first)
+        const l1 = state.floors.find((f) => Number(f.floor_number) === 1 && String(f.block_code || "").toUpperCase() === "CSE")
+          || state.floors.find((f) => Number(f.floor_number) === 1);
+        if (l1) el.value = String(l1.id);
       }
     });
     renderMbTemplateTargets();
+    loadQualityAudit();
 
     const nodeOpts = `<option value="">— None —</option>` + state.nodes.map(
       (n) => `<option value="${n.id}">#${n.id} ${CP.escapeHtml(n.label)} (${CP.escapeHtml(n.floor_label)})</option>`
@@ -1180,7 +1186,15 @@
     document.getElementById("form-upload-map").addEventListener("submit", async (e) => {
       e.preventDefault();
       const fd = new FormData(e.target);
-      const fid = fd.get("floor_id");
+      const fid = Number(fd.get("floor_id") || 0);
+      const fl = (state.floors || []).find((f) => Number(f.id) === fid);
+      if (fl && fl.map_image_path) {
+        const ok = confirm(
+          `Floor '${fl.label}' already has an uploaded map.\n\nReplace the active map reference? (The existing file in Supabase Storage will be preserved.)`
+        );
+        if (!ok) return;
+        fd.append("confirm_replace", "true");
+      }
       const res = await CP.apiFetch(`/api/admin/floors/${fid}/upload-map`, { method: "POST", body: fd });
       if (res.ok) { CP.toast("Floor plan uploaded and calibrated!"); e.target.reset(); loadOverview(); }
       else CP.toast(res.data.error || "Upload failed.", "error");
@@ -1240,9 +1254,11 @@
     }
     box.innerHTML = others.map((f) => {
       const prefix = f.block_name ? `${f.block_name} · ` : "";
-      return `<label class="checkbox-row" style="margin:0;padding:4px 8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-card);">` +
+      const isGround = Number(f.floor_number) === 0;
+      const note = isGround ? ` <span class="text-muted">(different layout — kept separate)</span>` : "";
+      return `<label class="checkbox-row" style="margin:0;padding:4px 8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-card);${isGround ? "opacity:0.75;" : ""}">` +
         `<input type="checkbox" class="mb-tpl-target-cb" value="${f.id}" />` +
-        `<span>${CP.escapeHtml(prefix + f.label)} (L${f.floor_number})</span></label>`;
+        `<span>${CP.escapeHtml(prefix + f.label)} (L${f.floor_number})${note}</span></label>`;
     }).join("");
     box.querySelectorAll(".mb-tpl-target-cb").forEach((cb) => {
       cb.addEventListener("change", () => {
@@ -1673,8 +1689,103 @@
     renderMbCandidates([]);
   }
 
+  async function loadQualityAudit() {
+    if (!state.buildingId) return;
+    const badge = document.getElementById("adm-audit-status-badge");
+    const tbody = document.getElementById("adm-audit-floors-tbody");
+    const accBanner = document.getElementById("audit-accessibility-banner");
+    const issuesBox = document.getElementById("adm-audit-issues-box");
+    const res = await CP.apiFetch(`/api/admin/audit/${state.buildingId}`);
+    if (!res.ok) {
+      if (badge) { badge.className = "badge badge-danger"; badge.textContent = "Audit failed"; }
+      return;
+    }
+    const { summary, floors, issues } = res.data;
+    if (badge) {
+      badge.className = `badge ${summary.ready_to_publish ? "badge-teal" : "badge-amber"}`;
+      badge.textContent = summary.status_label;
+    }
+    const rv = document.getElementById("audit-rooms-val");
+    const rs = document.getElementById("audit-rooms-sub");
+    if (rv) rv.textContent = `${summary.verified_rooms} / ${summary.unverified_rooms}`;
+    if (rs) rs.textContent = summary.unverified_rooms > 0 ? `${summary.unverified_rooms} draft/unverified (not surveyed)` : "All rooms verified";
+
+    const nv = document.getElementById("audit-nodes-val");
+    const ns = document.getElementById("audit-nodes-sub");
+    if (nv) nv.textContent = `${summary.connected_nodes} / ${summary.disconnected_nodes}`;
+    if (ns) ns.textContent = `${summary.full_graph_components} connected graph component(s)`;
+
+    const mv = document.getElementById("audit-maps-val");
+    const ms = document.getElementById("audit-maps-sub");
+    if (mv) mv.textContent = `${summary.maps_uploaded} / ${summary.total_floors}`;
+    if (ms) {
+      ms.textContent = issues.missing_maps.length
+        ? `Missing: ${issues.missing_maps.map((m) => `${m.block_name ? m.block_name + " · " : ""}${m.label} (#${m.id})`).join(", ")}`
+        : "All floors have maps";
+    }
+
+    const qv = document.getElementById("audit-qr-val");
+    const qs = document.getElementById("audit-qr-sub");
+    if (qv) qv.textContent = `${summary.floors_with_qr} / ${summary.total_qr_floors}`;
+    if (qs) qs.textContent = summary.total_landmarks > 0 ? `${summary.total_landmarks} total landmark(s)` : "No QR markers registered";
+
+    if (accBanner) {
+      accBanner.style.display = "flex";
+      if (summary.step_free_route_available) {
+        accBanner.className = "alert alert-info mb-3 text-sm";
+        accBanner.innerHTML = `<div><strong>Accessibility Verified:</strong> Step-free route available (${summary.step_free_cross_edges} lift/ramp link(s), ${summary.staircase_edges} staircase link(s)).</div>`;
+      } else {
+        accBanner.className = "alert alert-warn mb-3 text-sm";
+        accBanner.innerHTML = `<div><strong>Staircase-Only — No Step-Free Multi-Floor Route:</strong> ${summary.staircase_edges} staircase connection(s) · ${summary.step_free_cross_edges} lift/ramp connection(s) (${summary.step_free_components} disconnected step-free component(s)). Do not advertise wheelchair access until verified lifts/ramps are added.</div>`;
+      }
+    }
+
+    if (issuesBox) {
+      const msgs = [];
+      if (issues.duplicate_room_names.length) msgs.push(`Duplicate room names: ${issues.duplicate_room_names.map((x) => `'${x.key}' (IDs ${x.ids.join(",")})`).join("; ")}`);
+      if (issues.duplicate_room_codes.length) msgs.push(`Duplicate room numbers: ${issues.duplicate_room_codes.map((x) => `'${x.key}' (IDs ${x.ids.join(",")})`).join("; ")}`);
+      if (issues.room_issues.length) msgs.push(...issues.room_issues);
+      if (issues.duplicate_nodes.length) msgs.push(`Duplicate node labels: ${issues.duplicate_nodes.map((x) => `'${x.label}' (IDs ${x.ids.join(",")})`).join("; ")}`);
+      if (issues.disconnected_nodes.length) msgs.push(`Disconnected nodes: ${issues.disconnected_nodes.map((x) => `#${x.id} ${x.label}`).join(", ")}`);
+      if (issues.duplicate_edges.length) msgs.push(`Duplicate edges: ${issues.duplicate_edges.map((x) => `IDs ${x.ids.join(",")}`).join("; ")}`);
+      if (issues.edge_issues.length) msgs.push(...issues.edge_issues);
+      if (issues.missing_maps.length) msgs.push(`Missing floor map(s): ${issues.missing_maps.map((m) => `Floor #${m.id} (${m.block_name ? m.block_name + " · " : ""}${m.label})`).join(", ")}`);
+      if (issues.missing_qr_floors.length) msgs.push(`Missing QR coverage on ${issues.missing_qr_floors.length} floor(s): ${issues.missing_qr_floors.map((m) => `#${m.id} L${m.floor_number}`).join(", ")}`);
+
+      if (msgs.length) {
+        issuesBox.style.display = "block";
+        issuesBox.innerHTML = `<strong>Audit Findings (${msgs.length}):</strong><ul style="margin:4px 0 0;padding-left:16px;">${msgs.map((m) => `<li>${CP.escapeHtml(m)}</li>`).join("")}</ul>`;
+      } else {
+        issuesBox.style.display = "none";
+      }
+    }
+
+    if (tbody) {
+      tbody.innerHTML = (floors || []).map((f) => {
+        const mapBadge = f.has_map
+          ? `<span class="badge ${f.geometry_verified ? "badge-teal" : "badge-amber"}">${f.geometry_verified ? "Verified Map" : "Uploaded · Draft Schematic"}</span>`
+          : `<span class="badge badge-danger">Missing Map</span>`;
+        const qrBadge = f.qr_count > 0
+          ? `<span class="badge ${f.unlinked_qr_count ? "badge-amber" : "badge-teal"}">${f.qr_count} QR${f.unlinked_qr_count ? ` (${f.unlinked_qr_count} unlinked)` : ""}</span>`
+          : `<span class="badge badge-grey">0 QR</span>`;
+        const ready = f.has_map && f.geometry_verified && f.room_count > 0 && f.qr_count > 0 && f.unlinked_qr_count === 0;
+        return `
+          <tr>
+            <td class="mono">#${f.id} · <strong>${CP.escapeHtml(f.label)}</strong> (L${f.floor_number})</td>
+            <td>${CP.escapeHtml(f.block_name || "Whole Building")}</td>
+            <td>${mapBadge}</td>
+            <td>${f.room_count}</td>
+            <td>${f.node_count}</td>
+            <td>${qrBadge}</td>
+            <td><span class="badge ${ready ? "badge-teal" : "badge-amber"}">${ready ? "Complete" : "Pending Setup"}</span></td>
+          </tr>`;
+      }).join("") || `<tr><td colspan="7" class="text-muted">No floors found.</td></tr>`;
+    }
+  }
+
   function bindMapBuilder() {
     mbBindOverlayEvents();
+    document.getElementById("btn-run-audit")?.addEventListener("click", loadQualityAudit);
 
     document.getElementById("mb-tool-select")?.addEventListener("click", () => mbSetTool("select"));
     document.getElementById("mb-tool-draw")?.addEventListener("click", () => mbSetTool("draw"));
