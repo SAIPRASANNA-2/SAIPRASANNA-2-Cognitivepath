@@ -1,5 +1,11 @@
 /* CognitivePath Global Location Autocomplete & Separated Building Discovery */
 (function () {
+  const initParams = new URLSearchParams(window.location.search);
+  const requestedRole = ["start", "destination"].includes((initParams.get("role") || "").toLowerCase())
+    ? initParams.get("role").toLowerCase()
+    : "";
+  const returnToDashboard = initParams.get("return_to") === "dashboard";
+
   const state = {
     lat: null,
     lon: null,
@@ -615,8 +621,8 @@
       sessionStorage.setItem("cp_selected_location", JSON.stringify({ ...state.selectedPlace, role: "", confirmed: false }));
     } catch (_) {}
 
-    // Reset role choice cleanly whenever a different place is selected
-    state.selectedRole = "";
+    // Pre-select requested role when opened from Dashboard Starting Location / Destination card
+    state.selectedRole = requestedRole || "";
     updateRoleButtons();
 
     // Highlight selected card and update button labels cleanly
@@ -723,12 +729,17 @@
     }
     const role = state.selectedRole;
     try {
-      sessionStorage.setItem(
-        "cp_selected_location",
-        JSON.stringify({ ...p, role, confirmed: true, timestamp: Date.now() })
-      );
+      const savedPayload = JSON.stringify({ ...p, role, confirmed: true, timestamp: Date.now() });
+      sessionStorage.setItem("cp_selected_location", savedPayload);
+      if (role === "start") sessionStorage.setItem("cp_selected_start", savedPayload);
+      else sessionStorage.setItem("cp_selected_dest", savedPayload);
       sessionStorage.removeItem("cp_selected_destination");
     } catch (_) {}
+
+    if (returnToDashboard) {
+      window.location.href = "/dashboard?mode=outdoor";
+      return;
+    }
 
     const params = new URLSearchParams({ mode: "outdoor", role });
     const prefix = role === "start" ? "start" : "dest";

@@ -219,6 +219,34 @@ def _generate_incident_code() -> str:
     return f"SOS-{day}-{token}"
 
 
+def get_app_base_url() -> str:
+    """Return configured public HTTPS base URL for caregiver acknowledgement links."""
+    for key in ("APP_BASE_URL", "PUBLIC_APP_URL"):
+        val = (os.environ.get(key) or "").strip().rstrip("/")
+        if val.startswith("http://") or val.startswith("https://"):
+            return val
+    vercel_host = (os.environ.get("VERCEL_PROJECT_PRODUCTION_URL") or "").strip().strip("/")
+    if vercel_host:
+        return f"https://{vercel_host}"
+    return ""
+
+
+def mask_phone(phone: str) -> str:
+    s = (phone or "").strip()
+    if len(s) <= 4:
+        return "****" if s else ""
+    return f"***{s[-4:]}"
+
+
+def mask_email(email: str) -> str:
+    s = (email or "").strip()
+    if "@" not in s:
+        return "****" if s else ""
+    local, dom = s.split("@", 1)
+    head = local[0] if local else "*"
+    return f"{head}***@{dom}"
+
+
 def build_emergency_message(
     user_name: str,
     incident_code: str,
@@ -238,12 +266,13 @@ def build_emergency_message(
         "outdoor": "Outdoor",
         "not_navigating": "Not navigating",
     }.get(nav_mode, "Not navigating")
+    ts_display = timestamp_utc or _utc_now()
     lines = [
         f"{prefix}EMERGENCY ALERT – CognitivePath",
         "",
-        f"{user_name or 'A CognitivePath user'} has triggered an emergency SOS.",
+        f"{user_name or 'A CognitivePath user'} has triggered an emergency SOS." if not is_test else f"This is a [TEST] alert from CognitivePath for {user_name or 'your account'}.",
         "",
-        f"Time (UTC): {timestamp_utc}",
+        f"Time (UTC): {ts_display}",
         f"Last available location: {loc_text}",
     ]
     if destination_label:
@@ -251,11 +280,109 @@ def build_emergency_message(
     lines.extend([
         f"Navigation status: {mode_label}",
         "",
-        "Please contact the user immediately." if not is_test else "This is a configuration test notification.",
+        "Please contact the user immediately." if not is_test else "No real emergency was triggered. This checks notification delivery only.",
         "",
         f"Incident ID: {incident_code}",
     ])
+    if not is_test:
+        base_url = get_app_base_url()
+        if base_url:
+            lines.append(f"Acknowledge alert: {base_url}/caregiver#incident-{incident_code}")
+        else:
+            lines.append("Acknowledge alert: Open CognitivePath Family Support.")
     return "\n".join(lines)
+
+
+def send_single_test_notification(
+    user_id: str,
+    user_name: str,
+    phone: str = "",
+    email: str = "",
+    caregiver_id: int | None = None,
+) -> tuple[dict[str, Any], int]:
+    """Send an explicit [TEST] notification to ONE chosen target only (never broadcasts to all caregivers).
+
+    Masks phone/email values in the returned JSON so caregiver contact details are never exposed.
+    """
+    uid = str(user_id)
+    target_phone = ""
+    target_email = ""
+    target_label = "your test destination"
+
+    if caregiver_id is not None:
+        if int(caregiver_id) <= 0:
+            return {"ok": False, "error": "Invalid caregiver_id."}, 400
+        rows = (
+            get_supabase_admin()
+            .table("caregiver_contacts")
+            .select("id, name, phone, email, notify_sms, notify_email, is_active")
+            .eq("id", int(caregiver_id))
+            .eq("user_id", uid)
+            .limit(1)
+            .execute()
+            .data or []
+        )
+        if not rows:
+            return {"ok": False, "error": "Caregiver contact not found."}, 404
+        cg = rows[0]
+        if not cg.get("is_active", 1):
+            return {"ok": False, "error": "Selected caregiver contact is inactive."}, 400
+        target_phone = (cg.get("phone") or "").strip() if cg.get("notify_sms", 1) else ""
+        target_email = (cg.get("email") or "").strip() if cg.get("notify_email", 1) else ""
+        target_label = cg.get("name") or "Selected Caregiver"
+        if not target_phone and not target_email:
+            return {"ok": False, "error": "Selected caregiver has no enabled SMS or email channel."}, 400
+    else:
+        if (phone or "").strip():
+            norm_p, perr = normalize_phone(phone)
+            if perr:
+                return {"ok": False, "error": perr}, 400
+            target_phone = norm_p
+        if (email or "").strip():
+            norm_e, eerr = validate_email(email)
+            if eerr:
+                return {"ok": False, "error": eerr}, 400
+            target_email = norm_e
+        if not target_phone and not target_email:
+            return {
+                "ok": False,
+                "error": "Enter your own test phone number and/or email address (or select a single caregiver). Test alerts are never sent to all caregivers.",
+            }, 400
+
+    msg = build_emergency_message(
+        user_name=user_name,
+        incident_code="TEST-CHECK",
+        timestamp_utc=_utc_now(),
+        location_label="",
+        location_status="unavailable",
+        is_test=True,
+    )
+    results = []
+    if target_phone:
+        r = send_twilio_sms(target_phone, msg)
+        results.append({
+            "target": target_label,
+            "recipient_masked": mask_phone(target_phone),
+            "channel": "sms",
+            **r,
+        })
+    if target_email:
+        r = send_resend_email(target_email, f"[TEST] CognitivePath SOS Check – {user_name}", msg)
+        results.append({
+            "target": target_label,
+            "recipient_masked": mask_email(target_email),
+            "channel": "email",
+            **r,
+        })
+
+    return {
+        "ok": True,
+        "providers": get_provider_status(),
+        "results": results,
+        "sent_count": sum(1 for r in results if r.get("status") == "sent"),
+        "failed_count": sum(1 for r in results if r.get("status") == "failed"),
+        "not_configured_count": sum(1 for r in results if r.get("status") == "not_configured"),
+    }, 200
 
 
 # ---------------- Real Provider Senders (REST, zero fake success) ----------------
@@ -828,7 +955,7 @@ def trigger_sos(
         f"Provider confirmed {sum(1 for d in deliveries if d['status'] == 'sent')}/{len(deliveries)} primary notification(s)."
         if any_sent
         else (
-            "No active primary caregivers configured."
+            "No active primary caregivers configured in Emergency SOS (Alert Settings emergency contact is call-only). Add a Primary Caregiver with SMS/Email enabled in Family Support."
             if not primary
             else "No notification provider confirmed delivery (check Twilio/Resend/VAPID configuration)."
         )

@@ -188,7 +188,8 @@ def api_geo_destination_search():
     lat = request.args.get("lat", type=float)
     lon = request.args.get("lon", type=float)
     limit = request.args.get("limit", 12, type=int)
-    return jsonify(search_destinations_near(q=q, lat=lat, lon=lon, limit=limit))
+    country = request.args.get("country", "", type=str).strip()
+    return jsonify(search_destinations_near(q=q, lat=lat, lon=lon, limit=limit, country=country))
 
 
 @locations_bp.route("/geo/route", methods=["POST"])

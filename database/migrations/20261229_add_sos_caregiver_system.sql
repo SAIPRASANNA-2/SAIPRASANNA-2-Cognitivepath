@@ -191,7 +191,7 @@ CREATE POLICY push_subs_own_or_admin ON public.push_subscriptions
     FOR ALL USING (auth.uid() = user_id OR public.is_admin())
     WITH CHECK (auth.uid() = user_id OR public.is_admin());
 
--- 9. Explicit Grants (required on newer Supabase projects)
+-- 9. Explicit Least-Privilege Grants (required on newer Supabase projects)
 GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, service_role;
 
 -- Defense-in-depth: block all direct anonymous access in addition to RLS
@@ -202,7 +202,6 @@ GRANT ALL ON public.emergency_incidents TO service_role;
 GRANT ALL ON public.sos_notification_deliveries TO service_role;
 GRANT ALL ON public.sos_status_history TO service_role;
 GRANT ALL ON public.push_subscriptions TO service_role;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO service_role;
 
 -- Authenticated client access (strictly scoped by RLS above)
 GRANT SELECT, INSERT, UPDATE, DELETE ON public.caregiver_contacts TO authenticated;
@@ -211,4 +210,31 @@ GRANT SELECT, INSERT, UPDATE, DELETE ON public.push_subscriptions TO authenticat
 GRANT SELECT ON public.sos_notification_deliveries TO authenticated;
 GRANT SELECT ON public.sos_status_history TO authenticated;
 REVOKE INSERT, UPDATE, DELETE ON public.sos_notification_deliveries, public.sos_status_history FROM anon, authenticated;
-GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO authenticated;
+
+-- Scoped sequence grants ONLY for the 5 identity sequences created by this migration
+-- (does NOT grant permissions on any unrelated sequence in schema public)
+DO $$
+DECLARE
+    v_seq TEXT;
+    v_tbl TEXT;
+BEGIN
+    FOREACH v_tbl IN ARRAY ARRAY[
+        'caregiver_contacts',
+        'emergency_incidents',
+        'sos_notification_deliveries',
+        'sos_status_history',
+        'push_subscriptions'
+    ] LOOP
+        v_seq := pg_get_serial_sequence('public.' || v_tbl, 'id');
+        IF v_seq IS NULL THEN
+            RAISE EXCEPTION 'Identity sequence not found for public.%.id', v_tbl;
+        END IF;
+        EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM anon', v_seq);
+        EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO service_role', v_seq);
+        IF v_tbl IN ('caregiver_contacts', 'emergency_incidents', 'push_subscriptions') THEN
+            EXECUTE format('GRANT USAGE, SELECT ON SEQUENCE %s TO authenticated', v_seq);
+        ELSE
+            EXECUTE format('REVOKE ALL ON SEQUENCE %s FROM authenticated', v_seq);
+        END IF;
+    END LOOP;
+END $$;

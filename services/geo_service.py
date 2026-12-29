@@ -2654,61 +2654,63 @@ def search_nearby_places(
     }
 
 
-def search_destinations_near(q: str, lat: float | None = None, lon: float | None = None, limit: int = 12) -> dict:
+def search_destinations_near(q: str, lat: float | None = None, lon: float | None = None, limit: int = 12, country: str = "") -> dict:
     """
-    Manual destination autocomplete for ANY real building, college, hospital, office,
-    railway station, airport, village, town, or city worldwide — biased near user's live GPS.
-    Never automatically selects a destination.
+    Universal destination & starting-location autocomplete for ANY real city, town, village,
+    locality, address, hospital, college, school, station, airport, shop, or landmark.
+    Combines CognitivePath registered buildings (honestly flagging indoor readiness!) with
+    real-world Google Places (when configured) or OpenStreetMap Photon + Nominatim.
+    Never automatically selects a location and never fabricates results.
     """
     q = (q or "").strip()
+    country_code = (country or "").strip().lower()[:2]
     if len(q) < 2:
         return {"ok": True, "results": [], "external_status": "idle"}
 
     results = []
     seen = set()
 
-    # 1. Registered CognitivePath buildings (Supabase)
+    # 1. Registered CognitivePath buildings (Supabase) — honestly differentiate Case A vs Case C!
     ql_dest = q.strip().lower()
     try:
-        raw_b = (
-            get_supabase_admin()
-            .table("buildings")
-            .select("id, name, code, category, address, city, state, country, latitude, longitude, is_demo")
-            .neq("status", "archived")
-            .eq("is_demo", 0)
-            .execute()
-            .data
-            or []
+        from models.building import list_buildings
+        raw_b = list_buildings(
+            search=q,
+            include_archived=False,
+            include_demo=False,
+            include_draft=False,
         )
-        reg_rows = [
-            b
-            for b in raw_b
-            if any(ql_dest in str(b.get(k) or "").lower() for k in ("name", "code", "address", "city", "category"))
-        ][:5]
+        reg_rows = raw_b[:5]
     except Exception:
         reg_rows = []
     for b in reg_rows:
-        blat, blon = b["latitude"], b["longitude"]
+        blat, blon = b.get("latitude"), b.get("longitude")
         dkm = _haversine_km(lat, lon, float(blat), float(blon)) if (lat is not None and lon is not None and blat is not None and blon is not None) else None
-        key = b["name"].lower()
+        key = (b["name"] or "").lower()
         seen.add(key)
+        indoor_ready = bool(b.get("is_ready_for_navigation"))
         results.append(
             {
                 "id": f"cp:building:{b['id']}",
                 "name": b["name"],
-                "category": b["category"],
-                "address": ", ".join(p for p in (b["address"], b["city"], b["state"], b["country"]) if p),
-                "city": b["city"] or "",
-                "state": b["state"] or "",
-                "country": b["country"] or "",
+                "category": b.get("category") or "Building",
+                "address": ", ".join(p for p in (b.get("address"), b.get("city"), b.get("state"), b.get("country")) if p),
+                "city": b.get("city") or "",
+                "state": b.get("state") or "",
+                "country": b.get("country") or "",
                 "lat": blat,
                 "lon": blon,
                 "distance_km": round(dkm, 2) if dkm is not None else None,
                 "is_registered": True,
                 "building_id": b["id"],
-                "building_code": b["code"],
-                "indoor_navigation_available": True,
-                "badge_status": "Indoor navigation available",
+                "building_code": b.get("code") or "",
+                "building_status": b.get("status") or "active",
+                "indoor_navigation_available": indoor_ready,
+                "badge_status": (
+                    "Indoor navigation available"
+                    if indoor_ready
+                    else "Outdoor available (indoor map pending)"
+                ),
                 "source": "CognitivePath Database",
             }
         )
@@ -2778,8 +2780,13 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
             }
 
         ckey = _cache_key(
-            "dest_search_v2",
-            {"q": q.lower(), "lat": round(lat, 2) if lat is not None else None, "lon": round(lon, 2) if lon is not None else None},
+            "dest_search_v3",
+            {
+                "q": q.lower(),
+                "country": country_code,
+                "lat": round(lat, 2) if lat is not None else None,
+                "lon": round(lon, 2) if lon is not None else None,
+            },
         )
         cached, cached_src = _get_cached(ckey)
         ext_items = []
@@ -2794,11 +2801,15 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
         else:
             # 2. Photon global search (handles prefixes, buildings, colleges, hospitals, stations, villages, cities!)
             try:
-                params = {"q": q, "limit": 12, "lang": "en"}
+                params = {"q": q, "limit": 20 if country_code else 12, "lang": "en"}
                 if lat is not None and lon is not None:
                     params["lat"] = lat
                     params["lon"] = lon
                     params["location_bias_scale"] = 0.6
+                elif country_code == "in":
+                    params["lat"] = 21.1458
+                    params["lon"] = 79.0882
+                    params["location_bias_scale"] = 0.25
                 resp = requests.get(
                     PHOTON_SEARCH_URL,
                     params=params,
@@ -2818,10 +2829,14 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
                         cat = _infer_category(f"{pname} {raw_cat}", fallback=raw_cat)
                         addr_parts = [
                             props.get("street", ""),
+                            props.get("district", ""),
                             props.get("city", "") or props.get("county", ""),
                             props.get("state", ""),
                             props.get("country", ""),
                         ]
+                        cc = (props.get("countrycode") or "").strip().lower()
+                        if country_code and cc and cc != country_code:
+                            continue
                         ext_items.append(
                             {
                                 "id": f"photon:{props.get('osm_type','')}:{props.get('osm_id','')}",
@@ -2861,6 +2876,8 @@ def search_destinations_near(q: str, lat: float | None = None, lon: float | None
                         "limit": 10,
                         "accept-language": "en",
                     }
+                    if country_code:
+                        nom_params["countrycodes"] = country_code
                     if lat is not None and lon is not None:
                         vb = _nominatim_viewbox(lat, lon, 25000)
                         nom_params["viewbox"] = vb

@@ -113,9 +113,15 @@
       const osm = (inc.latitude !== null && inc.longitude !== null && inc.latitude !== undefined && inc.longitude !== undefined)
         ? ` <a href="https://www.openstreetmap.org/?mlat=${encodeURIComponent(inc.latitude)}&mlon=${encodeURIComponent(inc.longitude)}#map=17/${encodeURIComponent(inc.latitude)}/${encodeURIComponent(inc.longitude)}" target="_blank" rel="noopener noreferrer">View on Map ↗</a>`
         : "";
-      const dels = (inc.deliveries || []).map((d) =>
-        `<span class="badge ${d.status === "sent" || d.status === "delivered" ? "badge-teal" : "badge-grey"}" style="font-size:0.64rem;margin:2px 4px 0 0;">${CP.escapeHtml(d.caregiver_name)} · ${CP.escapeHtml(d.channel.toUpperCase())}: ${CP.escapeHtml(d.status)}</span>`
-      ).join("") || `<span class="text-xs text-muted">No delivery records.</span>`;
+      const dels = (inc.deliveries || []).map((d) => {
+        const cls = d.status === "sent" || d.status === "delivered"
+          ? "badge-teal"
+          : d.status === "failed"
+            ? "badge-danger"
+            : "badge-grey";
+        const errTitle = d.error_message ? ` title="${CP.escapeHtml(d.error_message)}"` : "";
+        return `<span class="badge ${cls}"${errTitle} style="font-size:0.64rem;margin:2px 4px 0 0;">${CP.escapeHtml(d.caregiver_name)} · ${CP.escapeHtml(d.channel.toUpperCase())}: ${CP.escapeHtml(d.status.replace(/_/g, " "))}</span>`;
+      }).join("") || `<span class="text-xs text-muted">No delivery records.</span>`;
       const isOpen = inc.status !== "resolved";
       return `
         <div class="card card-compact mb-2" id="incident-${CP.escapeHtml(inc.incident_code)}" style="background:var(--bg-surface);">
@@ -172,21 +178,56 @@
       loadCaregivers();
       loadIncidents();
     });
-    el("sos-btn-test")?.addEventListener("click", async () => {
-      const btn = el("sos-btn-test");
-      btn.disabled = true;
-      btn.textContent = "Testing…";
-      const r = await CP.apiFetch("/api/alerts/sos/test", { method: "POST", body: {} });
-      btn.disabled = false;
-      btn.textContent = "Send Test Notification";
-      if (!r.ok) {
-        CP.toast((r.data && r.data.error) || "Test failed.", "error");
+    function openTestModal() {
+      const m = el("sos-test-modal");
+      if (!m) return;
+      el("sos-test-confirm-cb").checked = false;
+      el("sos-test-result").style.display = "none";
+      el("sos-test-result").innerHTML = "";
+      m.classList.add("open");
+    }
+    function closeTestModal() {
+      el("sos-test-modal")?.classList.remove("open");
+    }
+    el("sos-btn-test")?.addEventListener("click", openTestModal);
+    el("sos-test-close")?.addEventListener("click", closeTestModal);
+    el("sos-test-cancel")?.addEventListener("click", closeTestModal);
+    el("sos-test-send")?.addEventListener("click", async () => {
+      const phone = (el("sos-test-phone").value || "").trim();
+      const email = (el("sos-test-email").value || "").trim();
+      const confirmed = Boolean(el("sos-test-confirm-cb").checked);
+      const out = el("sos-test-result");
+      out.style.display = "block";
+      if (!phone && !email) {
+        out.innerHTML = `<div class="alert alert-warn text-xs">Enter your own phone number and/or email address first.</div>`;
         return;
       }
+      if (!confirmed) {
+        out.innerHTML = `<div class="alert alert-warn text-xs">Check the confirmation box before sending a real [TEST] message.</div>`;
+        return;
+      }
+      const btn = el("sos-test-send");
+      btn.disabled = true;
+      btn.textContent = "Sending Test…";
+      const r = await CP.apiFetch("/api/alerts/sos/test", {
+        method: "POST",
+        body: { confirmed: true, phone, email },
+      });
+      btn.disabled = false;
+      btn.textContent = "Send Test to Me Only";
+      if (!r.ok) {
+        out.innerHTML = `<div class="alert alert-danger text-xs">${CP.escapeHtml((r.data && r.data.error) || "Test failed.")}</div>`;
+        return;
+      }
+      const rows = (r.data.results || []).map((row) => {
+        const cls = row.status === "sent" ? "badge-teal" : row.status === "failed" ? "badge-danger" : "badge-grey";
+        const label = String(row.status || "unknown").replace(/_/g, " ");
+        return `<li style="margin-bottom:4px;"><strong>${CP.escapeHtml(row.channel.toUpperCase())}</strong> (${CP.escapeHtml(row.recipient_masked || "masked")}): <span class="badge ${cls}">${CP.escapeHtml(label)}</span>${row.error ? ` — ${CP.escapeHtml(row.error)}` : ""}</li>`;
+      }).join("");
+      out.innerHTML = `<ul style="margin:0;padding-left:18px;">${rows}</ul>`;
       const sent = Number(r.data.sent_count || 0);
-      if (sent > 0) CP.toast(`Test confirmed sent on ${sent} channel(s).`);
-      else if ((r.data.caregivers_checked || 0) === 0) CP.toast("Add at least one caregiver contact before running a test.", "warn");
-      else CP.toast("No provider confirmed delivery — check Twilio/Resend/VAPID configuration.", "warn");
+      if (sent > 0) CP.toast(`Provider accepted ${sent} test message(s).`);
+      else CP.toast("No provider confirmed delivery — see status details in the dialog.", "warn");
     });
 
     el("sos-caregiver-form")?.addEventListener("submit", async (e) => {

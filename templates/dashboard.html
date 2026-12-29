@@ -75,99 +75,253 @@
   </div>
 
   <div class="dash-grid">
-    <!-- Left Column: Start + Destination Planner -->
+    <!-- Left Column: Mode Switcher + 1. Starting Location + 2. Destination -->
     <div style="display:flex;flex-direction:column;gap:20px;">
-      <!-- Starting Location Card -->
+
+      <!-- Clear Outdoor / Indoor Navigation Mode Switcher -->
+      <div class="card card-compact" role="region" aria-label="Navigation mode selection">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div class="text-xs" style="font-weight:700;text-transform:uppercase;letter-spacing:0.06em;color:var(--text-muted);">Navigation Mode</div>
+            <div id="dash-mode-desc" class="text-xs text-muted mt-1">Search any real-world location across India using real coordinates.</div>
+          </div>
+          <div class="flex gap-2" role="tablist" aria-label="Choose Outdoor or Indoor navigation">
+            <button id="dash-mode-outdoor" class="btn btn-primary btn-sm" type="button" role="tab" aria-selected="true">Outdoor Navigation</button>
+            <button id="dash-mode-indoor" class="btn btn-outline btn-sm" type="button" role="tab" aria-selected="false">Indoor Navigation</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- 1. Starting Location Card (Outdoor OR Indoor) -->
       <section class="card" aria-labelledby="start-heading">
         <div class="card-header">
           <div>
-            <h2 id="start-heading" class="card-title">1. Starting Location</h2>
-            <p class="card-subtitle" id="start-subtitle">Automatically detecting your location…</p>
+            <div class="flex flex-wrap items-center gap-2 mb-1">
+              <h2 id="start-heading" class="card-title" style="margin:0;">1. Starting Location</h2>
+              <span id="start-mode-pill" class="badge badge-navy">Outdoor Location</span>
+            </div>
+            <p class="card-subtitle" id="start-subtitle">Search any place in India or use your current location</p>
           </div>
-          <div class="flex items-center gap-2">
-            <span id="start-chosen-badge" class="badge badge-amber">Detecting…</span>
-            <button id="change-location-btn" class="btn btn-ghost btn-sm" type="button" style="display:none;">Change Location</button>
+          <span id="start-chosen-badge" class="badge badge-grey">Not Selected</span>
+        </div>
+
+        <!-- OUTDOOR Starting Location Pane -->
+        <div id="start-outdoor-pane">
+          <div class="flex flex-wrap items-center gap-2 mb-3">
+            <button id="start-use-gps-btn" class="btn btn-navy btn-sm" type="button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="12" cy="12" r="3"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/><circle cx="12" cy="12" r="8"/></svg>
+              Use My Current Location
+            </button>
+            <a href="{{ url_for('pages.buildings_page') }}?role=start&return_to=dashboard" class="btn btn-outline btn-sm">Explore Map / Search</a>
+            <a href="{{ url_for('pages.buildings_page') }}" class="text-xs" style="font-weight:600;color:var(--pink-hover);margin-left:auto;">Explore Buildings Map →</a>
+          </div>
+
+          <div id="start-selected-card" class="uloc-selected-card mb-3" style="display:none;">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div style="flex:1;min-width:200px;">
+                <div class="flex flex-wrap items-center gap-2 mb-1">
+                  <strong id="start-sel-name" style="font-size:0.95rem;">—</strong>
+                  <span id="start-sel-mode-badge" class="badge badge-navy">Outdoor Only</span>
+                </div>
+                <div id="start-sel-address" class="text-xs text-muted">—</div>
+                <div id="start-sel-meta" class="uloc-sugg-meta"></div>
+                <div id="start-sel-note" class="text-xs mt-2" style="color:var(--soft-lavender);"></div>
+              </div>
+              <div class="flex gap-2">
+                <button id="start-change-btn" class="btn btn-outline btn-sm" type="button">Change</button>
+                <button id="start-remove-btn" class="btn btn-ghost btn-sm" type="button" style="color:var(--danger);">Remove</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="start-search-panel">
+            <label class="form-label" for="start-universal-search">Search Starting Location across India</label>
+            <div class="uloc-search-wrap">
+              <span class="uloc-search-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              </span>
+              <input id="start-universal-search" type="search" class="form-control uloc-search-input"
+                     placeholder="Village, town, city, district, hospital, college, station, landmark…" autocomplete="off" />
+            </div>
+            <div id="start-universal-status" class="text-xs text-muted mt-1" style="display:none;"></div>
+            <div id="start-universal-results" class="uloc-suggestions" style="display:none;"></div>
           </div>
         </div>
 
-        <!-- Auto-detected summary card -->
-        <div id="auto-location-summary" style="display:none;padding:14px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-subtle);margin-bottom:14px;">
-          <div class="form-row-3" style="gap:12px;">
-            <div>
-              <div class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Building</div>
-              <div id="auto-building-name" class="text-sm" style="font-weight:700;color:var(--navy);margin-top:2px;">—</div>
-            </div>
-            <div>
-              <div class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Floor</div>
-              <div id="auto-floor-name" class="text-sm" style="font-weight:700;color:var(--navy);margin-top:2px;">—</div>
-            </div>
-            <div>
-              <div class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Starting Room / Landmark</div>
-              <div id="auto-room-name" class="text-sm" style="font-weight:700;color:var(--navy);margin-top:2px;">—</div>
-            </div>
+        <!-- INDOOR Starting Location Pane (Options A: Auto Detect, B: QR Scan, C: Manual Hierarchy) -->
+        <div id="start-indoor-pane" style="display:none;">
+          <div class="flex flex-wrap items-center gap-2 mb-3">
+            <button id="indoor-auto-detect-btn" class="btn btn-navy btn-sm" type="button">Option A: Auto-Detect Indoor</button>
+            <a id="auto-qr-link" href="{{ url_for('pages.navigation_page') }}?mode=indoor#camera-panel" class="btn btn-outline btn-sm">Option B: Scan QR Code</a>
+            <button id="start-browse-btn" class="btn btn-outline btn-sm" type="button">Option C: Browse Buildings</button>
+            <a href="{{ url_for('pages.buildings_page') }}" class="text-xs" style="font-weight:600;color:var(--pink-hover);margin-left:auto;">Explore Buildings Map →</a>
           </div>
-          <div id="auto-qr-prompt" class="flex flex-wrap items-center justify-between gap-2 mt-3" style="display:none;padding-top:10px;border-top:1px solid var(--border);">
-            <span class="text-xs text-muted">Location Services detected your building, not your exact indoor floor or room. Scan a QR marker to confirm.</span>
-            <a id="auto-qr-link" href="{{ url_for('pages.navigation_page') }}#camera-panel" class="btn btn-primary btn-sm">Scan QR Code</a>
-          </div>
-        </div>
 
-        <!-- Manual fallback controls (shown when auto-detection is incomplete or user clicks Change Location) -->
-        <div id="manual-start-controls">
-          <div class="form-row">
-            <div class="form-group">
-              <label class="form-label" for="start-building">Building <a href="{{ url_for('pages.buildings_page') }}" class="text-xs" style="font-weight:600;margin-left:6px;">Browse / Search →</a></label>
-              <select id="start-building" class="form-control"></select>
+          <div id="indoor-detect-status" class="alert alert-info text-xs mb-3" style="display:none;"></div>
+
+          <!-- Inline QR / Sign text match against Supabase -->
+          <div class="form-group mb-3">
+            <label class="form-label text-xs" for="indoor-qr-text">Quick QR Value / Landmark Sign Lookup (validated against Supabase)</label>
+            <div class="flex gap-2">
+              <input id="indoor-qr-text" type="text" class="form-control" placeholder="Enter scanned QR code or exact sign text…" autocomplete="off" />
+              <button id="indoor-qr-verify-btn" class="btn btn-outline btn-sm" type="button">Verify</button>
             </div>
-            <div class="form-group">
-              <label class="form-label" for="start-floor">Floor</label>
-              <select id="start-floor" class="form-control"></select>
-            </div>
+            <div id="indoor-qr-feedback" class="text-xs mt-1" style="display:none;"></div>
           </div>
-          <div class="form-group" style="margin-bottom:0;">
-            <label class="form-label" for="start-location">Starting Room / Landmark</label>
-            <select id="start-location" class="form-control"></select>
+
+          <!-- Selected Indoor Start summary -->
+          <div id="start-indoor-summary" class="uloc-selected-card mb-3" style="display:none;">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="form-row-3" style="gap:10px;flex:1;">
+                <div><div class="loc-summary-label">Building</div><div id="start-in-sum-bldg" class="loc-summary-value">—</div></div>
+                <div><div class="loc-summary-label">Block / Floor</div><div id="start-in-sum-floor" class="loc-summary-value">—</div></div>
+                <div><div class="loc-summary-label">Room / Landmark</div><div id="start-in-sum-room" class="loc-summary-value">—</div></div>
+              </div>
+              <button id="start-indoor-remove-btn" class="btn btn-ghost btn-sm" type="button" style="color:var(--danger);">Remove</button>
+            </div>
+            <div id="start-indoor-conf" class="text-xs text-muted mt-2"></div>
+          </div>
+
+          <!-- Empty state when 0 published indoor buildings -->
+          <div id="indoor-start-empty" class="alert alert-warn text-xs mb-2" style="display:none;">
+            No published registered buildings with verified indoor maps are available yet. Use <strong>Outdoor Navigation</strong> to navigate to any location across India.
+          </div>
+
+          <!-- Option C Manual Selection: Building -> Block -> Floor -> Room / Landmark -->
+          <div id="start-indoor-manual-box">
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="start-in-building">Building</label>
+                <select id="start-in-building" class="form-control"></select>
+              </div>
+              <div class="form-group" id="start-block-wrap" style="display:none;">
+                <label class="form-label" for="start-block">Block / Wing</label>
+                <select id="start-block" class="form-control"></select>
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" for="start-floor">Floor</label>
+                <select id="start-floor" class="form-control"></select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" for="start-location">Starting Room / Landmark</label>
+                <select id="start-location" class="form-control"></select>
+              </div>
+            </div>
           </div>
         </div>
       </section>
 
-      <!-- Destination Card -->
+      <!-- 2. Destination Card (Directly below Starting Location, matching styling & mode) -->
       <section class="card" aria-labelledby="dest-heading">
         <div class="card-header">
           <div>
-            <h2 id="dest-heading" class="card-title">2. Select Destination</h2>
-            <p class="card-subtitle">Search rooms, departments, labs, offices, or facilities</p>
+            <div class="flex flex-wrap items-center gap-2 mb-1">
+              <h2 id="dest-heading" class="card-title" style="margin:0;">2. Destination</h2>
+              <span id="dest-mode-pill" class="badge badge-navy">Outdoor Location</span>
+            </div>
+            <p class="card-subtitle" id="dest-subtitle">Search any city, village, hospital, college, station, or landmark in India</p>
           </div>
           <span id="dest-chosen-badge" class="badge badge-navy">Not Selected</span>
         </div>
 
-        <div class="form-group">
-          <label class="form-label" for="dest-search">Search Registered Destinations</label>
-          <input id="dest-search" type="search" class="form-control" placeholder="e.g. Library, Computer Science, Auditorium, Restroom…" autocomplete="off" />
-          <div id="dest-search-results" class="search-results" style="display:none;"></div>
+        <!-- OUTDOOR Destination Pane -->
+        <div id="dest-outdoor-pane">
+          <div class="flex flex-wrap items-center gap-2 mb-3">
+            <a href="{{ url_for('pages.buildings_page') }}?role=destination&return_to=dashboard" class="btn btn-outline btn-sm">Explore Map / Search</a>
+            <a href="{{ url_for('pages.navigation_page') }}?mode=outdoor" class="text-xs" style="font-weight:600;color:var(--pink-hover);margin-left:auto;">Explore Outdoor Navigation →</a>
+          </div>
+
+          <div id="dest-selected-card" class="uloc-selected-card mb-3" style="display:none;">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div style="flex:1;min-width:200px;">
+                <div class="flex flex-wrap items-center gap-2 mb-1">
+                  <strong id="dest-sel-name" style="font-size:0.95rem;">—</strong>
+                  <span id="dest-sel-mode-badge" class="badge badge-navy">Outdoor Only</span>
+                </div>
+                <div id="dest-sel-address" class="text-xs text-muted">—</div>
+                <div id="dest-sel-meta" class="uloc-sugg-meta"></div>
+                <div id="dest-sel-note" class="text-xs mt-2" style="color:var(--soft-lavender);"></div>
+              </div>
+              <div class="flex gap-2">
+                <button id="dest-change-btn" class="btn btn-outline btn-sm" type="button">Change</button>
+                <button id="dest-remove-btn" class="btn btn-ghost btn-sm" type="button" style="color:var(--danger);">Remove</button>
+              </div>
+            </div>
+          </div>
+
+          <div id="dest-search-panel">
+            <label class="form-label" for="dest-universal-search">Search Destination across India</label>
+            <div class="uloc-search-wrap">
+              <span class="uloc-search-icon" aria-hidden="true">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              </span>
+              <input id="dest-universal-search" type="search" class="form-control uloc-search-input"
+                     placeholder="e.g. Srivilliputhur, Virudhunagar, Government Hospital, Chennai…" autocomplete="off" />
+            </div>
+            <div id="dest-universal-status" class="text-xs text-muted mt-1" style="display:none;"></div>
+            <div id="dest-universal-results" class="uloc-suggestions" style="display:none;"></div>
+          </div>
         </div>
 
-        <div class="form-row">
-          <div class="form-group">
-            <label class="form-label" for="dest-floor">Filter by Floor</label>
-            <select id="dest-floor" class="form-control"></select>
+        <!-- INDOOR Destination Pane (Registered Indoor-Ready Buildings ONLY) -->
+        <div id="dest-indoor-pane" style="display:none;">
+          <div class="flex flex-wrap items-center gap-2 mb-3">
+            <button id="dest-browse-btn" class="btn btn-outline btn-sm" type="button">Browse Registered Indoor Destinations</button>
+            <a href="{{ url_for('pages.navigation_page') }}?mode=outdoor" class="text-xs" style="font-weight:600;color:var(--pink-hover);margin-left:auto;">Explore Outdoor Navigation →</a>
           </div>
-          <div class="form-group">
-            <label class="form-label" for="dest-location">Destination Room / Facility</label>
-            <select id="dest-location" class="form-control"></select>
+
+          <div id="dest-indoor-summary" class="uloc-selected-card mb-3" style="display:none;">
+            <div class="flex flex-wrap items-start justify-between gap-2">
+              <div class="form-row-3" style="gap:10px;flex:1;">
+                <div><div class="loc-summary-label">Building</div><div id="dest-in-sum-bldg" class="loc-summary-value">—</div></div>
+                <div><div class="loc-summary-label">Block / Floor</div><div id="dest-in-sum-floor" class="loc-summary-value">—</div></div>
+                <div><div class="loc-summary-label">Room / Landmark</div><div id="dest-in-sum-room" class="loc-summary-value">—</div></div>
+              </div>
+              <button id="dest-indoor-remove-btn" class="btn btn-ghost btn-sm" type="button" style="color:var(--danger);">Remove</button>
+            </div>
+          </div>
+
+          <div id="indoor-dest-empty" class="alert alert-warn text-xs mb-2" style="display:none;">
+            No eligible registered buildings with published indoor maps exist yet. Unregistered outdoor places cannot be selected as indoor destinations.
+          </div>
+
+          <div id="dest-indoor-manual-box">
+            <div class="form-row">
+              <div class="form-group">
+                <label class="form-label" for="dest-in-building">Building</label>
+                <select id="dest-in-building" class="form-control"></select>
+              </div>
+              <div class="form-group" id="dest-block-wrap" style="display:none;">
+                <label class="form-label" for="dest-block">Block / Wing</label>
+                <select id="dest-block" class="form-control"></select>
+              </div>
+            </div>
+            <div class="form-row">
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" for="dest-floor">Floor</label>
+                <select id="dest-floor" class="form-control"></select>
+              </div>
+              <div class="form-group" style="margin-bottom:0;">
+                <label class="form-label" for="dest-location">Destination Room / Landmark</label>
+                <select id="dest-location" class="form-control"></select>
+              </div>
+            </div>
           </div>
         </div>
 
         <div class="flex flex-wrap items-center justify-between gap-3 mt-3" style="padding-top:14px;border-top:1px solid var(--border);">
-          <label class="checkbox-row">
+          <label class="checkbox-row" id="accessible-row">
             <input type="checkbox" id="dash-accessible" {% if current_user.preferred_accessible_route %}checked{% endif %} />
-            <span>Prefer accessible (step-free lift/ramp) route</span>
+            <span>Prefer accessible (step-free lift/ramp) indoor route</span>
           </label>
-          <div class="flex gap-2">
-            <button id="toggle-fav-btn" class="btn btn-outline btn-sm" type="button" title="Save destination as favourite">☆ Save Favourite</button>
-            <button id="plan-route-btn" class="btn btn-primary" type="button">Calculate Route →</button>
+          <div class="flex flex-wrap gap-2">
+            <button id="toggle-fav-btn" class="btn btn-outline btn-sm" type="button" title="Save indoor destination room as favourite" style="display:none;">☆ Save Favourite</button>
+            <button id="plan-route-btn" class="btn btn-primary" type="button" disabled>Calculate Route →</button>
           </div>
         </div>
+        <div id="route-action-hint" class="text-xs text-muted mt-2">Select a starting location and destination to calculate your route.</div>
         <div id="planner-error" class="alert alert-error mt-3" style="display:none;" role="alert"></div>
       </section>
     </div>
@@ -210,8 +364,52 @@
     </div>
   </div>
 </div>
+<!-- Reusable Hierarchical Browse / Search Location Modal (Start & Destination) -->
+<div id="location-picker-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lp-modal-title">
+  <div class="modal loc-picker-modal">
+    <div class="flex items-center justify-between gap-2 mb-3">
+      <div>
+        <div id="lp-modal-eyebrow" class="page-eyebrow" style="margin-bottom:2px;">Browse Registered Places</div>
+        <h2 id="lp-modal-title" class="card-title" style="margin:0;">Browse / Search Location</h2>
+      </div>
+      <button id="lp-close-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Close location picker">Close ✕</button>
+    </div>
+
+    <div class="form-group mb-3">
+      <label class="form-label" for="lp-search">Search building, floor, block, room number, department, lab, or facility</label>
+      <input id="lp-search" type="search" class="form-control" placeholder="Type to search registered buildings, floors, rooms, or landmarks…" autocomplete="off" />
+    </div>
+
+    <div id="lp-search-mode" style="display:none;" class="mb-3">
+      <div class="loc-picker-step-label">Matching Registered Locations</div>
+      <div id="lp-search-list" class="loc-picker-list"></div>
+    </div>
+
+    <div id="lp-browse-mode">
+      <div class="mb-3">
+        <div class="loc-picker-step-label">1. Select Building</div>
+        <div id="lp-buildings" class="dest-chip-row"></div>
+      </div>
+
+      <div class="mb-3" id="lp-blocks-wrap" style="display:none;">
+        <div class="loc-picker-step-label">2. Select Block / Wing</div>
+        <div id="lp-blocks" class="dest-chip-row"></div>
+      </div>
+
+      <div class="mb-3">
+        <div id="lp-floor-step-label" class="loc-picker-step-label">2. Select Floor</div>
+        <div id="lp-floors" class="dest-chip-row"></div>
+      </div>
+
+      <div>
+        <div id="lp-item-step-label" class="loc-picker-step-label">3. Select Room / Landmark / Facility</div>
+        <div id="lp-items" class="loc-picker-list"></div>
+      </div>
+    </div>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261229b"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261229g"></script>
 {% endblock %}

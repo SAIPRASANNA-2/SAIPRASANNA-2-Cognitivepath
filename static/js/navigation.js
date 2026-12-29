@@ -10,11 +10,17 @@
     { code: "te", label: "Telugu (తెలుగు)" },
     { code: "hi", label: "Hindi (हिन्दी)" },
   ];
+  const RECOGNITION_LOCALES = {
+    en: "en-IN",
+    ta: "ta-IN",
+    te: "te-IN",
+    hi: "hi-IN",
+  };
   const SAMPLE_SENTENCES = {
-    en: "CognitivePath voice guidance is ready. Proceed straight ahead, then turn left at the next corridor.",
-    te: "కాగ్నిటివ్‌పాత్ వాయిస్ గైడెన్స్ సిద్ధంగా ఉంది. దయచేసి నేరుగా ముందుకు వెళ్లి, తదుపరి కారిడార్‌లో ఎడమవైపుకు తిరగండి.",
-    hi: "कॉग्निटिवपाथ वॉयस गाइडेंस तैयार है। कृपया सीधे आगे बढ़ें और अगले गलियारे में बाईं ओर मुड़ें।",
-    ta: "காக்னிட்டிவ்பாத் குரல் வழிகாட்டுதல் தயாராக உள்ளது. நேராகச் சென்று அடுத்த பாதையில் இடதுபுறம் திரும்பவும்.",
+    en: "Hello. CognitivePath navigation is ready.",
+    te: "నమస్కారం. కాగ్నిటివ్ పాత్ నావిగేషన్ సిద్ధంగా ఉంది.",
+    hi: "नमस्ते। कॉग्निटिव पाथ नेविगेशन तैयार है।",
+    ta: "வணக்கம். காக்னிட்டிவ் பாத் வழிசெலுத்தல் தயாராக உள்ளது.",
     kn: "ಕಾಗ್ನಿಟಿವ್‌ಪಾತ್ ಧ್ವನಿ ಮಾರ್ಗದರ್ಶನ ಸಿದ್ಧವಾಗಿದೆ. ದಯವಿಟ್ಟು ನೇರವಾಗಿ ಮುಂದುವರಿದು ಮುಂದಿನ ಕಾರಿಡಾರ್‌ನಲ್ಲಿ ಎಡಕ್ಕೆ ತಿರುಗಿ.",
     ml: "കോഗ്നിറ്റീവ്പാത്ത് വോയ്സ് ഗൈഡൻസ് തയ്യാറാണ്. ദയവായി നേരെ മുന്നോട്ട് പോയി അടുത്ത ഇടനാഴിയിൽ ഇടത്തോട്ട് തിരിയുക.",
     mr: "कॉग्निटिव्हपाथ व्हॉईस मार्गदर्शन तयार आहे. कृपया सरळ पुढे जा आणि पुढच्या कॉरिडॉरमध्ये डावीकडे वळा.",
@@ -69,6 +75,7 @@
   let voiceLoadTimer = null;
   let speechTimer = null;
   let speechSeq = 0;
+  let activeRecognition = null;
   const els = {};
 
   function cacheEls() {
@@ -169,6 +176,16 @@
   }
 
   function saveVoicePrefs() {
+    if (window.CPVoice && typeof window.CPVoice.savePrefs === "function") {
+      window.CPVoice.savePrefs({
+        muted: state.voiceMuted,
+        language: state.selectedLanguage,
+        voiceKey: state.selectedVoiceKey,
+        rate: state.speechRate,
+        volume: state.speechVolume,
+      });
+      return;
+    }
     try {
       localStorage.setItem(
         VOICE_PREFS_KEY,
@@ -215,11 +232,19 @@
       (extra ? ` · ${extra}` : "");
   }
 
+  function voiceMatchesLang(v, langCode) {
+    if (!v || !langCode) return true;
+    if (window.CPVoice && typeof window.CPVoice.matchesLanguage === "function") {
+      return window.CPVoice.matchesLanguage(v, langCode);
+    }
+    return baseLang(v.lang) === baseLang(langCode);
+  }
+
   function getVoicesForLanguage(langCode) {
     const live = getLiveVoices();
     if (!langCode) return live;
     return live
-      .filter((v) => baseLang(v.lang) === langCode)
+      .filter((v) => voiceMatchesLang(v, langCode))
       .sort((a, b) => (a.name || "").localeCompare(b.name || ""));
   }
 
@@ -230,14 +255,14 @@
 
     if (state.selectedVoiceKey) {
       const exact = live.find((v) => makeVoiceKey(v) === state.selectedVoiceKey);
-      if (exact && (!state.selectedLanguage || baseLang(exact.lang) === state.selectedLanguage)) {
+      if (exact && (!state.selectedLanguage || voiceMatchesLang(exact, state.selectedLanguage))) {
         return exact;
       }
     }
 
     // Only pick another voice if it strictly matches the user's selected language (never cross-language fallback!)
     if (state.selectedLanguage) {
-      const langMatches = live.filter((v) => baseLang(v.lang) === state.selectedLanguage);
+      const langMatches = live.filter((v) => voiceMatchesLang(v, state.selectedLanguage));
       if (!langMatches.length) return null;
       return langMatches.find((v) => v.default) || langMatches[0];
     }
@@ -255,10 +280,13 @@
       els["voice-select"].disabled = true;
       els["btn-voice-test"].disabled = true;
       updateActiveVoiceInfo(null);
+      const osHint = ["ta", "te", "hi"].includes(state.selectedLanguage)
+        ? ` On Windows, install the ${langLabel} Text-to-Speech pack in Settings → Time & language → Language & region, or open CognitivePath in Microsoft Edge (built-in online Natural voices).`
+        : "";
       setVoiceBadge(
-        "Language Unavailable",
+        "Voice Unavailable",
         "badge-amber",
-        `No speech voice is installed for ${langLabel} (${state.selectedLanguage}). CognitivePath will NOT silently switch to another language. Install a ${langLabel} voice in your OS/browser settings or select an available language.`
+        `No speech voice is exposed by this browser for ${langLabel} (${RECOGNITION_LOCALES[state.selectedLanguage] || state.selectedLanguage}). CognitivePath will NOT silently switch to another language.${osHint}`
       );
       return;
     }
@@ -1122,40 +1150,133 @@
   function startVoiceDestinationSearch() {
     const note = els["indoor-voice-search-note"];
     const btn = els["btn-voice-dest-search"];
+    const setNote = (html, isHtml = false, color = "") => {
+      if (!note) return;
+      note.style.display = "block";
+      note.style.color = color || "var(--text-muted)";
+      if (isHtml) note.innerHTML = html;
+      else note.textContent = html;
+    };
+
+    // Toggle stop cleanly if already listening
+    if (activeRecognition) {
+      try { activeRecognition.stop(); } catch (_) {}
+      activeRecognition = null;
+      if (btn) { btn.disabled = false; btn.textContent = "🎤 Speak"; }
+      setNote("Listening stopped.");
+      return;
+    }
+
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
-      if (note) {
-        note.style.display = "block";
-        note.textContent = "Voice search is not supported in this browser. Please type your destination instead.";
-      }
+      setNote("Voice recognition is not supported in this browser. Use Google Chrome or Microsoft Edge, or type your destination above.", false, "var(--warning)");
       CP.toast("Voice search is not supported in this browser.", "warn");
       return;
     }
+
+    const langBase = baseLang(state.selectedLanguage || "en");
+    const recLocale = RECOGNITION_LOCALES[langBase] || "en-IN";
+
     try {
       const rec = new SpeechRec();
-      rec.lang = state.selectedLanguage ? state.selectedLanguage : "en-IN";
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      if (btn) { btn.disabled = true; btn.textContent = "Listening…"; }
-      if (note) { note.style.display = "block"; note.textContent = "Listening… say the room or department name."; }
+      activeRecognition = rec;
+      rec.lang = recLocale;
+      rec.interimResults = true;
+      rec.maxAlternatives = 3;
+      rec.continuous = false;
+
+      let finalTranscript = "";
+
+      if (btn) { btn.disabled = false; btn.textContent = "■ Stop"; }
+      setNote(`Listening (${recLocale})… speak the room, lab, department, or landmark name.`);
+
       rec.onresult = (ev) => {
-        const spoken = (ev.results && ev.results[0] && ev.results[0][0] && ev.results[0][0].transcript) || "";
-        if (spoken && els["indoor-dest-search"]) {
-          els["indoor-dest-search"].value = spoken.trim();
-          state.destSearchQuery = spoken.trim();
-          renderDestinationPicker();
-          if (note) note.textContent = `Heard: "${spoken.trim()}"`;
+        let interim = "";
+        for (let i = ev.resultIndex; i < ev.results.length; i++) {
+          const t = (ev.results[i][0] && ev.results[i][0].transcript) || "";
+          if (ev.results[i].isFinal) finalTranscript += t + " ";
+          else interim += t;
+        }
+        const liveText = (finalTranscript || interim).trim();
+        if (!liveText) return;
+        setNote(`Heard (${recLocale}): "${liveText}"`);
+
+        if (finalTranscript.trim()) {
+          const transcript = finalTranscript.trim();
+          if (els["indoor-dest-search"]) {
+            els["indoor-dest-search"].value = transcript;
+            state.destSearchQuery = transcript;
+            renderDestinationPicker();
+          }
+
+          // Match against actual registered indoor rooms (never silently select an unconfirmed room!)
+          const qLow = transcript.toLowerCase();
+          const matches = (state.rooms || []).filter((r) =>
+            [r.name, r.code, r.room_type, r.keywords, r.block_name, r.floor_label]
+              .filter(Boolean)
+              .some((v) => String(v).toLowerCase().includes(qLow) || qLow.includes(String(v).toLowerCase()))
+          );
+          if (!state.rooms.length) {
+            setNote(`Heard: "${transcript}". No registered indoor destinations are loaded for this building yet.`, false, "var(--warning)");
+          } else if (matches.length) {
+            const chips = matches.slice(0, 4).map((m) =>
+              `<button type="button" class="dest-chip" data-voice-confirm="${m.node_id}" style="margin:4px 4px 0 0;">Confirm: ${CP.escapeHtml(m.name)}${m.code ? " (" + CP.escapeHtml(m.code) + ")" : ""}</button>`
+            ).join("");
+            setNote(
+              `<div>Heard: <strong>"${CP.escapeHtml(transcript)}"</strong> — tap to confirm destination:</div><div>${chips}</div>`,
+              true,
+              "var(--text-primary)"
+            );
+            note.querySelectorAll("[data-voice-confirm]").forEach((chip) => {
+              chip.addEventListener("click", async () => {
+                els["nav-end"].value = chip.dataset.voiceConfirm;
+                saveIndoorSelection();
+                renderDestinationPicker();
+                updateFlowStrip();
+                setNote(`Destination confirmed: ${chip.textContent.replace(/^Confirm:\s*/, "")}`);
+                if (els["nav-start"].value && els["nav-start"].value !== chip.dataset.voiceConfirm) {
+                  await calculateRoute();
+                }
+              });
+            });
+          } else {
+            const sample = state.rooms.slice(0, 3).map((r) => CP.escapeHtml(r.name)).join(", ");
+            setNote(
+              `Heard: "${transcript}" — no exact registered destination matched. Try typing manually or pick from available rooms${sample ? " (e.g. " + sample + ")" : ""}.`,
+              false,
+              "var(--warning)"
+            );
+          }
         }
       };
-      rec.onerror = () => {
-        if (note) note.textContent = "Could not hear clearly. Please try again or type your destination.";
+
+      rec.onerror = (ev) => {
+        const code = (ev && ev.error) || "unknown";
+        const langName = languageDisplayName(langBase);
+        const errorMap = {
+          "not-allowed": "Microphone permission denied. Allow microphone access in browser settings or type your destination.",
+          "service-not-allowed": "Microphone/speech service blocked by browser policy. Type your destination instead.",
+          "audio-capture": "No microphone detected on this device. Connect a microphone or type your destination.",
+          "network": "Speech recognition service is unreachable (network error). Check connection or type your destination.",
+          "language-not-supported": `Speech recognition for ${langName} (${recLocale}) is not supported in this browser. Switch to English (en-IN) or type your destination.`,
+          "no-speech": "No speech was detected. Tap Speak and try again, or type your destination.",
+          "aborted": "Listening stopped.",
+        };
+        const msg = errorMap[code] || `Speech recognition error (${code}). Please try again or type your destination.`;
+        setNote(msg, false, code === "aborted" ? "var(--text-muted)" : "var(--danger)");
+        if (code !== "aborted") CP.toast(msg, "warn");
       };
+
       rec.onend = () => {
+        activeRecognition = null;
         if (btn) { btn.disabled = false; btn.textContent = "🎤 Speak"; }
       };
+
       rec.start();
-    } catch (_) {
+    } catch (err) {
+      activeRecognition = null;
       if (btn) { btn.disabled = false; btn.textContent = "🎤 Speak"; }
+      setNote("Unable to start microphone recognition. Check browser permissions or type your destination.", false, "var(--danger)");
     }
   }
 
@@ -2583,7 +2704,12 @@
     els["ctrl-prev"].disabled = state.stepIndex === 0;
 
     if (shouldSpeak && state.navStatus !== "paused") {
-      speak(shortText, { stepKey: `${state.routeKey}:${state.stepIndex}` });
+      const stepLang = baseLang(state.selectedLanguage || "en");
+      const remDist = `${remainingDistanceFrom(state.stepIndex)} m`;
+      const spokenStep = (stepLang !== "en" && window.CPVoice && typeof window.CPVoice.formatAnnouncement === "function")
+        ? window.CPVoice.formatAnnouncement("next_step", { instruction: shortText, distance: remDist }, stepLang)
+        : shortText;
+      speak(spokenStep, { stepKey: `${state.routeKey}:${state.stepIndex}` });
     }
   }
 
@@ -2624,12 +2750,21 @@
       window.CP_ALERTS.recordActivity();
     }
 
-    // Announce starting location, destination, and first real route step once on navigation start
+    // Announce starting location, destination, and first real route step in the user's selected language
     const firstStep = state.activeRoute.steps[state.stepIndex];
     const announcementKey = `${state.routeKey}:start:${state.stepIndex}`;
-    const startAnnouncement =
-      `Starting navigation from ${startName} to ${endName}. ` +
-      (firstStep ? (firstStep.simple_instruction || firstStep.instruction) : "");
+    const firstText = firstStep ? (firstStep.simple_instruction || firstStep.instruction) : "";
+    const totalDist = `${Math.round(Number(state.activeRoute.total_distance_m || 0))} m`;
+    const estMin = Math.max(1, Math.round(Number(state.activeRoute.estimated_time_s || 60) / 60));
+    const startAnnouncement = (window.CPVoice && typeof window.CPVoice.formatAnnouncement === "function")
+      ? window.CPVoice.formatAnnouncement("journey_start", {
+          origin: startName,
+          dest: endName,
+          distance: totalDist,
+          duration: `${estMin} min`,
+          first: firstText,
+        }, state.selectedLanguage || "en")
+      : `Starting navigation from ${startName} to ${endName}. ${firstText}`;
     state.spokenSteps.add(`${state.routeKey}:${state.stepIndex}`);
     speak(startAnnouncement, { stepKey: announcementKey });
   }
@@ -2663,7 +2798,10 @@
         body: { status: "completed", current_node_id: state.currentNodeId, current_step_index: state.stepIndex },
       });
     }
-    speak(`You have reached your destination, ${destLabel}. Arrival confirmed. Navigation complete.`, { force: true });
+    const arrivedMsg = (window.CPVoice && typeof window.CPVoice.formatAnnouncement === "function")
+      ? window.CPVoice.formatAnnouncement("arrived", { dest: destLabel }, state.selectedLanguage || "en")
+      : `You have reached your destination, ${destLabel}. Arrival confirmed. Navigation complete.`;
+    speak(arrivedMsg, { force: true });
     CP.toast("Arrival confirmed! Session marked completed in history.");
     state.sessionId = null;
   }
@@ -3510,7 +3648,12 @@
     });
     document.getElementById("btn-voice-repeat")?.addEventListener("click", async () => {
       if (window.CPVoice && window.CPVoice.getLastInstruction()) {
-        const r = await window.CPVoice.repeatLast({ rate: state.speechRate, volume: state.speechVolume });
+        const r = await window.CPVoice.repeatLast({
+          language: state.selectedLanguage || undefined,
+          voiceKey: state.selectedVoiceKey || "",
+          rate: state.speechRate,
+          volume: state.speechVolume,
+        });
         if (!r.started) CP.toast(r.reason || "Could not repeat instruction.", "warn");
       } else if (state.activeRoute && state.activeRoute.steps && state.activeRoute.steps[state.stepIndex]) {
         const curStep = state.activeRoute.steps[state.stepIndex];

@@ -392,16 +392,34 @@ def api_sos_trigger():
 @alerts_bp.route("/sos/test", methods=["POST"])
 @login_required
 def api_sos_test():
-    """Send an explicit [TEST] notification through configured real providers (rate-limited, never fakes success)."""
+    """Send an explicit, single-target [TEST] notification (NEVER broadcasts to all caregivers)."""
     from routes.helpers import get_live_current_user
     from services.sos_service import (
-        build_emergency_message,
         check_and_record_test_rate_limit,
-        get_provider_status,
-        list_caregivers,
-        send_resend_email,
-        send_twilio_sms,
+        send_single_test_notification,
     )
+
+    data = _sos_json_dict()
+    if data.get("confirmed") is not True:
+        return jsonify({
+            "ok": False,
+            "error": "Explicit confirmation is required before sending a real [TEST] notification.",
+        }), 400
+
+    raw_cg = data.get("caregiver_id")
+    cg_id = None
+    if raw_cg not in (None, ""):
+        if not str(raw_cg).isdigit():
+            return jsonify({"ok": False, "error": "Invalid caregiver_id."}), 400
+        cg_id = int(raw_cg)
+
+    phone = str(data.get("phone") or "").strip()
+    email = str(data.get("email") or "").strip()
+    if cg_id is None and not phone and not email:
+        return jsonify({
+            "ok": False,
+            "error": "Enter your own test phone number and/or email address (or pick one caregiver). Test notifications are never sent to all caregivers.",
+        }), 400
 
     allowed, retry_after = check_and_record_test_rate_limit(session["user_id"])
     if not allowed:
@@ -415,34 +433,13 @@ def api_sos_test():
 
     user = get_live_current_user() or {}
     uname = user.get("full_name") or "CognitivePath User"
-    prov = get_provider_status()
     try:
-        cgs = [c for c in list_caregivers(session["user_id"]) if c["is_active"]]
+        res, code = send_single_test_notification(
+            session["user_id"], uname, phone=phone, email=email, caregiver_id=cg_id
+        )
     except Exception as exc:
         return _sos_handle_exception(exc, "test_sos")
-    msg = build_emergency_message(
-        user_name=uname,
-        incident_code="TEST-CHECK",
-        timestamp_utc="",
-        location_label="",
-        location_status="unavailable",
-        is_test=True,
-    )
-    results = []
-    for cg in cgs:
-        if cg.get("notify_sms") and cg.get("phone"):
-            r = send_twilio_sms(cg["phone"], msg)
-            results.append({"caregiver": cg["name"], "channel": "sms", **r})
-        if cg.get("notify_email") and cg.get("email"):
-            r = send_resend_email(cg["email"], f"[TEST] CognitivePath SOS Check – {uname}", msg)
-            results.append({"caregiver": cg["name"], "channel": "email", **r})
-    return jsonify({
-        "ok": True,
-        "providers": prov,
-        "caregivers_checked": len(cgs),
-        "results": results,
-        "sent_count": sum(1 for r in results if r.get("status") == "sent"),
-    })
+    return jsonify(res), code
 
 
 @alerts_bp.route("/sos/incidents", methods=["GET"])

@@ -1730,6 +1730,164 @@ body.focus-mode .guidance-instruction {
   color: var(--pure-white);
 }
 
+/* ---------------- Reusable Dashboard Location Picker (Start & Destination) ---------------- */
+.loc-summary-box {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  margin-bottom: 14px;
+}
+.loc-summary-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.loc-summary-value {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--navy);
+  margin-top: 2px;
+  word-break: break-word;
+}
+.loc-picker-modal {
+  max-width: 720px;
+  width: 96vw;
+  max-height: 88vh;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+}
+.loc-picker-step-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--soft-lavender);
+  margin-bottom: 6px;
+}
+.loc-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.loc-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  transition: border-color var(--transition), background var(--transition);
+}
+.loc-picker-item:hover:not(.disabled) {
+  border-color: var(--pink);
+}
+.loc-picker-item.selected {
+  border-color: var(--pink);
+  background: rgba(213, 43, 117, 0.14);
+}
+.loc-picker-item.disabled {
+  opacity: 0.6;
+}
+@media (max-width: 600px) {
+  .loc-picker-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .loc-picker-item .btn {
+    width: 100%;
+  }
+}
+
+/* ---------------- Universal India-Wide Location Search (Dashboard) ---------------- */
+.uloc-search-wrap {
+  position: relative;
+}
+.uloc-search-icon {
+  position: absolute;
+  left: 12px;
+  top: 50%;
+  transform: translateY(-50%);
+  color: var(--text-muted);
+  pointer-events: none;
+  display: inline-flex;
+}
+.uloc-search-input {
+  padding-left: 38px !important;
+}
+.uloc-suggestions {
+  margin-top: 6px;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  max-height: 290px;
+  overflow-y: auto;
+  box-shadow: 0 12px 28px rgba(0, 0, 0, 0.35);
+}
+.uloc-sugg-item {
+  width: 100%;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  text-align: left;
+  padding: 10px 12px;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  background: transparent;
+  color: var(--text-primary);
+  font-family: inherit;
+  cursor: pointer;
+  transition: background var(--transition);
+}
+.uloc-sugg-item:last-child {
+  border-bottom: 0;
+}
+.uloc-sugg-item:hover {
+  background: rgba(213, 43, 117, 0.12);
+}
+.uloc-sugg-name {
+  font-size: 0.9rem;
+  font-weight: 700;
+  color: var(--pure-white);
+}
+.uloc-sugg-addr {
+  font-size: 0.76rem;
+  color: var(--text-muted);
+  margin-top: 2px;
+}
+.uloc-sugg-meta {
+  font-size: 0.7rem;
+  color: var(--soft-lavender);
+  margin-top: 3px;
+}
+.uloc-selected-card {
+  padding: 12px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+}
+.uloc-indoor-box {
+  margin-top: 12px;
+  padding: 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+}
+@media (max-width: 600px) {
+  .uloc-sugg-item {
+    flex-direction: column;
+    gap: 6px;
+  }
+}
+
 @media (max-width: 520px) {
   .start-options-grid {
     grid-template-columns: 1fr;

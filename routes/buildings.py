@@ -184,18 +184,38 @@ def api_search_destinations():
     q = request.args.get("q", "", type=str).strip()
     building_id = request.args.get("building_id", type=int)
     floor_id = request.args.get("floor_id", type=int)
-    rooms = list_rooms(building_id=building_id, floor_id=floor_id, search=q)
-    if not q:
+    block_id = request.args.get("block_id", type=int)
+    include_circulation = request.args.get("include_circulation", "0") == "1"
+    is_admin_user = is_current_user_admin()
+
+    if building_id is not None and not _can_view_building(get_building(building_id)):
+        return jsonify({"ok": False, "error": "Building not found."}), 404
+
+    allowed_active_ids = None
+    if building_id is None and not is_admin_user:
+        active_bldgs = list_buildings(include_archived=False, include_demo=False, include_draft=False)
+        allowed_active_ids = {b["id"] for b in active_bldgs}
+
+    rooms = list_rooms(building_id=building_id, floor_id=floor_id, search=q, block_id=block_id)
+    if allowed_active_ids is not None:
+        rooms = [r for r in rooms if r.get("building_id") in allowed_active_ids]
+    if not q and not include_circulation:
         rooms = [r for r in rooms if r["room_type"] not in ("stairs", "lift")]
+
     landmarks = list_landmarks(building_id=building_id, floor_id=floor_id)
+    if allowed_active_ids is not None:
+        landmarks = [lm for lm in landmarks if lm.get("building_id") in allowed_active_ids]
+    if block_id is not None:
+        landmarks = [lm for lm in landmarks if lm.get("block_id") == block_id]
     if q:
         ql = q.lower()
         landmarks = [
             lm
             for lm in landmarks
-            if ql in (lm["name"] or "").lower()
-            or ql in (lm["sign_text"] or "").lower()
-            or ql in (lm["landmark_type"] or "").lower()
+            if any(
+                ql in str(lm.get(k) or "").lower()
+                for k in ("name", "sign_text", "landmark_type", "description", "floor_label", "building_name", "block_name")
+            )
         ]
     return jsonify({"ok": True, "rooms": rooms, "landmarks": landmarks})
 

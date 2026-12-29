@@ -1201,7 +1201,8 @@
         source: "Selected Starting Location",
       };
       try { sessionStorage.removeItem("cp_selected_location"); } catch (_) {}
-    } else if (qp.get("dest_lat") && qp.get("dest_lon") && qp.get("dest_name")) {
+    }
+    if (qp.get("dest_lat") && qp.get("dest_lon") && qp.get("dest_name")) {
       preselectedDest = {
         name: qp.get("dest_name"),
         category: qp.get("dest_category") || "Place",
@@ -1219,7 +1220,8 @@
         sessionStorage.removeItem("cp_selected_location");
         sessionStorage.removeItem("cp_selected_destination");
       } catch (_) {}
-    } else {
+    }
+    if (!preselectedStart && !preselectedDest) {
       try {
         const raw = sessionStorage.getItem("cp_selected_location") || sessionStorage.getItem("cp_selected_destination");
         if (raw) {

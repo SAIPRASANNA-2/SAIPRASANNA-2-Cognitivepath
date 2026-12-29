@@ -452,7 +452,8 @@
               </div>
             </div>
 
-            <div id="voice-active-info" class="text-xs text-muted mt-2" style="display:none;"></div>
+            <div id="voice-active-info" class="text-xs text-muted mt-2">Loading available browser voices…</div>
+            <div class="text-xs text-muted mt-1">Note: Journey start, milestone, and arrival announcements use the selected language; detailed corridor step directions from the indoor graph are generated in English.</div>
           </div>
         </details>
       </div>
@@ -659,7 +660,7 @@
 </script>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261229d"></script>
+<script src="{{ url_for('static', filename='js/navigation.js') }}?v=20261229e"></script>
 <script>
   window.CP_MAPS_CONFIG = {
     googleMapsEnabled: {{ 'true' if google_maps_configured else 'false' }},

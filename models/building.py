@@ -414,7 +414,20 @@ def list_rooms(building_id: int | None = None, floor_id: int | None = None, sear
         d["building_is_demo"] = b.get("is_demo", 0)
         if needle and not any(
             needle in str(d.get(k) or "").lower()
-            for k in ("name", "code", "room_type", "keywords", "description", "block_name")
+            for k in (
+                "name",
+                "code",
+                "room_type",
+                "keywords",
+                "description",
+                "block_name",
+                "block_code",
+                "floor_label",
+                "building_name",
+            )
+        ) and not (
+            d.get("floor_number") is not None
+            and (needle == str(d.get("floor_number")) or needle == f"l{d.get('floor_number')}")
         ):
             continue
         out.append(d)

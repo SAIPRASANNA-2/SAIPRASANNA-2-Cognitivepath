@@ -118,6 +118,11 @@ class SosSystemTests(unittest.TestCase):
         msg = build_emergency_message("Alice", "SOS-20261229-ABC123", "2026-12-29 12:00:00", "", "unavailable")
         self.assertIn("Location unavailable", msg)
         self.assertIn("SOS-20261229-ABC123", msg)
+        self.assertIn("Acknowledge alert:", msg)
+
+        with patch.dict("os.environ", {"APP_BASE_URL": "https://cp.example.com"}, clear=False):
+            msg2 = build_emergency_message("Alice", "SOS-20261229-XYZ999", "2026-12-29 12:00:00", "Main Lobby", "verified_indoor")
+            self.assertIn("https://cp.example.com/caregiver#incident-SOS-20261229-XYZ999", msg2)
 
     def test_full_idempotent_lifecycle_escalation_and_isolation(self):
         mem = _MemSB({
@@ -292,16 +297,40 @@ class SosSystemTests(unittest.TestCase):
 
     def test_sos_test_rate_limit_and_secure_error_handling(self):
         reset_test_rate_limits()
-        mem = _MemSB({"caregiver_contacts": [], "alert_events": []})
+        mem = _MemSB({
+            "caregiver_contacts": [
+                {"id": 1, "user_id": "u-rate", "name": "Care A", "phone": "+919876543210", "email": "a@example.com", "notify_sms": 1, "notify_email": 1, "is_active": 1},
+                {"id": 2, "user_id": "u-other", "name": "Other Care", "phone": "+919111122222", "email": "o@example.com", "notify_sms": 1, "notify_email": 1, "is_active": 1},
+            ],
+            "alert_events": [],
+        })
         with self.client.session_transaction() as sess:
             sess["user_id"] = "u-rate"
             sess["user_role"] = "user"
         with patch("services.sos_service.get_supabase_admin", return_value=mem), \
-             patch("routes.helpers.get_live_current_user", return_value={"id": "u-rate", "role": "user", "full_name": "Alice"}):
-            for _ in range(3):
-                r = self.client.post("/api/alerts/sos/test", json={})
-                self.assertEqual(r.status_code, 200)
-            r4 = self.client.post("/api/alerts/sos/test", json={})
+             patch("routes.helpers.get_live_current_user", return_value={"id": "u-rate", "role": "user", "full_name": "Alice"}), \
+             patch.dict("os.environ", {}, clear=True):
+            # Missing explicit confirmation rejected
+            self.assertEqual(self.client.post("/api/alerts/sos/test", json={"phone": "+919000011111"}).status_code, 400)
+            # Missing explicit single target rejected (never broadcasts to all caregivers!)
+            self.assertEqual(self.client.post("/api/alerts/sos/test", json={"confirmed": True}).status_code, 400)
+
+            # Single-target self test succeeds honestly with not_configured & masked recipient
+            r1 = self.client.post("/api/alerts/sos/test", json={"confirmed": True, "phone": "+919000011111", "email": "alice@example.com"})
+            self.assertEqual(r1.status_code, 200)
+            d1 = r1.get_json()
+            self.assertEqual(d1["sent_count"], 0)
+            self.assertEqual(d1["not_configured_count"], 2)
+            self.assertNotIn("+919000011111", r1.get_data(as_text=True))
+            self.assertNotIn("alice@example.com", r1.get_data(as_text=True))
+
+            # Single-target other user's caregiver rejected with 404
+            self.assertEqual(self.client.post("/api/alerts/sos/test", json={"confirmed": True, "caregiver_id": 2}).status_code, 404)
+
+            # Third allowed test (own caregiver_id=1) succeeds, 4th returns 429 + Retry-After
+            r3 = self.client.post("/api/alerts/sos/test", json={"confirmed": True, "caregiver_id": 1})
+            self.assertEqual(r3.status_code, 200)
+            r4 = self.client.post("/api/alerts/sos/test", json={"confirmed": True, "phone": "+919000011111"})
             self.assertEqual(r4.status_code, 429)
             self.assertIn("Retry-After", r4.headers)
 

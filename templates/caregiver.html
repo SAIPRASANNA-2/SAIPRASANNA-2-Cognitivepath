@@ -243,6 +243,41 @@
 
     <div id="sos-provider-status" class="flex flex-wrap gap-2 mb-3 text-xs"></div>
     <div id="sos-migration-banner" class="alert alert-warn text-xs mb-3" style="display:none;"></div>
+    <p class="text-xs text-muted mb-3">
+      <strong>Note:</strong> The Emergency Contact phone saved in Alert Settings above is used for direct calling only.
+      To send real SMS and Email alerts on Emergency SOS, add Primary / Backup Caregivers below and configure Twilio / Resend credentials on the server.
+    </p>
+
+    <!-- Safe Single-Target Test Notification Modal (NEVER broadcasts to all caregivers) -->
+    <div id="sos-test-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="sos-test-title">
+      <div class="modal" style="max-width:480px;border:1px solid var(--border-strong);">
+        <div class="flex items-center justify-between gap-2 mb-2">
+          <h3 id="sos-test-title" class="card-title" style="margin:0;">Send Safe Test Notification</h3>
+          <button id="sos-test-close" class="btn btn-ghost btn-sm" type="button">Close ✕</button>
+        </div>
+        <p class="text-xs text-muted mb-3">
+          Enter <strong>your own</strong> phone number and/or email address to test real provider delivery.
+          Test messages are <strong>never</strong> sent to all caregivers.
+        </p>
+        <div class="form-group mb-2">
+          <label class="form-label text-xs" for="sos-test-phone">Your Test Phone (SMS via Twilio)</label>
+          <input id="sos-test-phone" class="form-control" type="tel" placeholder="+91..." autocomplete="off" />
+        </div>
+        <div class="form-group mb-3">
+          <label class="form-label text-xs" for="sos-test-email">Your Test Email (via Resend)</label>
+          <input id="sos-test-email" class="form-control" type="email" placeholder="you@example.com" autocomplete="off" />
+        </div>
+        <label class="checkbox-row mb-3">
+          <input type="checkbox" id="sos-test-confirm-cb" />
+          <span class="text-xs">I confirm sending a real <strong>[TEST]</strong> message to the destination entered above only.</span>
+        </label>
+        <div id="sos-test-result" class="text-xs mb-3" style="display:none;"></div>
+        <div class="flex justify-end gap-2">
+          <button id="sos-test-cancel" class="btn btn-outline btn-sm" type="button">Cancel</button>
+          <button id="sos-test-send" class="btn btn-primary btn-sm" type="button">Send Test to Me Only</button>
+        </div>
+      </div>
+    </div>
 
     <div class="form-row" style="align-items:start;gap:20px;">
       <!-- Caregiver Contacts -->
@@ -285,5 +320,5 @@
 
 {% block scripts %}
 <script src="{{ url_for('static', filename='js/caregiver.js') }}?v=20261229b"></script>
-<script src="{{ url_for('static', filename='js/sos_dashboard.js') }}?v=20261229a"></script>
+<script src="{{ url_for('static', filename='js/sos_dashboard.js') }}?v=20261229b"></script>
 {% endblock %}
