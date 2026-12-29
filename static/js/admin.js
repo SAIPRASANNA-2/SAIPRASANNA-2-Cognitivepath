@@ -490,10 +490,16 @@
       const prefix = f.block_name ? `${f.block_name} · ` : "";
       return `<option value="${f.id}">${CP.escapeHtml(prefix + f.label)} (L${f.floor_number})</option>`;
     }).join("");
-    ["upload-floor-select", "room-floor-select", "lm-floor-select", "node-floor-select", "pos-floor-select"].forEach((id) => {
+    ["upload-floor-select", "room-floor-select", "lm-floor-select", "node-floor-select", "pos-floor-select", "mb-floor-select", "mb-tpl-source"].forEach((id) => {
       const el = document.getElementById(id);
-      if (el) el.innerHTML = floorOpts;
+      if (!el) return;
+      const prev = el.value;
+      el.innerHTML = floorOpts;
+      if (prev && state.floors.some((f) => String(f.id) === prev)) {
+        el.value = prev;
+      }
     });
+    renderMbTemplateTargets();
 
     const nodeOpts = `<option value="">— None —</option>` + state.nodes.map(
       (n) => `<option value="${n.id}">#${n.id} ${CP.escapeHtml(n.label)} (${CP.escapeHtml(n.floor_label)})</option>`
@@ -1217,9 +1223,274 @@
     });
   }
 
+  function renderMbTemplateTargets() {
+    const srcEl = document.getElementById("mb-tpl-source");
+    const box = document.getElementById("mb-tpl-targets");
+    const applyBtn = document.getElementById("btn-mb-tpl-apply");
+    if (!srcEl || !box) return;
+    if (applyBtn) applyBtn.disabled = true;
+    const srcId = Number(srcEl.value || 0);
+    const others = (state.floors || []).filter((f) => Number(f.id) !== srcId);
+    if (!others.length) {
+      box.innerHTML = `<span class="text-muted">No other floors available in this building.</span>`;
+      return;
+    }
+    box.innerHTML = others.map((f) => {
+      const prefix = f.block_name ? `${f.block_name} · ` : "";
+      return `<label class="checkbox-row" style="margin:0;padding:4px 8px;border:1px solid var(--border);border-radius:8px;background:var(--bg-card);">` +
+        `<input type="checkbox" class="mb-tpl-target-cb" value="${f.id}" />` +
+        `<span>${CP.escapeHtml(prefix + f.label)} (L${f.floor_number})</span></label>`;
+    }).join("");
+    box.querySelectorAll(".mb-tpl-target-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        if (applyBtn) applyBtn.disabled = true;
+      });
+    });
+  }
+
+  function getSelectedMbTargetIds() {
+    return Array.from(document.querySelectorAll(".mb-tpl-target-cb:checked"))
+      .map((cb) => Number(cb.value))
+      .filter((n) => Number.isFinite(n) && n > 0);
+  }
+
+  function renderMbProgress(data) {
+    const box = document.getElementById("mb-progress-box");
+    if (!box) return;
+    const checks = Array.isArray(data.checks) ? data.checks : [];
+    const actions = Array.isArray(data.next_actions) ? data.next_actions : [];
+    const ready = Boolean(data.ready_to_publish);
+    const bName = (data.building && data.building.name) || "Selected Building";
+    box.style.display = "block";
+    box.innerHTML =
+      `<div class="flex flex-wrap items-center justify-between gap-2 mb-2">` +
+      `<strong class="text-sm">${CP.escapeHtml(bName)} — Configuration Readiness</strong>` +
+      `<span class="badge ${ready ? "badge-teal" : "badge-amber"}">${ready ? "Ready for Publish Validation" : "Setup Incomplete"}</span>` +
+      `</div>` +
+      `<div class="flex flex-wrap gap-2 mb-2">` +
+      checks.map((c) => `<span class="badge ${c.passed ? "badge-teal" : "badge-amber"}" style="font-weight:500;">${c.passed ? "✓" : "!"} ${CP.escapeHtml(c.label)}</span>`).join("") +
+      `</div>` +
+      (actions.length
+        ? `<div class="text-xs text-muted"><strong>Next steps:</strong> ${actions.map(CP.escapeHtml).join(" · ")}</div>`
+        : `<div class="text-xs text-muted">All required setup checks passed.</div>`);
+  }
+
+  function renderMbCandidates(candidates) {
+    const tbody = document.getElementById("mb-candidates-tbody");
+    const wrap = document.getElementById("mb-candidates-wrap");
+    if (!tbody || !wrap) return;
+    const types = [
+      "room", "lab", "auditorium", "office", "department", "library",
+      "facility", "restroom", "reception", "entrance", "exit", "stairs", "lift",
+    ];
+    if (!candidates.length) {
+      tbody.innerHTML = "";
+      wrap.style.display = "none";
+      return;
+    }
+    tbody.innerHTML = candidates.map((c, idx) => {
+      const typeOpts = types.map(
+        (t) => `<option value="${t}" ${c.suggested_type === t ? "selected" : ""}>${t.charAt(0).toUpperCase() + t.slice(1)}</option>`
+      ).join("");
+      return `
+        <tr data-mb-row="${idx}">
+          <td><input type="checkbox" data-mb-use checked aria-label="Include candidate ${idx + 1}" /></td>
+          <td><input class="form-control text-xs" style="min-width:130px;padding:4px 8px;" data-mb-name value="${CP.escapeHtml(c.suggested_name || "")}" /></td>
+          <td><select class="form-control text-xs" style="min-width:105px;padding:4px 6px;" data-mb-type>${typeOpts}</select></td>
+          <td>
+            <div class="flex gap-1" style="min-width:185px;">
+              <input class="form-control mono text-xs" style="width:48px;padding:4px;" type="number" step="0.1" data-mb-x value="${c.svg_x}" title="SVG X" />
+              <input class="form-control mono text-xs" style="width:48px;padding:4px;" type="number" step="0.1" data-mb-y value="${c.svg_y}" title="SVG Y" />
+              <input class="form-control mono text-xs" style="width:48px;padding:4px;" type="number" step="0.1" data-mb-w value="${c.width}" title="Width" />
+              <input class="form-control mono text-xs" style="width:48px;padding:4px;" type="number" step="0.1" data-mb-h value="${c.height}" title="Height" />
+            </div>
+          </td>
+        </tr>`;
+    }).join("");
+    wrap.style.display = "block";
+  }
+
+  function resetMbPanels() {
+    const box = document.getElementById("mb-progress-box");
+    const status = document.getElementById("mb-analyze-status");
+    const wrap = document.getElementById("mb-candidates-wrap");
+    const out = document.getElementById("mb-tpl-output");
+    const applyBtn = document.getElementById("btn-mb-tpl-apply");
+    if (box) { box.style.display = "none"; box.innerHTML = ""; }
+    if (status) status.textContent = "";
+    if (wrap) wrap.style.display = "none";
+    if (out) out.textContent = "";
+    if (applyBtn) applyBtn.disabled = true;
+  }
+
+  function bindMapBuilder() {
+    const progBtn = document.getElementById("btn-mb-refresh-progress");
+    if (progBtn) {
+      progBtn.addEventListener("click", async () => {
+        if (!state.buildingId) { CP.toast("Select a building first.", "warn"); return; }
+        progBtn.disabled = true;
+        const res = await CP.apiFetch(`/api/admin/map-builder/progress/${state.buildingId}`);
+        progBtn.disabled = false;
+        if (res.ok) renderMbProgress(res.data);
+        else CP.toast((res.data && res.data.error) || "Unable to load setup progress.", "error");
+      });
+    }
+
+    const analyzeForm = document.getElementById("form-mb-analyze");
+    if (analyzeForm) {
+      analyzeForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const statusEl = document.getElementById("mb-analyze-status");
+        const fd = new FormData(e.target);
+        const fid = Number(fd.get("floor_id") || 0);
+        const fl = (state.floors || []).find((f) => Number(f.id) === fid);
+        if (fl) {
+          fd.append("map_width", String(fl.map_width || 1000));
+          fd.append("map_height", String(fl.map_height || 620));
+        }
+        if (statusEl) statusEl.textContent = "Analyzing floor plan with OpenCV…";
+        const res = await CP.apiFetch("/api/admin/map-builder/analyze", { method: "POST", body: fd });
+        if (!res.ok) {
+          if (statusEl) statusEl.textContent = (res.data && res.data.error) || "Analysis failed.";
+          renderMbCandidates([]);
+          return;
+        }
+        const cands = res.data.candidates || [];
+        const cors = res.data.corridors || [];
+        const ocrTxt = res.data.ocr_available
+          ? "OCR: Available"
+          : "OCR: Unavailable on server (contour geometry only — rename candidates before saving)";
+        if (statusEl) {
+          statusEl.textContent =
+            `Found ${cands.length} room candidate(s) and ${cors.length} corridor band(s) ` +
+            `(${res.data.image_size.width}×${res.data.image_size.height}px). ${ocrTxt}. ${res.data.note || ""}`;
+        }
+        renderMbCandidates(cands);
+      });
+    }
+
+    const approveBtn = document.getElementById("btn-mb-approve");
+    if (approveBtn) {
+      approveBtn.addEventListener("click", async () => {
+        if (!state.buildingId) { CP.toast("Select a building first.", "warn"); return; }
+        const floorId = Number(document.getElementById("mb-floor-select")?.value || 0);
+        if (!floorId) { CP.toast("Select a target floor first.", "warn"); return; }
+        const selected = [];
+        document.querySelectorAll("#mb-candidates-tbody tr").forEach((tr) => {
+          const cb = tr.querySelector("[data-mb-use]");
+          if (!cb || !cb.checked) return;
+          const name = (tr.querySelector("[data-mb-name]")?.value || "").trim();
+          if (!name) return;
+          selected.push({
+            name,
+            room_type: tr.querySelector("[data-mb-type]")?.value || "room",
+            svg_x: Number(tr.querySelector("[data-mb-x]")?.value || 100),
+            svg_y: Number(tr.querySelector("[data-mb-y]")?.value || 100),
+            width: Number(tr.querySelector("[data-mb-w]")?.value || 120),
+            height: Number(tr.querySelector("[data-mb-h]")?.value || 80),
+            create_node: true,
+          });
+        });
+        if (!selected.length) { CP.toast("Check at least one candidate with a name to save.", "warn"); return; }
+        approveBtn.disabled = true;
+        const res = await CP.apiFetch("/api/admin/map-builder/approve-candidates", {
+          method: "POST",
+          body: { building_id: state.buildingId, floor_id: floorId, candidates: selected },
+        });
+        approveBtn.disabled = false;
+        if (res.ok) {
+          const skipped = (res.data.skipped_existing || []).length;
+          CP.toast(`Saved ${res.data.created_rooms} room(s), ${res.data.created_nodes} node(s)${skipped ? ` (${skipped} duplicate skipped)` : ""}.`);
+          renderMbCandidates([]);
+          const statusEl = document.getElementById("mb-analyze-status");
+          if (statusEl) statusEl.textContent = "Approved candidates saved as draft. Connect corridor paths before publishing.";
+          loadOverview();
+        } else {
+          CP.toast((res.data && res.data.error) || "Failed to save candidates.", "error");
+        }
+      });
+    }
+
+    const srcSel = document.getElementById("mb-tpl-source");
+    if (srcSel) srcSel.addEventListener("change", renderMbTemplateTargets);
+    const renumCb = document.getElementById("mb-tpl-renumber");
+    if (renumCb) {
+      renumCb.addEventListener("change", () => {
+        const applyBtn = document.getElementById("btn-mb-tpl-apply");
+        if (applyBtn) applyBtn.disabled = true;
+      });
+    }
+
+    const previewBtn = document.getElementById("btn-mb-tpl-preview");
+    if (previewBtn) {
+      previewBtn.addEventListener("click", async () => {
+        const srcFid = Number(document.getElementById("mb-tpl-source")?.value || 0);
+        const targets = getSelectedMbTargetIds();
+        const out = document.getElementById("mb-tpl-output");
+        const applyBtn = document.getElementById("btn-mb-tpl-apply");
+        if (!srcFid || !targets.length) { CP.toast("Select a source floor and at least one target floor.", "warn"); return; }
+        const autoRenumber = Boolean(document.getElementById("mb-tpl-renumber")?.checked);
+        if (out) out.textContent = "Building copy preview…";
+        const res = await CP.apiFetch("/api/admin/map-builder/template-preview", {
+          method: "POST",
+          body: { source_floor_id: srcFid, target_floor_ids: targets, auto_renumber: autoRenumber },
+        });
+        if (!res.ok) {
+          if (out) out.textContent = (res.data && res.data.error) || "Preview failed.";
+          if (applyBtn) applyBtn.disabled = true;
+          return;
+        }
+        const lines = (res.data.targets || []).map((t) => {
+          const toAdd = (t.rooms_to_create || []).map((r) => CP.escapeHtml(r.name));
+          const skipped = (t.rooms_skipped_existing || []).map(CP.escapeHtml);
+          return `<div class="mt-1"><strong>${CP.escapeHtml(t.label)} (L${t.floor_number}):</strong> ` +
+            `${toAdd.length} room(s) to create${toAdd.length ? ` (${toAdd.join(", ")})` : ""}` +
+            `${skipped.length ? ` · ${skipped.length} existing skipped (${skipped.join(", ")})` : ""}` +
+            ` · ${t.nodes_to_copy} node(s), ${t.intra_edges_to_copy} corridor edge(s).</div>`;
+        });
+        if (out) {
+          out.innerHTML = lines.join("") + `<div class="mt-1">${CP.escapeHtml(res.data.note || "")}</div>`;
+        }
+        if (applyBtn) applyBtn.disabled = !(res.data.targets || []).length;
+      });
+    }
+
+    const applyBtn = document.getElementById("btn-mb-tpl-apply");
+    if (applyBtn) {
+      applyBtn.addEventListener("click", async () => {
+        const srcFid = Number(document.getElementById("mb-tpl-source")?.value || 0);
+        const targets = getSelectedMbTargetIds();
+        const out = document.getElementById("mb-tpl-output");
+        if (!srcFid || !targets.length) { CP.toast("Preview at least one target floor first.", "warn"); return; }
+        const autoRenumber = Boolean(document.getElementById("mb-tpl-renumber")?.checked);
+        applyBtn.disabled = true;
+        const res = await CP.apiFetch("/api/admin/map-builder/template-apply", {
+          method: "POST",
+          body: { source_floor_id: srcFid, target_floor_ids: targets, auto_renumber: autoRenumber },
+        });
+        if (res.ok) {
+          const totalRooms = (res.data.summary || []).reduce((acc, s) => acc + (s.rooms_created || 0), 0);
+          const totalNodes = (res.data.summary || []).reduce((acc, s) => acc + (s.nodes_created || 0), 0);
+          const totalEdges = (res.data.summary || []).reduce((acc, s) => acc + (s.edges_created || 0), 0);
+          CP.toast(`Template applied: ${totalRooms} room(s), ${totalNodes} node(s), ${totalEdges} edge(s) created.`);
+          if (out) {
+            out.innerHTML = (res.data.summary || []).map(
+              (s) => `<div class="mt-1"><strong>${CP.escapeHtml(s.label)}:</strong> +${s.rooms_created} rooms, +${s.nodes_created} nodes, +${s.edges_created} corridor edges.</div>`
+            ).join("");
+          }
+          loadOverview();
+        } else {
+          CP.toast((res.data && res.data.error) || "Template copy failed.", "error");
+          if (out) out.textContent = (res.data && res.data.error) || "Template copy failed.";
+        }
+      });
+    }
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     initTabs();
     bindForms();
+    bindMapBuilder();
     adminMap = CPMap(document.getElementById("adm-map-svg"), document.getElementById("adm-map-viewport"), {
       showGraphNodes: true,
       onMapClick: async ({ x, y }) => {
@@ -1254,6 +1525,7 @@
       state.buildingId = Number(e.target.value);
       state.initFloorsUserEdited = false;
       state.initFloorsPrefilledFor = null;
+      resetMbPanels();
       loadOverview();
     });
     const qp = new URLSearchParams(window.location.search);

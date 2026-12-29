@@ -984,6 +984,153 @@ def api_init_building_floors(building_id: int):
     }), 201
 
 
+# ---------------- AI-Assisted Indoor Map Builder ----------------
+@admin_bp.route("/map-builder/analyze", methods=["POST"])
+@admin_required
+def api_map_builder_analyze():
+    """Analyze an uploaded floor plan image (PNG/JPG/WebP/PDF check) without saving anything to Supabase."""
+    from services.map_builder_service import analyze_floor_plan_image
+
+    file_obj = request.files.get("floor_plan")
+    if not file_obj or not file_obj.filename:
+        return jsonify({"ok": False, "error": "Choose a PNG, JPG, WebP, or PDF floor plan to analyze."}), 400
+    map_w = float(request.form.get("map_width") or 1000.0)
+    map_h = float(request.form.get("map_height") or 620.0)
+    res = analyze_floor_plan_image(file_obj.read(), filename=file_obj.filename, map_width=map_w, map_height=map_h)
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@admin_bp.route("/map-builder/approve-candidates", methods=["POST"])
+@admin_required
+def api_map_builder_approve():
+    """Insert ONLY admin-approved room candidates (never duplicates, never publishes automatically)."""
+    data = get_json_body()
+    try:
+        building_id = int(data.get("building_id"))
+        floor_id = int(data.get("floor_id"))
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "building_id and floor_id are required."}), 400
+    items = data.get("candidates") or []
+    if not isinstance(items, list) or not items:
+        return jsonify({"ok": False, "error": "Select at least one reviewed room candidate to save."}), 400
+
+    sb = get_supabase_admin()
+    f_rows = sb.table("floors").select("*").eq("id", floor_id).eq("building_id", building_id).limit(1).execute().data
+    if not f_rows:
+        return jsonify({"ok": False, "error": "Floor does not belong to this building."}), 400
+    floor_block_id = f_rows[0].get("block_id")
+
+    existing_names = {
+        (r.get("name") or "").strip().lower()
+        for r in (sb.table("rooms").select("name").eq("building_id", building_id).eq("floor_id", floor_id).execute().data or [])
+    }
+    valid_types = {
+        "department", "room", "facility", "entrance", "exit", "restroom",
+        "lab", "office", "auditorium", "library", "stairs", "lift", "reception"
+    }
+    now = _utc_now()
+    created_rooms = 0
+    created_nodes = 0
+    skipped = []
+
+    for it in items:
+        name = (it.get("name") or "").strip()
+        if not name:
+            continue
+        if name.lower() in existing_names:
+            skipped.append(name)
+            continue
+        rtype = (it.get("room_type") or "room").strip().lower()
+        if rtype not in valid_types:
+            rtype = "room"
+        sx = float(it.get("svg_x") or 100.0)
+        sy = float(it.get("svg_y") or 100.0)
+        rw = max(40.0, float(it.get("width") or 120.0))
+        rh = max(40.0, float(it.get("height") or 80.0))
+        node_id = None
+        if it.get("create_node", True):
+            ntype = "stairs" if rtype == "stairs" else ("lift" if rtype == "lift" else ("entrance" if rtype in ("entrance", "exit") else "room"))
+            n_payload = {
+                "floor_id": floor_id,
+                "label": name,
+                "node_type": ntype,
+                "svg_x": round(sx + rw / 2.0, 1),
+                "svg_y": round(sy + rh / 2.0, 1),
+                "accessible": 0 if rtype == "stairs" else 1,
+                "created_at": now,
+            }
+            if floor_block_id is not None:
+                n_payload["block_id"] = floor_block_id
+            node_id = sb.table("navigation_nodes").insert(n_payload).execute().data[0]["id"]
+            created_nodes += 1
+        r_payload = {
+            "building_id": building_id,
+            "floor_id": floor_id,
+            "node_id": node_id,
+            "name": name,
+            "code": (it.get("code") or "").strip(),
+            "room_type": rtype,
+            "description": "Added via AI-Assisted Map Builder after administrator review.",
+            "svg_x": round(sx, 1),
+            "svg_y": round(sy, 1),
+            "width": round(rw, 1),
+            "height": round(rh, 1),
+            "is_accessible": 0 if rtype == "stairs" else 1,
+            "keywords": f"{name.lower()} {(it.get('code') or '').lower()}".strip(),
+            "created_at": now,
+        }
+        if floor_block_id is not None:
+            r_payload["block_id"] = floor_block_id
+        sb.table("rooms").insert(r_payload).execute()
+        existing_names.add(name.lower())
+        created_rooms += 1
+
+    return jsonify({"ok": True, "created_rooms": created_rooms, "created_nodes": created_nodes, "skipped_existing": skipped}), 201
+
+
+@admin_bp.route("/map-builder/template-preview", methods=["POST"])
+@admin_required
+def api_map_builder_template_preview():
+    from services.map_builder_service import preview_floor_template_copy
+
+    data = get_json_body()
+    try:
+        src_fid = int(data.get("source_floor_id"))
+        targets = [int(x) for x in (data.get("target_floor_ids") or [])]
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Select valid source and target floors."}), 400
+    if not targets:
+        return jsonify({"ok": False, "error": "Select at least one target floor."}), 400
+    res = preview_floor_template_copy(src_fid, targets, auto_renumber=bool(data.get("auto_renumber", True)))
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@admin_bp.route("/map-builder/template-apply", methods=["POST"])
+@admin_required
+def api_map_builder_template_apply():
+    from services.map_builder_service import apply_floor_template_copy
+
+    data = get_json_body()
+    try:
+        src_fid = int(data.get("source_floor_id"))
+        targets = [int(x) for x in (data.get("target_floor_ids") or [])]
+    except (TypeError, ValueError):
+        return jsonify({"ok": False, "error": "Select valid source and target floors."}), 400
+    if not targets:
+        return jsonify({"ok": False, "error": "Select at least one target floor."}), 400
+    res = apply_floor_template_copy(src_fid, targets, auto_renumber=bool(data.get("auto_renumber", True)))
+    return jsonify(res), (200 if res.get("ok") else 400)
+
+
+@admin_bp.route("/map-builder/progress/<int:building_id>", methods=["GET"])
+@admin_required
+def api_map_builder_progress(building_id: int):
+    from services.map_builder_service import get_building_setup_progress
+
+    res = get_building_setup_progress(building_id)
+    return jsonify(res), (200 if res.get("ok") else 404)
+
+
 @admin_bp.route("/buildings/<int:building_id>", methods=["DELETE"])
 @admin_required
 def api_delete_building(building_id: int):

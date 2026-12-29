@@ -199,6 +199,59 @@
       </div>
     </div>
 
+    <div class="card mt-4" id="ai-map-builder-card">
+      <div class="card-header">
+        <div>
+          <h2 class="card-title">AI-Assisted Indoor Map Builder</h2>
+          <p class="card-subtitle">Extract room candidates from a floor-plan image (review before saving), copy a verified floor layout to repeated floors, and inspect publish readiness.</p>
+        </div>
+        <button id="btn-mb-refresh-progress" class="btn btn-outline btn-sm" type="button">Check Progress</button>
+      </div>
+
+      <div id="mb-progress-box" class="mb-3" style="display:none;padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);"></div>
+
+      <div class="dash-grid">
+        <div style="padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
+          <h3 class="card-title text-sm mb-2">1. Analyze Floor Plan Image (No Auto-Save)</h3>
+          <form id="form-mb-analyze">
+            <div class="form-row">
+              <div class="form-group"><label class="form-label text-xs" for="mb-floor-select">Target Floor</label><select class="form-control" id="mb-floor-select" name="floor_id"></select></div>
+              <div class="form-group"><label class="form-label text-xs" for="mb-plan-file">Floor Plan (PNG/JPG/WebP/PDF)</label><input class="form-control" id="mb-plan-file" name="floor_plan" type="file" accept=".png,.jpg,.jpeg,.webp,.pdf" required /></div>
+            </div>
+            <button class="btn btn-primary btn-sm" type="submit">Analyze Floor Plan</button>
+          </form>
+          <div id="mb-analyze-status" class="text-xs text-muted mt-2"></div>
+          <div id="mb-candidates-wrap" class="mt-2" style="display:none;">
+            <div class="table-wrap" style="max-height:240px;overflow-y:auto;">
+              <table>
+                <thead><tr><th>Use</th><th>Room Name</th><th>Type</th><th>Coords (x,y,w,h)</th></tr></thead>
+                <tbody id="mb-candidates-tbody"></tbody>
+              </table>
+            </div>
+            <button id="btn-mb-approve" class="btn btn-navy btn-sm mt-2" type="button">Approve &amp; Save Selected Rooms</button>
+          </div>
+        </div>
+
+        <div style="padding:12px;border-radius:10px;border:1px solid var(--border);background:var(--bg-surface);">
+          <h3 class="card-title text-sm mb-2">2. Copy Repeated Floor Template (Preview First)</h3>
+          <div class="form-group">
+            <label class="form-label text-xs" for="mb-tpl-source">Source Floor Template</label>
+            <select class="form-control" id="mb-tpl-source"></select>
+          </div>
+          <div class="form-group">
+            <label class="form-label text-xs">Target Floors</label>
+            <div id="mb-tpl-targets" class="flex flex-wrap gap-2 text-xs"></div>
+          </div>
+          <label class="checkbox-row mb-2"><input type="checkbox" id="mb-tpl-renumber" checked /><span>Auto-renumber room codes (e.g., 8102 → 8202)</span></label>
+          <div class="flex flex-wrap gap-2">
+            <button id="btn-mb-tpl-preview" class="btn btn-outline btn-sm" type="button">Preview Copy</button>
+            <button id="btn-mb-tpl-apply" class="btn btn-primary btn-sm" type="button" disabled>Apply Template</button>
+          </div>
+          <div id="mb-tpl-output" class="text-xs text-muted mt-2"></div>
+        </div>
+      </div>
+    </div>
+
     <div class="card mt-4">
       <h2 class="card-title mb-3">Registered Buildings</h2>
       <div class="table-wrap">
@@ -596,5 +649,5 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229i"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229j"></script>
 {% endblock %}
