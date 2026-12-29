@@ -8,7 +8,7 @@
     startRooms: [],
     destRooms: [],
     favorites: [],
-    startSource: "Indoor Location Unavailable",
+    startSource: "Not Selected",
     gpsCoords: null,
     selectedBuildingId: null,
     matchedBuilding: null,
@@ -42,13 +42,29 @@
   }
 
   function setIndoorStatus(sourceLabel, message) {
-    state.startSource = sourceLabel;
-    const cls = CP.sourceBadgeClass(sourceLabel);
-    els["indoor-source-badge"].className = `badge ${cls}`;
-    els["indoor-source-badge"].innerHTML = `<span class="badge-dot"></span>${CP.escapeHtml(sourceLabel)}`;
-    els["location-status-text"].textContent = message;
-    els["clear-position-btn"].style.display =
-      sourceLabel === "Indoor Location Unavailable" ? "none" : "inline-flex";
+    const isNeutral = !sourceLabel || sourceLabel === "Not Selected";
+    state.startSource = isNeutral ? "Not Selected" : sourceLabel;
+    if (els["indoor-source-badge"]) {
+      if (isNeutral) {
+        els["indoor-source-badge"].style.display = "none";
+        els["indoor-source-badge"].innerHTML = "";
+      } else {
+        const cls = sourceLabel === "Camera Landmark Identified"
+          ? "badge-teal"
+          : sourceLabel === "Manually Selected"
+            ? "badge-navy"
+            : "badge-grey";
+        els["indoor-source-badge"].style.display = "inline-flex";
+        els["indoor-source-badge"].className = `badge ${cls}`;
+        els["indoor-source-badge"].innerHTML = `<span class="badge-dot"></span>${CP.escapeHtml(sourceLabel)}`;
+      }
+    }
+    if (els["location-status-text"] && message) {
+      els["location-status-text"].textContent = message;
+    }
+    if (els["clear-position-btn"]) {
+      els["clear-position-btn"].style.display = isNeutral ? "none" : "inline-flex";
+    }
   }
 
   function updateAutoSummary({ buildingName = "—", floorName = "—", roomName = "—", showQrPrompt = false, buildingId = null, hideManual = false, subtitle = "" }) {
@@ -91,7 +107,7 @@
   async function detectGPS(opts = {}) {
     const isAuto = Boolean(opts.auto);
     if (!navigator.geolocation) {
-      setOutdoorStatus("Unable to Detect Location", "This browser does not support automatic location detection. Please select your starting location manually.", "badge-danger");
+      setOutdoorStatus("Unavailable", "This browser does not support automatic location detection. You can select your starting location manually below.", "badge-grey");
       updateAutoSummary({ buildingName: "—", floorName: "—", roomName: "—", hideManual: false, subtitle: "Manual fallback — unable to detect location" });
       if (!isAuto) CP.toast("Geolocation is not supported in this browser.", "error");
       return;
@@ -119,7 +135,7 @@
           body: { latitude, longitude, accuracy, include_demo: false },
         });
         if (!res.ok) {
-          setOutdoorStatus("Location Error", res.data.error || "Could not evaluate location coordinates.", "badge-danger");
+          setOutdoorStatus("Unable to Check", res.data.error || "Could not evaluate location coordinates.", "badge-amber");
           updateAutoSummary({ hideManual: false, subtitle: "Manual fallback — unable to check nearby buildings" });
           return;
         }
@@ -164,8 +180,8 @@
             els["start-chosen-badge"].className = "badge badge-navy";
             els["start-chosen-badge"].textContent = "Building Detected";
             setIndoorStatus(
-              "Indoor Location Unavailable",
-              `Detected ${matched.name} (${Math.round(matched.distance_m)} m away). Scan a QR code or select your floor and room to confirm your starting point.`
+              "Not Selected",
+              `Detected ${matched.name} (${Math.round(matched.distance_m)} m away). When you start indoor navigation, scan a QR code or select your floor and room.`
             );
             updateAutoSummary({
               buildingName: matched.name,
@@ -197,8 +213,8 @@
         } else {
           if (state.startSource !== "Camera Landmark Identified") {
             setIndoorStatus(
-              "Indoor Location Unavailable",
-              "You are outside the detection radius of registered indoor buildings. Select a building below or scan an indoor QR code."
+              "Not Selected",
+              "Current location ready for outdoor navigation. Choose a building manually or scan a QR marker when entering a building."
             );
           }
           els["start-chosen-badge"].className = "badge badge-amber";
@@ -229,13 +245,13 @@
           badge = "Timed Out";
           msg = "Location detection timed out. Tap Retry or choose your starting location manually below.";
         }
-        setOutdoorStatus(badge, msg, "badge-danger");
+        setOutdoorStatus(badge, msg, "badge-amber");
 
         const verified = getVerifiedIndoorPosition();
         if (!verified) {
-          setIndoorStatus("Indoor Location Unavailable", "Indoor location not identified. Scan a QR marker or choose your starting location manually.");
-          els["start-chosen-badge"].className = "badge badge-amber";
-          els["start-chosen-badge"].textContent = "Manual Fallback";
+          setIndoorStatus("Not Selected", "Choose a starting location manually below when you are ready to navigate.");
+          els["start-chosen-badge"].className = "badge badge-grey";
+          els["start-chosen-badge"].textContent = "Manual Selection";
           updateAutoSummary({ hideManual: false, subtitle: "Manual fallback — enable Location Services for automatic building detection" });
         }
         if (!isAuto) CP.toast(badge + " — using manual selection.", "warn");
@@ -585,9 +601,9 @@
       CP.clearLastPosition();
       state.manualExpanded = true;
       els["start-location"].value = "";
-      els["start-chosen-badge"].className = "badge badge-amber";
+      els["start-chosen-badge"].className = "badge badge-grey";
       els["start-chosen-badge"].textContent = "Not Selected";
-      setIndoorStatus("Indoor Location Unavailable", "Indoor location not identified. Scan a QR marker or choose your starting location manually.");
+      setIndoorStatus("Not Selected", "Use Detect My Current Location, or choose a starting point below when starting navigation.");
       updateAutoSummary({
         buildingName: state.matchedBuilding ? state.matchedBuilding.name : "—",
         floorName: "Select below",
