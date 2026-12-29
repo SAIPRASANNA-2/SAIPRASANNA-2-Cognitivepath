@@ -84,26 +84,26 @@
             <h2 id="start-heading" class="card-title">1. Starting Location</h2>
             <p class="card-subtitle" id="start-subtitle">Automatically detecting your location…</p>
           </div>
-          <div class="flex items-center gap-2">
+          <div class="flex flex-wrap items-center gap-2">
             <span id="start-chosen-badge" class="badge badge-amber">Detecting…</span>
             <button id="change-location-btn" class="btn btn-ghost btn-sm" type="button" style="display:none;">Change Location</button>
           </div>
         </div>
 
-        <!-- Auto-detected summary card -->
-        <div id="auto-location-summary" style="display:none;padding:14px;border-radius:12px;border:1px solid var(--border-strong);background:var(--bg-subtle);margin-bottom:14px;">
+        <!-- Auto-detected / selected summary card -->
+        <div id="auto-location-summary" class="loc-summary-box" style="display:none;">
           <div class="form-row-3" style="gap:12px;">
             <div>
-              <div class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Building</div>
-              <div id="auto-building-name" class="text-sm" style="font-weight:700;color:var(--navy);margin-top:2px;">—</div>
+              <div class="loc-summary-label">Building</div>
+              <div id="auto-building-name" class="loc-summary-value">—</div>
             </div>
             <div>
-              <div class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Floor</div>
-              <div id="auto-floor-name" class="text-sm" style="font-weight:700;color:var(--navy);margin-top:2px;">—</div>
+              <div class="loc-summary-label">Floor / Block</div>
+              <div id="auto-floor-name" class="loc-summary-value">—</div>
             </div>
             <div>
-              <div class="text-xs text-muted" style="text-transform:uppercase;letter-spacing:0.06em;font-weight:700;">Starting Room / Landmark</div>
-              <div id="auto-room-name" class="text-sm" style="font-weight:700;color:var(--navy);margin-top:2px;">—</div>
+              <div class="loc-summary-label">Starting Room / Landmark</div>
+              <div id="auto-room-name" class="loc-summary-value">—</div>
             </div>
           </div>
           <div id="auto-qr-prompt" class="flex flex-wrap items-center justify-between gap-2 mt-3" style="display:none;padding-top:10px;border-top:1px solid var(--border);">
@@ -112,12 +112,23 @@
           </div>
         </div>
 
-        <!-- Manual fallback controls (shown when auto-detection is incomplete or user clicks Change Location) -->
+        <!-- Manual hierarchical controls (shown when auto-detection is incomplete or user clicks Change Location) -->
         <div id="manual-start-controls">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <button id="start-browse-btn" class="btn btn-outline btn-sm" type="button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              Browse / Search Starting Location
+            </button>
+            <a href="{{ url_for('pages.buildings_page') }}" class="text-xs" style="font-weight:600;color:var(--pink-hover);">Explore Buildings Map →</a>
+          </div>
           <div class="form-row">
             <div class="form-group">
-              <label class="form-label" for="start-building">Building <a href="{{ url_for('pages.buildings_page') }}" class="text-xs" style="font-weight:600;margin-left:6px;">Browse / Search →</a></label>
+              <label class="form-label" for="start-building">Building</label>
               <select id="start-building" class="form-control"></select>
+            </div>
+            <div class="form-group" id="start-block-wrap" style="display:none;">
+              <label class="form-label" for="start-block">Block / Wing</label>
+              <select id="start-block" class="form-control"></select>
             </div>
             <div class="form-group">
               <label class="form-label" for="start-floor">Floor</label>
@@ -131,29 +142,69 @@
         </div>
       </section>
 
-      <!-- Destination Card -->
+      <!-- Destination Card (consistent Building → Floor → Room / Landmark experience) -->
       <section class="card" aria-labelledby="dest-heading">
         <div class="card-header">
           <div>
             <h2 id="dest-heading" class="card-title">2. Select Destination</h2>
-            <p class="card-subtitle">Search rooms, departments, labs, offices, or facilities</p>
+            <p class="card-subtitle" id="dest-subtitle">Browse registered buildings, floors, rooms, or landmarks</p>
           </div>
-          <span id="dest-chosen-badge" class="badge badge-navy">Not Selected</span>
+          <div class="flex flex-wrap items-center gap-2">
+            <span id="dest-chosen-badge" class="badge badge-navy">Not Selected</span>
+            <button id="change-dest-btn" class="btn btn-ghost btn-sm" type="button" style="display:none;">Change Destination</button>
+          </div>
         </div>
 
-        <div class="form-group">
-          <label class="form-label" for="dest-search">Search Registered Destinations</label>
-          <input id="dest-search" type="search" class="form-control" placeholder="e.g. Library, Computer Science, Auditorium, Restroom…" autocomplete="off" />
-          <div id="dest-search-results" class="search-results" style="display:none;"></div>
+        <!-- Selected destination summary card (mirrors Starting Location) -->
+        <div id="dest-location-summary" class="loc-summary-box" style="display:none;">
+          <div class="form-row-3" style="gap:12px;">
+            <div>
+              <div class="loc-summary-label">Building</div>
+              <div id="dest-summary-building" class="loc-summary-value">—</div>
+            </div>
+            <div>
+              <div class="loc-summary-label">Floor / Block</div>
+              <div id="dest-summary-floor" class="loc-summary-value">—</div>
+            </div>
+            <div>
+              <div class="loc-summary-label">Destination Room / Landmark</div>
+              <div id="dest-summary-room" class="loc-summary-value">—</div>
+            </div>
+          </div>
         </div>
 
-        <div class="form-row">
-          <div class="form-group">
-            <label class="form-label" for="dest-floor">Filter by Floor</label>
-            <select id="dest-floor" class="form-control"></select>
+        <!-- Hierarchical Browse / Search Destination controls -->
+        <div id="manual-dest-controls">
+          <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+            <button id="dest-browse-btn" class="btn btn-outline btn-sm" type="button">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.35-4.35"/></svg>
+              Browse / Search Destination
+            </button>
+            <button id="dest-clear-btn" class="btn btn-ghost btn-sm" type="button" style="display:none;">Clear Destination</button>
           </div>
+
           <div class="form-group">
-            <label class="form-label" for="dest-location">Destination Room / Facility</label>
+            <label class="form-label" for="dest-search">Quick Search Destinations</label>
+            <input id="dest-search" type="search" class="form-control" placeholder="Search building, floor, room number, department, lab, or facility…" autocomplete="off" />
+            <div id="dest-search-results" class="search-results" style="display:none;"></div>
+          </div>
+
+          <div class="form-row">
+            <div class="form-group">
+              <label class="form-label" for="dest-building">Building</label>
+              <select id="dest-building" class="form-control"></select>
+            </div>
+            <div class="form-group" id="dest-block-wrap" style="display:none;">
+              <label class="form-label" for="dest-block">Block / Wing</label>
+              <select id="dest-block" class="form-control"></select>
+            </div>
+            <div class="form-group">
+              <label class="form-label" for="dest-floor">Floor</label>
+              <select id="dest-floor" class="form-control"></select>
+            </div>
+          </div>
+          <div class="form-group" style="margin-bottom:0;">
+            <label class="form-label" for="dest-location">Destination Room / Landmark</label>
             <select id="dest-location" class="form-control"></select>
           </div>
         </div>
@@ -163,12 +214,17 @@
             <input type="checkbox" id="dash-accessible" {% if current_user.preferred_accessible_route %}checked{% endif %} />
             <span>Prefer accessible (step-free lift/ramp) route</span>
           </label>
-          <div class="flex gap-2">
+          <div class="flex flex-wrap gap-2">
             <button id="toggle-fav-btn" class="btn btn-outline btn-sm" type="button" title="Save destination as favourite">☆ Save Favourite</button>
-            <button id="plan-route-btn" class="btn btn-primary" type="button">Calculate Route →</button>
+            <button id="plan-route-btn" class="btn btn-primary" type="button" disabled>Calculate Route →</button>
           </div>
         </div>
+        <div id="route-action-hint" class="text-xs text-muted mt-2">Select a starting location and a different destination to calculate your route.</div>
         <div id="planner-error" class="alert alert-error mt-3" style="display:none;" role="alert"></div>
+        <div id="planner-cross-building" class="flex flex-wrap items-center justify-between gap-2 mt-2" style="display:none;">
+          <button id="match-start-building-btn" class="btn btn-outline btn-sm" type="button">Use Destination Building as Start</button>
+          <a href="{{ url_for('pages.navigation_page') }}?mode=outdoor" class="btn btn-ghost btn-sm">Open Outdoor Navigation →</a>
+        </div>
       </section>
     </div>
 
@@ -210,8 +266,52 @@
     </div>
   </div>
 </div>
+<!-- Reusable Hierarchical Browse / Search Location Modal (Start & Destination) -->
+<div id="location-picker-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="lp-modal-title">
+  <div class="modal loc-picker-modal">
+    <div class="flex items-center justify-between gap-2 mb-3">
+      <div>
+        <div id="lp-modal-eyebrow" class="page-eyebrow" style="margin-bottom:2px;">Browse Registered Places</div>
+        <h2 id="lp-modal-title" class="card-title" style="margin:0;">Browse / Search Location</h2>
+      </div>
+      <button id="lp-close-btn" class="btn btn-ghost btn-sm" type="button" aria-label="Close location picker">Close ✕</button>
+    </div>
+
+    <div class="form-group mb-3">
+      <label class="form-label" for="lp-search">Search building, floor, block, room number, department, lab, or facility</label>
+      <input id="lp-search" type="search" class="form-control" placeholder="Type to search registered buildings, floors, rooms, or landmarks…" autocomplete="off" />
+    </div>
+
+    <div id="lp-search-mode" style="display:none;" class="mb-3">
+      <div class="loc-picker-step-label">Matching Registered Locations</div>
+      <div id="lp-search-list" class="loc-picker-list"></div>
+    </div>
+
+    <div id="lp-browse-mode">
+      <div class="mb-3">
+        <div class="loc-picker-step-label">1. Select Building</div>
+        <div id="lp-buildings" class="dest-chip-row"></div>
+      </div>
+
+      <div class="mb-3" id="lp-blocks-wrap" style="display:none;">
+        <div class="loc-picker-step-label">2. Select Block / Wing</div>
+        <div id="lp-blocks" class="dest-chip-row"></div>
+      </div>
+
+      <div class="mb-3">
+        <div id="lp-floor-step-label" class="loc-picker-step-label">2. Select Floor</div>
+        <div id="lp-floors" class="dest-chip-row"></div>
+      </div>
+
+      <div>
+        <div id="lp-item-step-label" class="loc-picker-step-label">3. Select Room / Landmark / Facility</div>
+        <div id="lp-items" class="loc-picker-list"></div>
+      </div>
+    </div>
+  </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261229b"></script>
+<script src="{{ url_for('static', filename='js/dashboard.js') }}?v=20261229d"></script>
 {% endblock %}

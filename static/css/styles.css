@@ -1730,6 +1730,82 @@ body.focus-mode .guidance-instruction {
   color: var(--pure-white);
 }
 
+/* ---------------- Reusable Dashboard Location Picker (Start & Destination) ---------------- */
+.loc-summary-box {
+  padding: 14px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-subtle);
+  margin-bottom: 14px;
+}
+.loc-summary-label {
+  font-size: 0.7rem;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+.loc-summary-value {
+  font-size: 0.875rem;
+  font-weight: 700;
+  color: var(--navy);
+  margin-top: 2px;
+  word-break: break-word;
+}
+.loc-picker-modal {
+  max-width: 720px;
+  width: 96vw;
+  max-height: 88vh;
+  overflow-y: auto;
+  border: 1px solid var(--border-strong);
+}
+.loc-picker-step-label {
+  font-size: 0.72rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.06em;
+  color: var(--soft-lavender);
+  margin-bottom: 6px;
+}
+.loc-picker-list {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  max-height: 300px;
+  overflow-y: auto;
+  padding-right: 4px;
+}
+.loc-picker-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-surface);
+  transition: border-color var(--transition), background var(--transition);
+}
+.loc-picker-item:hover:not(.disabled) {
+  border-color: var(--pink);
+}
+.loc-picker-item.selected {
+  border-color: var(--pink);
+  background: rgba(213, 43, 117, 0.14);
+}
+.loc-picker-item.disabled {
+  opacity: 0.6;
+}
+@media (max-width: 600px) {
+  .loc-picker-item {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .loc-picker-item .btn {
+    width: 100%;
+  }
+}
+
 @media (max-width: 520px) {
   .start-options-grid {
     grid-template-columns: 1fr;
