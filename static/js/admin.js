@@ -771,6 +771,10 @@
     document.getElementById("edit-bldg-status").value = b.status || "active";
     document.getElementById("edit-bldg-acc").value = b.accessibility_notes || "";
     document.getElementById("edit-bldg-demo").checked = Boolean(b.is_demo);
+    const errBox = document.getElementById("edit-bldg-error");
+    if (errBox) { errBox.style.display = "none"; errBox.innerHTML = ""; }
+    const saveBtn = document.getElementById("edit-bldg-save");
+    if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = "Save Changes"; }
     document.getElementById("edit-bldg-modal").classList.add("open");
   }
 
@@ -1046,22 +1050,59 @@
 
     document.getElementById("form-edit-building").addEventListener("submit", async (e) => {
       e.preventDefault();
+      const saveBtn = document.getElementById("edit-bldg-save");
+      const cancelBtn = document.getElementById("edit-bldg-cancel");
+      const errBox = document.getElementById("edit-bldg-error");
+      const showErr = (msg, warns = []) => {
+        if (errBox) {
+          const items = Array.isArray(warns) && warns.length
+            ? `<ul style="margin:4px 0 0;padding-left:16px;">${warns.map((w) => `<li>${CP.escapeHtml(w)}</li>`).join("")}</ul>`
+            : "";
+          errBox.innerHTML = `<div><strong>Could not save changes:</strong> ${CP.escapeHtml(msg)}${items}</div>`;
+          errBox.style.display = "block";
+        }
+        CP.toast(msg + (Array.isArray(warns) && warns.length ? " " + warns[0] : ""), "error");
+      };
+
+      if (saveBtn && saveBtn.disabled) return;
+      if (errBox) { errBox.style.display = "none"; errBox.innerHTML = ""; }
+
       const body = formToJson(e.target);
-      const id = body.id;
+      const id = Number(body.id);
+      if (!Number.isInteger(id) || id <= 0) {
+        showErr("Missing valid building ID. Close and reopen the modal.");
+        return;
+      }
       delete body.id;
+      body.name = String(body.name || "").trim();
+      body.code = String(body.code || "").trim().toUpperCase();
+      if (!body.name || !body.code) {
+        showErr("Building name and code are required.");
+        return;
+      }
       body.strict_publish = body.status === "active";
-      const res = await CP.apiFetch(`/api/admin/buildings/${id}`, { method: "PUT", body });
-      if (res.ok) {
+
+      if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = "Saving…"; }
+      if (cancelBtn) cancelBtn.disabled = true;
+
+      let res;
+      try {
+        res = await CP.apiFetch(`/api/admin/buildings/${id}`, { method: "PUT", body });
+      } catch (err) {
+        res = { ok: false, data: { error: err && err.message ? err.message : "Network error while saving." } };
+      } finally {
+        if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = "Save Changes"; }
+        if (cancelBtn) cancelBtn.disabled = false;
+      }
+
+      if (res && res.ok && res.data && res.data.id) {
         document.getElementById("edit-bldg-modal").classList.remove("open");
         const warns = res.data.validation && res.data.validation.warnings;
-        CP.toast(warns && warns.length ? `Building updated (${warns.length} validation warning(s)).` : "Building updated.");
-        loadOverview();
+        CP.toast(warns && warns.length ? `Building updated (${warns.length} validation warning(s)).` : "Building updated successfully.");
+        await loadOverview();
       } else {
-        const warns = res.data.validation && res.data.validation.warnings;
-        CP.toast(
-          (res.data.error || "Failed to update building.") + (warns && warns.length ? " " + warns[0] : ""),
-          "error"
-        );
+        const warns = (res && res.data && res.data.validation && res.data.validation.warnings) || [];
+        showErr((res && res.data && res.data.error) || "Failed to update building.", warns);
       }
     });
 

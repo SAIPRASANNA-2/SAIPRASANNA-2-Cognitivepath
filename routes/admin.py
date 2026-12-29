@@ -763,18 +763,39 @@ def api_update_building(building_id: int):
     if not rows:
         return jsonify({"ok": False, "error": "Building not found."}), 404
     row = rows[0]
-    lat = data.get("latitude", row["latitude"])
-    lon = data.get("longitude", row["longitude"])
+
+    # Validate name & code explicitly when provided
+    raw_name = data.get("name", row["name"])
+    raw_code = data.get("code", row["code"])
+    name = (raw_name if raw_name is not None else row["name"]).strip()
+    code = (raw_code if raw_code is not None else row["code"]).strip().upper()
+    if not name:
+        return jsonify({"ok": False, "error": "Building name is required."}), 400
+    if not code:
+        return jsonify({"ok": False, "error": "Building code is required."}), 400
+
+    # Preserve existing coordinates if field is omitted or blank unless explicitly cleared via clear_coordinates=True
+    clear_coords = bool(data.get("clear_coordinates", False))
+    lat_in = data.get("latitude") if "latitude" in data else row["latitude"]
+    lon_in = data.get("longitude") if "longitude" in data else row["longitude"]
     try:
-        lat = float(lat) if lat not in (None, "") else None
-        lon = float(lon) if lon not in (None, "") else None
-        radius = max(10.0, float(data.get("outdoor_radius_m", row["outdoor_radius_m"]) or 150.0))
+        if lat_in in (None, ""):
+            lat = None if clear_coords else row["latitude"]
+        else:
+            lat = float(lat_in)
+        if lon_in in (None, ""):
+            lon = None if clear_coords else row["longitude"]
+        else:
+            lon = float(lon_in)
+        rad_in = data.get("outdoor_radius_m") if "outdoor_radius_m" in data else row["outdoor_radius_m"]
+        radius = max(10.0, float(rad_in if rad_in not in (None, "") else (row["outdoor_radius_m"] or 150.0)))
     except (TypeError, ValueError):
         return jsonify({"ok": False, "error": "Latitude, longitude, and radius must be valid numbers."}), 400
     if lat is not None and not (-90.0 <= lat <= 90.0):
         return jsonify({"ok": False, "error": "Latitude must be between -90 and 90."}), 400
     if lon is not None and not (-180.0 <= lon <= 180.0):
         return jsonify({"ok": False, "error": "Longitude must be between -180 and 180."}), 400
+
     status = (data.get("status") or row["status"] or "active").strip().lower()
     if status not in ("active", "draft", "archived"):
         return jsonify({"ok": False, "error": "Invalid building status."}), 400
@@ -821,43 +842,60 @@ def api_update_building(building_id: int):
                 }
             ), 422
 
+    # Helper: preserve existing value if key is missing/None; allow intentional string update when key is present
+    def _opt_str(field: str, fallback: str = "") -> str:
+        if field not in data or data.get(field) is None:
+            return (row.get(field) if row.get(field) is not None else fallback)
+        return str(data.get(field)).strip()
+
+    update_payload = {
+        "name": name,
+        "code": code,
+        "organization": _opt_str("organization"),
+        "address": _opt_str("address"),
+        "city": _opt_str("city"),
+        "district": _opt_str("district"),
+        "state": _opt_str("state"),
+        "country": _opt_str("country", "India") or (row.get("country") or "India"),
+        "postal_code": _opt_str("postal_code"),
+        "category": _opt_str("category", "Other") or (row.get("category") or "Other"),
+        "description": _opt_str("description"),
+        "accessibility_notes": _opt_str("accessibility_notes"),
+        "latitude": lat,
+        "longitude": lon,
+        "outdoor_radius_m": radius,
+        "is_demo": 1 if data.get("is_demo", row["is_demo"]) else 0,
+        "status": status,
+        "updated_at": _utc_now(),
+    }
+
     try:
-        sb.table("buildings").update(
-            {
-                "name": (data.get("name") or row["name"]).strip(),
-                "code": (data.get("code") or row["code"]).strip().upper(),
-                "organization": (data.get("organization", row["organization"]) or "").strip(),
-                "address": (data.get("address", row["address"]) or "").strip(),
-                "city": (data.get("city", row["city"]) or "").strip(),
-                "district": (data.get("district", row.get("district", "")) or "").strip(),
-                "state": (data.get("state", row["state"]) or "").strip(),
-                "country": (data.get("country", row["country"]) or "India").strip(),
-                "postal_code": (data.get("postal_code", row["postal_code"]) or "").strip(),
-                "category": (data.get("category") or row["category"]).strip(),
-                "description": (data.get("description", row["description"]) or "").strip(),
-                "accessibility_notes": (data.get("accessibility_notes", row["accessibility_notes"]) or "").strip(),
-                "latitude": lat,
-                "longitude": lon,
-                "outdoor_radius_m": radius,
-                "is_demo": 1 if data.get("is_demo", row["is_demo"]) else 0,
-                "status": status,
-                "updated_at": _utc_now(),
-            }
-        ).eq("id", building_id).execute()
+        upd_res = sb.table("buildings").update(update_payload).eq("id", building_id).execute()
     except Exception as exc:
         if _is_unique_violation(exc):
             return jsonify({"ok": False, "error": "Building code must be unique."}), 409
+        current_app.logger.exception("Failed updating building %s", building_id)
         return jsonify({"ok": False, "error": "Unable to update building right now."}), 500
 
-    ensure_location_and_category_registered(
-        country_name=(data.get("country", row["country"]) or "India").strip(),
-        state_name=(data.get("state", row["state"]) or "").strip(),
-        city_name=(data.get("city", row["city"]) or "").strip(),
-        category_name=(data.get("category") or row["category"] or "Other").strip(),
-        latitude=lat,
-        longitude=lon,
-    )
-    return jsonify({"ok": True, "id": building_id, "validation": validation})
+    updated_row = (upd_res.data or [None])[0]
+    if not updated_row:
+        refetch = sb.table("buildings").select("*").eq("id", building_id).limit(1).execute().data
+        updated_row = refetch[0] if refetch else {**row, **update_payload}
+
+    # Non-critical reference indexing must never falsely turn a committed building update into HTTP 500
+    try:
+        ensure_location_and_category_registered(
+            country_name=update_payload["country"],
+            state_name=update_payload["state"],
+            city_name=update_payload["city"],
+            category_name=update_payload["category"],
+            latitude=lat,
+            longitude=lon,
+        )
+    except Exception:
+        current_app.logger.warning("Reference indexing skipped after updating building %s", building_id)
+
+    return jsonify({"ok": True, "id": building_id, "building": updated_row, "validation": validation})
 
 
 @admin_bp.route("/buildings/<int:building_id>/validate", methods=["GET"])

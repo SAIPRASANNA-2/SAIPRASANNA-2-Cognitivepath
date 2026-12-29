@@ -161,6 +161,45 @@ class MapBuilderTests(unittest.TestCase):
             self.assertTrue(body.get("requires_confirm"))
             self.assertEqual(body.get("current_map_path"), "https://cdn/old.svg")
 
+    def test_edit_building_preserves_coords_and_handles_indexing_errors(self):
+        from unittest.mock import MagicMock
+
+        row = {
+            "id": 3, "name": "KARE", "code": "KALASALINGAM-A", "organization": "KARE",
+            "address": "Krishnankoil", "city": "Krishnankoil", "district": "", "state": "Tamil Nadu",
+            "country": "India", "postal_code": "", "category": "Colleges and Universities",
+            "description": "Draft", "accessibility_notes": "", "latitude": 9.5743, "longitude": 77.6761,
+            "outdoor_radius_m": 250.0, "is_demo": 0, "status": "draft",
+        }
+        fake_sb = MagicMock()
+        def _table(name):
+            t = MagicMock()
+            t.select.return_value.eq.return_value.limit.return_value.execute.return_value.data = [row]
+            t.update.return_value.eq.return_value.execute.return_value.data = [{**row, "accessibility_notes": "Ramp pending"}]
+            return t
+        fake_sb.table.side_effect = _table
+
+        with self.client.session_transaction() as sess:
+            sess["user_id"] = "admin-uuid-test"
+            sess["user_role"] = "admin"
+        with patch("routes.helpers.get_live_current_user", return_value={"id": "admin-uuid-test", "role": "admin"}), \
+             patch("routes.admin.get_supabase_admin", return_value=fake_sb), \
+             patch("routes.admin.validate_building_graph", return_value={"healthy": False, "warnings": []}), \
+             patch("routes.admin.ensure_location_and_category_registered", side_effect=RuntimeError("transient")):
+            # Blank name -> 400
+            r_bad = self.client.put("/api/admin/buildings/3", json={"name": "  ", "code": "KALASALINGAM-A"})
+            self.assertEqual(r_bad.status_code, 400)
+            # Valid save with blank lat/lon & indexing failure -> still 200 and returns saved building!
+            r_ok = self.client.put("/api/admin/buildings/3", json={
+                "name": "KARE", "code": "KALASALINGAM-A", "latitude": "", "longitude": "",
+                "accessibility_notes": "Ramp pending", "status": "draft",
+            })
+            self.assertEqual(r_ok.status_code, 200)
+            body = r_ok.get_json()
+            self.assertTrue(body["ok"])
+            self.assertEqual(body["building"]["latitude"], 9.5743)
+            self.assertEqual(body["building"]["longitude"], 77.6761)
+
     def test_quality_audit_flags_unverified_staircase_and_missing_map(self):
         from services.map_builder_service import build_building_quality_audit
 
