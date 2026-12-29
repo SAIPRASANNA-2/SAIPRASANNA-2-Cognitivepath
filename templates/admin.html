@@ -158,6 +158,7 @@
             <button class="btn btn-primary btn-sm" type="submit">Create Floors</button>
           </div>
           <div class="text-xs text-muted mt-1">Each block supports independent floor numbering (0 = Ground Floor). No fake rooms or plans are created.</div>
+          <div id="init-floors-preview" class="text-xs text-muted mt-2" style="display:none;line-height:1.6;"></div>
         </form>
         <form id="form-floor" class="mb-4">
           <div class="form-group"><label class="form-label">Block / Wing (optional)</label><select class="form-control" name="block_id" id="floor-block-select"><option value="">Whole Building</option></select></div>
@@ -571,5 +572,5 @@
   </div>
 </div>
 <script src="{{ url_for('static', filename='js/map.js') }}?v=20261228d"></script>
-<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229c"></script>
+<script src="{{ url_for('static', filename='js/admin.js') }}?v=20261229d"></script>
 {% endblock %}

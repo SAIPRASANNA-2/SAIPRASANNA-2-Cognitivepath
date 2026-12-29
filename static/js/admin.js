@@ -9,6 +9,13 @@
     edges: [],
     previewFloorId: null,
     detailsSeq: 0,
+    initFloorsUserEdited: false,
+    initFloorsPrefilledFor: null,
+  };
+  const FLOOR_LABEL_WORDS = {
+    0: "Ground Floor", 1: "First Floor", 2: "Second Floor", 3: "Third Floor",
+    4: "Fourth Floor", 5: "Fifth Floor", 6: "Sixth Floor", 7: "Seventh Floor",
+    8: "Eighth Floor", 9: "Ninth Floor", 10: "Tenth Floor",
   };
   let adminMap = null;
 
@@ -96,6 +103,61 @@
     }
   }
 
+  function renderInitFloorsPreview() {
+    const previewEl = document.getElementById("init-floors-preview");
+    const blkSel = document.getElementById("init-block-select");
+    const cntEl = document.getElementById("init-floor-count");
+    const startEl = document.getElementById("init-start-level");
+    if (!previewEl || !cntEl || !startEl) return;
+
+    const count = parseInt(cntEl.value, 10);
+    const start = parseInt(startEl.value, 10);
+    if (!Number.isFinite(count) || count < 1 || count > 50 || !Number.isFinite(start)) {
+      previewEl.style.display = "none";
+      previewEl.innerHTML = "";
+      return;
+    }
+    const selBlkId = blkSel && blkSel.value ? Number(blkSel.value) : null;
+    const selBlk = selBlkId ? (state.blocks || []).find((bk) => Number(bk.id) === selBlkId) : null;
+    const existingNums = new Set(
+      (state.floors || [])
+        .filter((f) => (f.block_id ? Number(f.block_id) : null) === selBlkId)
+        .map((f) => Number(f.floor_number))
+    );
+    const items = [];
+    for (let lvl = start; lvl < start + count; lvl++) {
+      const lbl = FLOOR_LABEL_WORDS[lvl] || (lvl > 0 ? `Floor ${lvl}` : `Basement ${Math.abs(lvl)}`);
+      const exists = existingNums.has(lvl);
+      items.push(
+        `<span class="badge ${exists ? "badge-grey" : "badge-navy"}" style="margin:0 6px 4px 0;font-weight:500;">${lvl} – ${CP.escapeHtml(lbl)}${exists ? " (exists)" : ""}</span>`
+      );
+    }
+    const targetName = selBlk ? `${selBlk.name} (${selBlk.code})` : "Whole Building";
+    previewEl.style.display = "block";
+    previewEl.innerHTML =
+      `<div style="margin-bottom:4px;font-weight:600;color:var(--text-primary);">Preview for ${CP.escapeHtml(targetName)} — click Create Floors to save:</div>` +
+      `<div>${items.join("")}</div>`;
+  }
+
+  function maybePrefillCseBlock(blocks) {
+    if (Number(state.buildingId) !== 3 || state.initFloorsUserEdited) return;
+    const cse = (blocks || []).find(
+      (bk) => String(bk.code || "").toUpperCase() === "CSE" && (bk.building_id === undefined || Number(bk.building_id) === 3)
+    );
+    if (!cse) return;
+    const initBlkSel = document.getElementById("init-block-select");
+    const floorBlkSel = document.getElementById("floor-block-select");
+    const cntEl = document.getElementById("init-floor-count");
+    const startEl = document.getElementById("init-start-level");
+    if (initBlkSel) initBlkSel.value = String(cse.id);
+    if (floorBlkSel && !floorBlkSel.value) floorBlkSel.value = String(cse.id);
+    if (state.initFloorsPrefilledFor !== `b3-blk${cse.id}`) {
+      if (cntEl) cntEl.value = "7";
+      if (startEl) startEl.value = "0";
+      state.initFloorsPrefilledFor = `b3-blk${cse.id}`;
+    }
+  }
+
   function renderBlocksUI(blocks, errorMsg = "") {
     const blkCountEl = document.getElementById("adm-blocks-count");
     const blkListEl = document.getElementById("adm-blocks-list");
@@ -106,6 +168,7 @@
         blkCountEl.textContent = "Load error";
       }
       if (blkListEl) blkListEl.textContent = errorMsg;
+      renderInitFloorsPreview();
       return;
     }
     if (blkCountEl) {
@@ -129,6 +192,8 @@
         el.value = prevVal;
       }
     });
+    maybePrefillCseBlock(list);
+    renderInitFloorsPreview();
   }
 
   async function loadOverview() {
@@ -275,6 +340,7 @@
     state.floors = fRes.ok ? fRes.data.floors : [];
     state.nodes = gRes.ok ? gRes.data.nodes : [];
     state.edges = gRes.ok ? gRes.data.edges : [];
+    renderInitFloorsPreview();
 
     const floorOpts = state.floors.map((f) => {
       const prefix = f.block_name ? `${f.block_name} · ` : "";
@@ -901,10 +967,22 @@
 
     const initFloorsForm = document.getElementById("form-init-floors");
     if (initFloorsForm) {
+      ["init-block-select", "init-floor-count", "init-start-level"].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const evt = el.tagName === "SELECT" ? "change" : "input";
+        el.addEventListener(evt, () => {
+          state.initFloorsUserEdited = true;
+          renderInitFloorsPreview();
+        });
+      });
       initFloorsForm.addEventListener("submit", async (e) => {
         e.preventDefault();
         if (!state.buildingId) { CP.toast("Select or import a building first.", "warn"); return; }
         const body = formToJson(e.target);
+        if (body.block_id !== "" && body.block_id !== undefined && body.block_id !== null) {
+          body.block_id = Number(body.block_id);
+        }
         const res = await CP.apiFetch(`/api/admin/buildings/${state.buildingId}/init-floors`, { method: "POST", body });
         if (res.ok) { CP.toast(res.data.message); loadOverview(); }
         else CP.toast(res.data.error || "Failed to initialize floors.", "error");
@@ -1004,6 +1082,8 @@
     });
     document.getElementById("admin-building-filter").addEventListener("change", (e) => {
       state.buildingId = Number(e.target.value);
+      state.initFloorsUserEdited = false;
+      state.initFloorsPrefilledFor = null;
       loadOverview();
     });
     const qp = new URLSearchParams(window.location.search);
